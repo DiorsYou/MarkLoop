@@ -820,4 +820,128 @@ describe('VaultStore', () => {
     expect(fs.existsSync(path.join(tmpDir, 'tools', 'tool-csv-stats.py'))).toBe(false);
     expect(store.listCustomTools()).toEqual([]);
   });
+
+  it('manages card revisions (max 15 + undoable rollback), UIPreferences clamping, MCP servers masking, and diagnostic error ring buffer', () => {
+    // 1. Card revisions: auto-save on content change + explicit save + max 15 cap + undoable rollback
+    const card = store.createCard('plug-harness', {
+      id: 'card-rev-test',
+      title: '互动测试卡',
+      tag: '互动卡片',
+      bentoSpan: 'wide',
+      accent: 'sky',
+      estimatedMinutes: 5,
+      summary: 'v0',
+      renderKind: 'interactive-html',
+      content: '<div>v0</div>',
+    });
+    expect(store.listCardRevisions('plug-harness', card.id)).toEqual([]);
+
+    // Updating content automatically saves previous version v0
+    store.updateCard('plug-harness', card.id, { content: '<div>v1</div>', summary: 'v1' });
+    const revsAfterV1 = store.listCardRevisions('plug-harness', card.id);
+    expect(revsAfterV1.length).toBe(1);
+    expect(revsAfterV1[0].content).toBe('<div>v0</div>');
+
+    // Explicit saveCardRevision + updateCard right after must not duplicate identical revision
+    const explicitRev = store.saveCardRevision('plug-harness', card.id, 'AI 热修前备份');
+    expect(explicitRev?.content).toBe('<div>v1</div>');
+    expect(explicitRev?.reason).toBe('AI 热修前备份');
+    store.updateCard('plug-harness', card.id, { content: '<div>v2</div>', summary: 'v2' });
+    expect(store.listCardRevisions('plug-harness', card.id).length).toBe(2);
+
+    // Rollback to v0 saves v2 first (undoable!) and restores v0
+    const v0RevId = revsAfterV1[0].revisionId;
+    const rolledBack = store.rollbackCardRevision('plug-harness', card.id, v0RevId);
+    expect(rolledBack?.content).toBe('<div>v0</div>');
+    expect(rolledBack?.summary).toBe('v0');
+    const revsAfterRollback = store.listCardRevisions('plug-harness', card.id);
+    expect(revsAfterRollback[0].content).toBe('<div>v2</div>');
+
+    // Cap at 15 revisions max
+    for (let i = 0; i < 20; i++) {
+      store.updateCard('plug-harness', card.id, { content: `<div>v-loop-${i}</div>` });
+    }
+    expect(store.listCardRevisions('plug-harness', card.id).length).toBe(15);
+
+    // 2. UIPreferences defaults, clamping, allowlist, hex validation, reset
+    const defPrefs = store.getPreferences();
+    expect(defPrefs.fontScale).toBe(1);
+    expect(defPrefs.lineHeight).toBe(1.7);
+    expect(defPrefs.paperTint).toBe('warm');
+    expect(defPrefs.defaultReasoningEffort).toBe('medium');
+
+    const clamped = store.updatePreferences({
+      fontScale: 2.5,
+      lineHeight: 0.9,
+      paperTint: 'sage',
+      highlightYellow: '#aabbcc',
+      defaultReasoningEffort: 'high',
+    });
+    expect(clamped.fontScale).toBe(1.35);
+    expect(clamped.lineHeight).toBe(1.45);
+    expect(clamped.paperTint).toBe('sage');
+    expect(clamped.highlightYellow).toBe('#AABBCC');
+    expect(clamped.defaultReasoningEffort).toBe('high');
+
+    // Invalid hex color / tint must be ignored safely
+    const safePrefs = store.updatePreferences({
+      highlightYellow: 'red; background:url(x)',
+      paperTint: 'neon' as unknown as 'warm',
+    });
+    expect(safePrefs.highlightYellow).toBe('#AABBCC');
+    expect(safePrefs.paperTint).toBe('sage');
+
+    const reset = store.resetPreferences();
+    expect(reset).toEqual(defPrefs);
+
+    // 3. MCP server configs CRUD + header masking in listPublicMcpServers
+    expect(store.listMcpServers()).toEqual([]);
+    const httpMcp = store.saveMcpServer({
+      name: 'Docs MCP',
+      transport: 'http',
+      url: 'https://mcp.example.com/rpc',
+      headers: { Authorization: 'Bearer super-secret-mcp-token', 'X-Tenant': 'demo' },
+      enabled: true,
+    });
+    const stdioMcp = store.saveMcpServer({
+      name: 'Local Tools',
+      transport: 'stdio',
+      command: 'python',
+      args: ['-m', 'my_mcp'],
+      enabled: false,
+    });
+    expect(store.listMcpServers().length).toBe(2);
+    expect(store.getMcpServer(httpMcp.id)?.headers?.Authorization).toBe(
+      'Bearer super-secret-mcp-token',
+    );
+
+    const publicMcps = store.listPublicMcpServers();
+    expect(publicMcps.length).toBe(2);
+    const pubHttp = publicMcps.find((m) => m.id === httpMcp.id)!;
+    expect(pubHttp.hasHeaders).toBe(true);
+    expect(pubHttp.headerKeys).toEqual(['Authorization', 'X-Tenant']);
+    expect('headers' in pubHttp).toBe(false);
+    expect(JSON.stringify(publicMcps)).not.toContain('super-secret-mcp-token');
+
+    const updatedMcp = store.updateMcpServer(stdioMcp.id, { enabled: true, name: 'Local MCP v2' });
+    expect(updatedMcp?.enabled).toBe(true);
+    expect(updatedMcp?.name).toBe('Local MCP v2');
+    expect(store.deleteMcpServer(httpMcp.id)).toBe(true);
+    expect(store.deleteMcpServer(httpMcp.id)).toBe(false);
+
+    // 4. Diagnostic errors ring buffer (max 50 + secret redaction + limit)
+    for (let i = 0; i < 60; i++) {
+      store.recordDiagnosticError({
+        source: i % 2 === 0 ? 'frontend' : 'backend',
+        message: `Err #${i} with Bearer secretTokenValue12345 and sk-secretkey999999`,
+        stack: 'Error: boom\n    at test.ts:1:1',
+      });
+    }
+    const allErrs = store.listDiagnosticErrors();
+    expect(allErrs.length).toBe(50);
+    expect(allErrs[0].message).toContain('Err #59');
+    expect(allErrs[0].message).not.toContain('secretTokenValue12345');
+    expect(allErrs[0].message).not.toContain('sk-secretkey999999');
+    expect(store.listDiagnosticErrors(5).length).toBe(5);
+  });
 });

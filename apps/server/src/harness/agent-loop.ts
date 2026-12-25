@@ -40,6 +40,8 @@ import {
   type ExtractedReferenceResult,
   type ExtractorRegistry,
 } from './reference-extractor.js';
+import { recentTraceBuffer } from './diagnostics.js';
+import { defaultMcpClientManager, type McpClientManager } from './mcp-client.js';
 import {
   defaultSkillRegistry,
   type SkillRegistry,
@@ -58,6 +60,7 @@ export const OS_HARNESS_MAX_STEPS = 10;
 
 export interface AgentLoopCallbacks {
   abortSignal?: AbortSignal;
+  mcpManager?: McpClientManager;
   onTrace?: (event: HarnessTraceEvent) => void | Promise<void>;
   onBudget?: (budget: ContextBudgetSnapshot) => void | Promise<void>;
   onTextDelta?: (delta: string) => void | Promise<void>;
@@ -262,6 +265,7 @@ export async function runAgentLoop(
   const emitTrace = async (partial: Omit<HarnessTraceEvent, 'id' | 'timestamp'>) => {
     const evt = makeTrace(partial);
     traces.push(evt);
+    recentTraceBuffer.push(evt);
     if (!abortSignal?.aborted) {
       await callbacks.onTrace?.(evt);
     }
@@ -500,12 +504,17 @@ export async function runAgentLoop(
         await callbacks.onTextDelta?.(chunk);
       }
     } else {
+      const activeMcpManager = callbacks.mcpManager ?? defaultMcpClientManager;
+      await activeMcpManager.syncFromStore(store).catch(() => {});
+
       const tools = toolRegistry.toAiSdkTools({
         store,
         settings,
         pluginId: req.pluginId,
         cardId: req.cardId,
         enabledRefNames,
+        mcpManager: activeMcpManager,
+        recentTraces: recentTraceBuffer.list(30),
         emitTrace,
         emitStatePatch,
       });
@@ -633,7 +642,9 @@ function buildStableOSHarnessSystemPrefix(): string {
     '2. **自由建造学习资产**：',
     '   - `create_plugin`：需要新学科/新专题空间时直接新建知识插件。',
     '   - `create_card`：自由选择创建 **原生漫画手账 Markdown 卡片**（`renderKind: "markdown"`，善用 **粗体** 和 `==荧光笔高亮==`）或 **自包含互动 HTML 小工具/模拟器/打卡器**（`renderKind: "interactive-html"`，零外部 CDN，底色 `#FAF6EC`，`2px solid #1E1D1B` 描边，`3px 3px 0 #1E1D1B` 阴影，支持 `localStorage` 持久化并调用 `window.LearningBridge?.reportState(...)`）！',
-    '   - `update_card` / `delete_card`：按用户要求打磨或清理卡片。',
+    '   - `update_card` / `patch_card_html` / `delete_card`：按用户要求打磨、精确热修互动卡片 HTML（自动保存可一键回退的历史版本快照）或清理卡片。',
+    '   - `control_workspace_ui` / `update_ui_preferences`：直接操控工作台（打开插件/卡片、双卡对比、切主题、折叠卡片墙、大屏全屏、启动专注倒计时）或调整字号/行高/护眼纸张底色。',
+    '   - `inspect_app_diagnostics`：当用户反馈报错或启动异常时，只读查看脱敏诊断包协助排查。若用户启用了 MCP 外部服务，还可直接调用已挂载的 `mcp__*` 工具。',
     '   - `link_local_reference`：把用户提供的本地大书/文件夹零拷贝挂载到插件。',
     '   - `create_plan_item` / `toggle_plan_item` / `delete_plan_item`：直接编排首页「今日计划清单」。',
     '   - `pin_sticky_note` / `update_sticky_note`：创建、修改或为便签绑定 `pluginId` + `cardId` 直达入口。',
@@ -772,6 +783,7 @@ export async function runOSHarnessLoop(
   const emitTrace = async (partial: Omit<HarnessTraceEvent, 'id' | 'timestamp'>) => {
     const evt = makeTrace(partial);
     traces.push(evt);
+    recentTraceBuffer.push(evt);
     if (!abortSignal?.aborted) {
       await callbacks.onTrace?.(evt);
     }
@@ -871,11 +883,16 @@ export async function runOSHarnessLoop(
         await callbacks.onTextDelta?.(chunk);
       }
     } else {
+      const activeMcpManager = callbacks.mcpManager ?? defaultMcpClientManager;
+      await activeMcpManager.syncFromStore(store).catch(() => {});
+
       const tools = toolRegistry.toAiSdkTools({
         store,
         settings,
         pluginId: req.pluginId,
         cardId: req.cardId,
+        mcpManager: activeMcpManager,
+        recentTraces: recentTraceBuffer.list(30),
         emitTrace,
         emitStatePatch,
       });

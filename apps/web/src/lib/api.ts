@@ -3,9 +3,12 @@ import type {
   AgentChatRequest,
   BentoSpan,
   CardRenderKind,
+  CardRevision,
   ChatMessage,
   ContextBudgetSnapshot,
   CustomToolDefinition,
+  DiagnosticErrorEntry,
+  DiagnosticsBundle,
   ExtractCardsRequest,
   ExtractCardsResponse,
   ForgePluginRequest,
@@ -13,13 +16,16 @@ import type {
   KnowledgeCard,
   KnowledgePluginWithCards,
   LearningSkillDefinition,
+  McpServerStatus,
   ModelCapabilityInfo,
   NetworkInfoResponse,
   OSCommandRequest,
   PendingToolProposal,
+  PublicMcpServerConfig,
   PublicSettings,
   StickyNote,
   StudyPlanItem,
+  UIPreferences,
   VideoHighlightNote,
 } from '@learning-os/shared';
 
@@ -189,6 +195,32 @@ export interface GenerateRemoteTokenResponse {
 export interface VerifyRemoteTokenResponse {
   ok: boolean;
   error?: string;
+}
+
+export interface CreateMcpServerInput {
+  name: string;
+  transport: 'stdio' | 'http';
+  command?: string;
+  args?: string[];
+  url?: string;
+  headers?: Record<string, string>;
+  enabled?: boolean;
+}
+
+export interface McpServersListResponse {
+  servers: PublicMcpServerConfig[];
+  statuses: McpServerStatus[];
+}
+
+export interface McpServerMutationResponse {
+  server: PublicMcpServerConfig;
+  status?: McpServerStatus;
+}
+
+export interface ReportDiagnosticErrorInput {
+  source?: 'frontend' | 'backend' | 'desktop';
+  message: string;
+  stack?: string;
 }
 
 export interface AgentStreamHandlers {
@@ -390,6 +422,28 @@ export async function deleteCard(
     { method: 'DELETE' },
   );
   return { ok: data?.ok !== false };
+}
+
+export async function listCardRevisions(
+  pluginId: string,
+  cardId: string,
+): Promise<CardRevision[]> {
+  const data = await requestJson<unknown>(
+    `/plugins/${encodeURIComponent(pluginId)}/cards/${encodeURIComponent(cardId)}/revisions`,
+  );
+  return unwrapArray<CardRevision>(data, ['revisions', 'items']);
+}
+
+export async function rollbackCardRevision(
+  pluginId: string,
+  cardId: string,
+  revisionId: string,
+): Promise<KnowledgeCard> {
+  const data = await requestJson<unknown>(
+    `/plugins/${encodeURIComponent(pluginId)}/cards/${encodeURIComponent(cardId)}/revisions/${encodeURIComponent(revisionId)}/rollback`,
+    { method: 'POST' },
+  );
+  return unwrapObject<KnowledgeCard>(data, 'card');
 }
 
 export async function fetchPlans(): Promise<StudyPlanItem[]> {
@@ -860,6 +914,136 @@ export async function deleteCustomTool(id: string): Promise<{ ok: boolean }> {
     { method: 'DELETE' },
   );
   return { ok: data?.ok !== false };
+}
+
+export async function fetchPreferences(): Promise<UIPreferences> {
+  const data = await requestJson<unknown>('/preferences');
+  return unwrapObject<UIPreferences>(data, 'preferences');
+}
+
+export async function savePreferences(
+  patch: Partial<UIPreferences>,
+): Promise<UIPreferences> {
+  const data = await requestJson<unknown>('/preferences', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+  return unwrapObject<UIPreferences>(data, 'preferences');
+}
+
+export async function resetPreferences(): Promise<UIPreferences> {
+  const data = await requestJson<unknown>('/preferences/reset', {
+    method: 'POST',
+  });
+  return unwrapObject<UIPreferences>(data, 'preferences');
+}
+
+function normalizeMcpStatuses(raw: unknown): McpServerStatus[] {
+  if (Array.isArray(raw)) return raw as McpServerStatus[];
+  if (raw && typeof raw === 'object') {
+    return Object.values(raw as Record<string, McpServerStatus>).filter(
+      (item): item is McpServerStatus => Boolean(item && typeof item === 'object'),
+    );
+  }
+  return [];
+}
+
+export async function listMcpServers(): Promise<McpServersListResponse> {
+  const data = await requestJson<unknown>('/mcp/servers');
+  const servers = unwrapArray<PublicMcpServerConfig>(data, ['servers', 'items']);
+  const statuses =
+    data && typeof data === 'object' && 'statuses' in data
+      ? normalizeMcpStatuses((data as { statuses?: unknown }).statuses)
+      : [];
+  return { servers, statuses };
+}
+
+export async function createMcpServer(
+  input: CreateMcpServerInput,
+): Promise<McpServerMutationResponse> {
+  const data = await requestJson<unknown>('/mcp/servers', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  const server = unwrapObject<PublicMcpServerConfig>(data, 'server');
+  const status =
+    data &&
+    typeof data === 'object' &&
+    'status' in data &&
+    (data as { status?: unknown }).status &&
+    typeof (data as { status?: unknown }).status === 'object'
+      ? ((data as { status: McpServerStatus }).status)
+      : undefined;
+  return { server, status };
+}
+
+export async function updateMcpServer(
+  id: string,
+  patch: Partial<CreateMcpServerInput>,
+): Promise<McpServerMutationResponse> {
+  const data = await requestJson<unknown>(`/mcp/servers/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+  const server = unwrapObject<PublicMcpServerConfig>(data, 'server');
+  const status =
+    data &&
+    typeof data === 'object' &&
+    'status' in data &&
+    (data as { status?: unknown }).status &&
+    typeof (data as { status?: unknown }).status === 'object'
+      ? ((data as { status: McpServerStatus }).status)
+      : undefined;
+  return { server, status };
+}
+
+export async function deleteMcpServer(id: string): Promise<{ ok: boolean }> {
+  const data = await requestJson<{ ok?: boolean } | null>(
+    `/mcp/servers/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+  );
+  return { ok: data?.ok !== false };
+}
+
+export async function refreshMcpServer(id: string): Promise<McpServerStatus> {
+  const data = await requestJson<unknown>(
+    `/mcp/servers/${encodeURIComponent(id)}/refresh`,
+    { method: 'POST' },
+  );
+  return unwrapObject<McpServerStatus>(data, 'status');
+}
+
+export async function reportDiagnosticError(
+  entry: ReportDiagnosticErrorInput,
+): Promise<{ ok: boolean; entry?: DiagnosticErrorEntry }> {
+  try {
+    const headers = withAuthHeaders({ 'Content-Type': 'application/json' });
+    const res = await fetch(`${API_BASE}/diagnostics/error`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        source: entry.source ?? 'frontend',
+        message: entry.message.slice(0, 500),
+        stack: entry.stack ? entry.stack.slice(0, 1500) : undefined,
+      }),
+    });
+    if (!res.ok) return { ok: false };
+    const text = await res.text();
+    if (!text) return { ok: true };
+    try {
+      const parsed = JSON.parse(text) as { ok?: boolean; entry?: DiagnosticErrorEntry };
+      return { ok: parsed.ok !== false, entry: parsed.entry };
+    } catch {
+      return { ok: true };
+    }
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function fetchDiagnosticsBundle(): Promise<DiagnosticsBundle> {
+  const data = await requestJson<unknown>('/diagnostics/bundle');
+  return unwrapObject<DiagnosticsBundle>(data, 'bundle');
 }
 
 export async function generateRemoteToken(): Promise<GenerateRemoteTokenResponse> {

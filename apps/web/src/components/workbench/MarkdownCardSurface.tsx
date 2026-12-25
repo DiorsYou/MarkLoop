@@ -1,7 +1,10 @@
 import {
   Children,
   cloneElement,
+  createContext,
   isValidElement,
+  memo,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -20,7 +23,12 @@ export interface MarkdownCardSurfaceProps {
   onSelectionChange?: (selectedText: string) => void;
 }
 
+type HighlightItem = NonNullable<KnowledgeCard['highlights']>[number];
+type HighlightList = NonNullable<KnowledgeCard['highlights']>;
 type HighlightColor = 'yellow' | 'mint' | 'coral' | 'sky';
+
+const EMPTY_HIGHLIGHTS: HighlightList = [];
+const HighlightsContext = createContext<HighlightList>(EMPTY_HIGHLIGHTS);
 
 const HIGHLIGHT_PENS: Array<{
   color: HighlightColor;
@@ -41,10 +49,12 @@ const HIGHLIGHT_CLASS_MAP: Record<HighlightColor, string> = {
   sky: 'hl-sky',
 };
 
-function highlightSavedText(
-  text: string,
-  highlights: NonNullable<KnowledgeCard['highlights']>
-): ReactNode {
+function getHighlightsSignature(highlights: HighlightList): string {
+  if (highlights.length === 0) return '';
+  return highlights.map((h) => `${h.id}:${h.color}:${h.text}`).join('\u001f');
+}
+
+function highlightSavedText(text: string, highlights: HighlightList): ReactNode {
   if (!text || highlights.length === 0) return text;
 
   const sorted = [...highlights]
@@ -59,7 +69,7 @@ function highlightSavedText(
 
   while (cursor < text.length) {
     let bestStart = -1;
-    let bestHighlight: (typeof sorted)[number] | null = null;
+    let bestHighlight: HighlightItem | null = null;
 
     for (const h of sorted) {
       const found = text.indexOf(h.text, cursor);
@@ -98,10 +108,7 @@ function highlightSavedText(
   return segments.length === 1 ? segments[0] : segments;
 }
 
-function highlightTextString(
-  text: string,
-  highlights: NonNullable<KnowledgeCard['highlights']>
-): ReactNode {
+function highlightTextString(text: string, highlights: HighlightList): ReactNode {
   if (!text) return text;
   const inlineRegex = /==([^=\n]{1,160})==/g;
   if (!inlineRegex.test(text)) {
@@ -135,10 +142,7 @@ function highlightTextString(
   return parts;
 }
 
-function applyHighlights(
-  node: ReactNode,
-  highlights: NonNullable<KnowledgeCard['highlights']>
-): ReactNode {
+function applyHighlights(node: ReactNode, highlights: HighlightList): ReactNode {
   return Children.map(node, (child) => {
     if (typeof child === 'string') {
       return highlightTextString(child, highlights);
@@ -157,6 +161,186 @@ function applyHighlights(
   });
 }
 
+// Static module-level Markdown element renderers reading highlights from context.
+// Keeping component identities constant guarantees React never unmounts/remounts
+// <p>/<li> DOM nodes and never wipes active text selection.
+function MdH1({ children }: { children?: ReactNode }) {
+  const highlights = useContext(HighlightsContext);
+  return (
+    <h1 className="text-lg sm:text-xl font-black tracking-tight mt-3 mb-2 border-b-2 border-current pb-1">
+      {applyHighlights(children, highlights)}
+    </h1>
+  );
+}
+
+function MdH2({ children }: { children?: ReactNode }) {
+  const highlights = useContext(HighlightsContext);
+  return (
+    <h2 className="text-base sm:text-lg font-black tracking-tight mt-4 mb-1.5 flex items-center gap-1.5">
+      <span className="inline-block w-2 h-4 rounded-sm border-[1.5px] border-current fill-cream shrink-0" />
+      <span>{applyHighlights(children, highlights)}</span>
+    </h2>
+  );
+}
+
+function MdH3({ children }: { children?: ReactNode }) {
+  const highlights = useContext(HighlightsContext);
+  return (
+    <h3 className="text-sm sm:text-[15px] font-black mt-3 mb-1">
+      {applyHighlights(children, highlights)}
+    </h3>
+  );
+}
+
+function MdP({ children }: { children?: ReactNode }) {
+  const highlights = useContext(HighlightsContext);
+  return (
+    <p className="text-[14px] leading-[1.72] font-medium my-2">
+      {applyHighlights(children, highlights)}
+    </p>
+  );
+}
+
+function MdUl({ children }: { children?: ReactNode }) {
+  return (
+    <ul className="list-disc pl-5 my-2 space-y-1 text-[14px] leading-[1.68] font-medium">
+      {children}
+    </ul>
+  );
+}
+
+function MdOl({ children }: { children?: ReactNode }) {
+  return (
+    <ol className="list-decimal pl-5 my-2 space-y-1 text-[14px] leading-[1.68] font-medium">
+      {children}
+    </ol>
+  );
+}
+
+function MdLi({ children }: { children?: ReactNode }) {
+  const highlights = useContext(HighlightsContext);
+  return <li className="pl-0.5">{applyHighlights(children, highlights)}</li>;
+}
+
+function MdStrong({ children }: { children?: ReactNode }) {
+  const highlights = useContext(HighlightsContext);
+  return (
+    <strong className="font-black">
+      {applyHighlights(children, highlights)}
+    </strong>
+  );
+}
+
+function MdBlockquote({ children }: { children?: ReactNode }) {
+  const highlights = useContext(HighlightsContext);
+  return (
+    <blockquote className="my-2.5 pl-3 pr-2.5 py-2 border-l-4 border-current rounded-r-xl fill-cream text-[13.5px] font-bold">
+      {applyHighlights(children, highlights)}
+    </blockquote>
+  );
+}
+
+function MdCode({
+  className,
+  children,
+  ...props
+}: React.HTMLAttributes<HTMLElement> & { children?: ReactNode }) {
+  const isBlock = Boolean(className);
+  if (isBlock) {
+    return (
+      <code className={`${className ?? ''} text-xs font-mono`} {...props}>
+        {children}
+      </code>
+    );
+  }
+  return (
+    <code
+      className="px-1.5 py-0.5 rounded-md border border-current/40 bg-[var(--bg-muted)] font-mono text-[12.5px] font-bold"
+      {...props}
+    >
+      {children}
+    </code>
+  );
+}
+
+function MdPre({ children }: { children?: ReactNode }) {
+  return (
+    <pre className="my-2.5 p-3 rounded-xl border-2 border-current bg-[var(--bg-muted)] overflow-x-auto text-xs leading-relaxed font-mono shadow-[2px_2px_0_var(--shadow-ink)]">
+      {children}
+    </pre>
+  );
+}
+
+function MdTable({ children }: { children?: ReactNode }) {
+  return (
+    <div className="my-2.5 overflow-x-auto rounded-xl border-2 border-current">
+      <table className="w-full border-collapse text-xs">{children}</table>
+    </div>
+  );
+}
+
+function MdTh({ children }: { children?: ReactNode }) {
+  const highlights = useContext(HighlightsContext);
+  return (
+    <th className="border-b-2 border-r border-current last:border-r-0 px-2.5 py-1.5 text-left font-black fill-cream">
+      {applyHighlights(children, highlights)}
+    </th>
+  );
+}
+
+function MdTd({ children }: { children?: ReactNode }) {
+  const highlights = useContext(HighlightsContext);
+  return (
+    <td className="border-b border-r border-current/35 last:border-r-0 px-2.5 py-1.5 font-medium">
+      {applyHighlights(children, highlights)}
+    </td>
+  );
+}
+
+function MdHr() {
+  return <hr className="my-3 border-t-2 border-dashed border-current/40" />;
+}
+
+const MD_COMPONENTS: Components = {
+  h1: MdH1,
+  h2: MdH2,
+  h3: MdH3,
+  p: MdP,
+  ul: MdUl,
+  ol: MdOl,
+  li: MdLi,
+  strong: MdStrong,
+  blockquote: MdBlockquote,
+  code: MdCode,
+  pre: MdPre,
+  table: MdTable,
+  th: MdTh,
+  td: MdTd,
+  hr: MdHr,
+};
+
+const REMARK_PLUGINS = [remarkGfm];
+
+interface MemoizedMarkdownBodyProps {
+  content: string;
+  highlights: HighlightList;
+  highlightsKey: string;
+}
+
+const MemoizedMarkdownBody = memo(
+  function MemoizedMarkdownBody({ content, highlights }: MemoizedMarkdownBodyProps) {
+    return (
+      <HighlightsContext.Provider value={highlights}>
+        <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={MD_COMPONENTS}>
+          {content || '*暂无内容，点击右侧卡片继续探索或新建知识卡。*'}
+        </ReactMarkdown>
+      </HighlightsContext.Provider>
+    );
+  },
+  (prev, next) =>
+    prev.content === next.content && prev.highlightsKey === next.highlightsKey
+);
+
 export function MarkdownCardSurface({
   plugin,
   card,
@@ -170,10 +354,14 @@ export function MarkdownCardSurface({
     setSelectedText('');
   }, [card.id]);
 
-  const highlights = card.highlights ?? [];
+  const highlights = card.highlights ?? EMPTY_HIGHLIGHTS;
+  const highlightsKey = useMemo(
+    () => getHighlightsSignature(highlights),
+    [highlights]
+  );
 
   const updateSelected = (next: string) => {
-    setSelectedText(next);
+    setSelectedText((prev) => (prev === next ? prev : next));
     onSelectionChange?.(next);
   };
 
@@ -226,95 +414,6 @@ export function MarkdownCardSurface({
     const nextHighlights = highlights.filter((h) => h.id !== highlightId);
     await updateCard(plugin.id, card.id, { highlights: nextHighlights });
   };
-
-  const markdownComponents = useMemo<Components>(
-    () => ({
-      h1: ({ children }) => (
-        <h1 className="text-lg sm:text-xl font-black tracking-tight mt-3 mb-2 border-b-2 border-current pb-1">
-          {applyHighlights(children, highlights)}
-        </h1>
-      ),
-      h2: ({ children }) => (
-        <h2 className="text-base sm:text-lg font-black tracking-tight mt-4 mb-1.5 flex items-center gap-1.5">
-          <span className="inline-block w-2 h-4 rounded-sm border-[1.5px] border-current fill-cream shrink-0" />
-          <span>{applyHighlights(children, highlights)}</span>
-        </h2>
-      ),
-      h3: ({ children }) => (
-        <h3 className="text-sm sm:text-[15px] font-black mt-3 mb-1">
-          {applyHighlights(children, highlights)}
-        </h3>
-      ),
-      p: ({ children }) => (
-        <p className="text-[14px] leading-[1.72] font-medium my-2">
-          {applyHighlights(children, highlights)}
-        </p>
-      ),
-      ul: ({ children }) => (
-        <ul className="list-disc pl-5 my-2 space-y-1 text-[14px] leading-[1.68] font-medium">
-          {children}
-        </ul>
-      ),
-      ol: ({ children }) => (
-        <ol className="list-decimal pl-5 my-2 space-y-1 text-[14px] leading-[1.68] font-medium">
-          {children}
-        </ol>
-      ),
-      li: ({ children }) => (
-        <li className="pl-0.5">{applyHighlights(children, highlights)}</li>
-      ),
-      strong: ({ children }) => (
-        <strong className="font-black">
-          {applyHighlights(children, highlights)}
-        </strong>
-      ),
-      blockquote: ({ children }) => (
-        <blockquote className="my-2.5 pl-3 pr-2.5 py-2 border-l-4 border-current rounded-r-xl fill-cream text-[13.5px] font-bold">
-          {applyHighlights(children, highlights)}
-        </blockquote>
-      ),
-      code: ({ className, children, ...props }) => {
-        const isBlock = Boolean(className);
-        if (isBlock) {
-          return (
-            <code className={`${className ?? ''} text-xs font-mono`} {...props}>
-              {children}
-            </code>
-          );
-        }
-        return (
-          <code
-            className="px-1.5 py-0.5 rounded-md border border-current/40 bg-[var(--bg-muted)] font-mono text-[12.5px] font-bold"
-            {...props}
-          >
-            {children}
-          </code>
-        );
-      },
-      pre: ({ children }) => (
-        <pre className="my-2.5 p-3 rounded-xl border-2 border-current bg-[var(--bg-muted)] overflow-x-auto text-xs leading-relaxed font-mono shadow-[2px_2px_0_var(--shadow-ink)]">
-          {children}
-        </pre>
-      ),
-      table: ({ children }) => (
-        <div className="my-2.5 overflow-x-auto rounded-xl border-2 border-current">
-          <table className="w-full border-collapse text-xs">{children}</table>
-        </div>
-      ),
-      th: ({ children }) => (
-        <th className="border-b-2 border-r border-current last:border-r-0 px-2.5 py-1.5 text-left font-black fill-cream">
-          {applyHighlights(children, highlights)}
-        </th>
-      ),
-      td: ({ children }) => (
-        <td className="border-b border-r border-current/35 last:border-r-0 px-2.5 py-1.5 font-medium">
-          {applyHighlights(children, highlights)}
-        </td>
-      ),
-      hr: () => <hr className="my-3 border-t-2 border-dashed border-current/40" />,
-    }),
-    [highlights]
-  );
 
   return (
     <div className="flex flex-col gap-2.5 flex-1">
@@ -381,7 +480,7 @@ export function MarkdownCardSurface({
         </div>
       )}
 
-      {/* Markdown Content Body */}
+      {/* Memoized Markdown Content Body */}
       <div
         ref={markdownContainerRef}
         onMouseUp={handleCaptureSelection}
@@ -389,9 +488,11 @@ export function MarkdownCardSurface({
         onTouchEnd={handleCaptureSelection}
         className="pb-6 select-text"
       >
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-          {card.content || '*暂无内容，点击右侧卡片继续探索或新建知识卡。*'}
-        </ReactMarkdown>
+        <MemoizedMarkdownBody
+          content={card.content}
+          highlights={highlights}
+          highlightsKey={highlightsKey}
+        />
       </div>
     </div>
   );

@@ -1,0 +1,333 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { CardRevision, KnowledgeCard } from '@learning-os/shared';
+import { Check, History, Loader2, RotateCcw, X } from 'lucide-react';
+import { listCardRevisions, rollbackCardRevision } from '../../lib/api';
+import { useOSStore } from '../../store/useOSStore';
+
+interface CardRevisionPopoverProps {
+  pluginId: string;
+  cardId: string;
+  /** Used as O(1) reference dependencies to silently refresh the revision count after edits/patches. */
+  updatedAt?: string;
+  content?: string;
+  /** When true, renders nothing until at least one revision snapshot exists. */
+  hideWhenEmpty?: boolean;
+  /** Optional hook invoked right after a successful rollback. */
+  onRolledBack?: (card: KnowledgeCard) => void;
+  /** Slightly larger padding for KnowledgeSurface header alignment. */
+  size?: 'xs' | 'sm';
+}
+
+function formatRevisionTime(iso: string): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return iso || '';
+  const date = new Date(ts);
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const hhmm = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  if (sameDay) {
+    return `今天 ${hhmm}:${pad(date.getSeconds())}`;
+  }
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${hhmm}`;
+}
+
+function sortRevisionsDesc(list: CardRevision[]): CardRevision[] {
+  return [...list].sort(
+    (a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0)
+  );
+}
+
+export function CardRevisionPopover({
+  pluginId,
+  cardId,
+  updatedAt,
+  content,
+  hideWhenEmpty = false,
+  onRolledBack,
+  size = 'xs',
+}: CardRevisionPopoverProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [revisions, setRevisions] = useState<CardRevision[]>([]);
+  const [rollingBackId, setRollingBackId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [rolledBackNotice, setRolledBackNotice] = useState(false);
+
+  const loadRevisions = useCallback(
+    async (showSpinner: boolean) => {
+      if (!pluginId || !cardId) return;
+      if (showSpinner) {
+        setLoading(true);
+      }
+      setError(null);
+      try {
+        const list = await listCardRevisions(pluginId, cardId);
+        setRevisions(sortRevisionsDesc(list));
+      } catch (err) {
+        if (showSpinner) {
+          setError(err instanceof Error ? err.message : '读取历史版本失败');
+        }
+      } finally {
+        if (showSpinner) {
+          setLoading(false);
+        }
+      }
+    },
+    [pluginId, cardId]
+  );
+
+  // Reset popover state on card change
+  useEffect(() => {
+    setOpen(false);
+    setError(null);
+    setRolledBackNotice(false);
+  }, [pluginId, cardId]);
+
+  // Silently fetch revision list on mount & whenever content updates
+  useEffect(() => {
+    let cancelled = false;
+    void listCardRevisions(pluginId, cardId)
+      .then((list) => {
+        if (!cancelled) {
+          setRevisions(sortRevisionsDesc(list));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRevisions([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pluginId, cardId, updatedAt, content]);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Dismiss on outside click, iframe click, or Escape (captured before fullscreen Esc)
+  useEffect(() => {
+    if (!open) return;
+
+    const handleMouseDown = (event: MouseEvent) => {
+      if (
+        containerRef.current &&
+        event.target instanceof Node &&
+        !containerRef.current.contains(event.target)
+      ) {
+        setOpen(false);
+      }
+    };
+
+    const handleWindowBlur = () => {
+      if (document.activeElement?.tagName === 'IFRAME') {
+        setOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleMouseDown);
+    window.addEventListener('blur', handleWindowBlur);
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
+
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      window.removeEventListener('blur', handleWindowBlur);
+      window.removeEventListener('keydown', handleKeyDown, { capture: true });
+    };
+  }, [open]);
+
+  const handleToggle = () => {
+    const nextOpen = !open;
+    setOpen(nextOpen);
+    if (nextOpen) {
+      void loadRevisions(true);
+    }
+  };
+
+  const handleRollback = async (revision: CardRevision) => {
+    if (rollingBackId) return;
+    setRollingBackId(revision.revisionId);
+    setError(null);
+    try {
+      const restored = await rollbackCardRevision(
+        pluginId,
+        cardId,
+        revision.revisionId
+      );
+      await useOSStore.getState().refreshVault();
+      onRolledBack?.(restored);
+      setOpen(false);
+      setRolledBackNotice(true);
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+      noticeTimerRef.current = window.setTimeout(() => {
+        setRolledBackNotice(false);
+      }, 2200);
+      void loadRevisions(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '回退历史版本失败');
+    } finally {
+      setRollingBackId(null);
+    }
+  };
+
+  if (hideWhenEmpty && !open && !rolledBackNotice && revisions.length === 0) {
+    return null;
+  }
+
+  const buttonPadding = size === 'sm' ? 'px-2.5 py-1 text-xs' : 'px-2 py-1 text-[11px]';
+  const iconSize = size === 'sm' ? 'w-3.5 h-3.5' : 'w-3 h-3';
+
+  return (
+    <div ref={containerRef} className="relative inline-flex shrink-0">
+      <button
+        type="button"
+        onClick={handleToggle}
+        className={`ink-btn ${buttonPadding} font-black inline-flex items-center gap-1 cursor-pointer ${
+          rolledBackNotice
+            ? 'fill-mint'
+            : open
+              ? 'fill-cream'
+              : 'fill-paper'
+        }`}
+        title="查看本卡片的历史修改快照，并支持一键回退"
+      >
+        {rolledBackNotice ? (
+          <>
+            <Check className={iconSize} />
+            已回退
+          </>
+        ) : (
+          <>
+            <History className={iconSize} />
+            历史版本
+            {revisions.length > 0 && (
+              <span className="px-1 rounded border border-current/45 fill-cream text-[10px] leading-tight font-mono font-black">
+                {revisions.length}
+              </span>
+            )}
+          </>
+        )}
+      </button>
+
+      {open && (
+        <div
+          role="dialog"
+          aria-label="卡片历史版本"
+          className="absolute right-0 top-full mt-1.5 z-50 w-[272px] sm:w-[304px] max-w-[calc(100vw-2rem)] ink-box fill-paper overflow-hidden shadow-[4px_4px_0_var(--shadow-ink)]"
+        >
+          <div className="px-2.5 py-1.5 border-b-2 border-current fill-cream flex items-center justify-between gap-2">
+            <span className="text-[11px] font-black inline-flex items-center gap-1">
+              <History className="w-3.5 h-3.5 shrink-0" />
+              历史版本快照
+            </span>
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              aria-label="关闭历史版本面板"
+              className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="p-2 space-y-1.5 max-h-[264px] overflow-y-auto ink-scroll">
+            {error && (
+              <div className="rounded-lg border-[1.5px] border-current fill-coral px-2 py-1.5 text-[11px] font-black leading-snug">
+                {error}
+              </div>
+            )}
+
+            {loading ? (
+              <div className="py-5 flex items-center justify-center gap-1.5 text-[11px] font-bold opacity-75">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                读取历史版本…
+              </div>
+            ) : revisions.length === 0 ? (
+              <div className="py-4 px-2 text-center text-[11px] font-bold opacity-75 leading-relaxed">
+                暂无历史版本快照。AI 修改或热修本卡片前会自动保存备份，随时可一键回退。
+              </div>
+            ) : (
+              revisions.map((rev, idx) => {
+                const isRolling = rollingBackId === rev.revisionId;
+                return (
+                  <div
+                    key={rev.revisionId}
+                    className="rounded-xl border-[1.5px] border-current/70 bg-[var(--bg-muted)] p-2 space-y-1.5"
+                  >
+                    <div className="flex items-start justify-between gap-1.5">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1">
+                          {idx === 0 && (
+                            <span className="px-1 py-[1px] rounded border border-current/60 fill-sky text-[9px] font-black shrink-0">
+                              最近
+                            </span>
+                          )}
+                          <span className="text-[11px] font-black truncate">
+                            {rev.reason || '自动备份'}
+                          </span>
+                        </div>
+                        <div className="text-[10px] font-bold opacity-65 mt-0.5">
+                          {formatRevisionTime(rev.createdAt)}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={Boolean(rollingBackId)}
+                        onClick={() => void handleRollback(rev)}
+                        className="ink-btn fill-mint px-2 py-0.5 text-[10.5px] font-black inline-flex items-center gap-1 shrink-0 disabled:opacity-50 cursor-pointer"
+                        title="恢复卡片到此历史版本"
+                      >
+                        {isRolling ? (
+                          <>
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            回退中
+                          </>
+                        ) : (
+                          <>
+                            <RotateCcw className="w-3 h-3" />
+                            回退到此版
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    {rev.title && (
+                      <div className="text-[10.5px] font-bold opacity-80 truncate">
+                        {rev.title}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default CardRevisionPopover;

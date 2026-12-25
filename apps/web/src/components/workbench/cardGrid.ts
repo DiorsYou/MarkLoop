@@ -36,18 +36,7 @@ export function cycleBentoSpan(span: BentoSpan): BentoSpan {
 }
 
 export function rotateBentoSpan(span: BentoSpan): BentoSpan {
-  switch (span) {
-    case 'wide':
-      return 'tall';
-    case 'tall':
-      return 'wide';
-    case 'square':
-      return 'wide';
-    case 'feature':
-      return 'wide';
-    default:
-      return 'wide';
-  }
+  return cycleBentoSpan(span);
 }
 
 export function cycleCardAccent(accent: AccentToken): AccentToken {

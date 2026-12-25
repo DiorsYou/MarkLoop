@@ -27,8 +27,9 @@ A local-first personal learning workspace and desktop app with an integrated AI 
 
 - **Subject Workspaces & Resizable Card Grid**
   - Organize study materials by subject inside a resizable 3-column workbench: reading/interactive view on the left, AI assistant in the middle, and a flexible card grid on the right.
-  - Cards support Markdown with inline highlighter marks, interactive HTML cards (with persistent local state), and video companion notes.
-  - Adjust card grid sizes (`1×1`, `2×1`, `1×2`, `2×2`), rotate card orientation (`R` while dragging), pin important cards in place (preventing accidental moves or deletion), drag to reorder, and tidy empty grid gaps with one click.
+  - Cards support Markdown with inline highlighter marks, interactive HTML cards (with persistent local state, AI-assisted live patching, and 1-click revision rollback), and video companion notes.
+  - Adjust card grid sizes (`1×1`, `2×1`, `1×2`, `2×2`), rotate through all 4 sizes (`R` while dragging), pin important cards in place (preventing accidental moves or deletion), drag to reorder, and tidy empty grid gaps with one click.
+  - Customize reading preferences (font scale, line height, eye-care paper tints, highlight color, and default thinking effort) from Settings or directly via the assistant, with 1-click reset to defaults.
 
 - **Local Multimedia & Online Reference Library**
   - Link local files or entire directories directly without copying (`PDF`, `EPUB`, `DOCX`, `XLSX`, `CSV`, `HTML`, `Markdown`, `SRT`, `PNG`, `JPG`, `GIF`, `WEBP`, `MP3`, `WAV`, `M4A`, `MP4`, `AVI`, `MKV`, `MOV`, `WEBM`, etc.). Large documents are inspected incrementally via table of contents, keyword search, and targeted chunks.
@@ -39,11 +40,12 @@ A local-first personal learning workspace and desktop app with an integrated AI 
   - Play local videos with `.srt` / `.vtt` timestamped notes, or capture a desktop course window / screen directly inside the Electron app.
   - Optional frame-change detection automatically captures slides when the screen settles and asks the assistant to record timestamped highlight notes; optional Whisper speech-to-text transcribes audio slices into searchable notes.
 
-- **Controllable AI Study Assistant & Approval-Gated Custom Tools**
-  - Stop generation at any time (`Esc`) or send a follow-up message mid-stream (`Enter`) to redirect the response without losing already-generated text (`Shift+Enter` for a new line).
+- **Controllable AI Study Assistant, MCP Client & Custom Tools**
+  - Stop generation at any time (`Esc`), send a follow-up message mid-stream (`Enter`) to redirect the response without losing already-generated text (`Shift+Enter` for a new line), and adjust per-turn thinking effort (`low` / `medium` / `high`).
   - Built-in `/` slash commands (`/card`, `/plan`, `/sticky`, `/quiz`, `/feynman`, `/compare`, `/deep`, `/review`, `/clear`), plus custom user commands loaded automatically from `vault/skills/*.md`.
-  - Use `@` to explicitly reference cards, source files, or sticky notes. Tool calls, permission checks, and token usage are visible in real time in the chat and in the X-Ray drawer.
-  - When encountering an unsupported format or custom local task, the assistant can draft a Python helper tool for explicit user review and approval; approved tools are stored in `vault/tools/` and run inside an environment-stripped subprocess with no API keys exposed.
+  - Use `@` to explicitly reference cards, source files, or sticky notes. The assistant can also perform safe workspace UI actions (open a workspace/card, toggle theme, collapse the card grid, enter fullscreen focus, or start a focus timer).
+  - Connect external HTTP or stdio **MCP servers** (with API keys stripped from stdio subprocesses) so their tools appear alongside built-in tools; when encountering an unsupported local format, the assistant can also draft an approval-gated Python tool persisted in `vault/tools/` and run in an env-stripped subprocess.
+  - Tool calls, permission checks, token usage, and sanitized runtime diagnostics (recent error ring buffer and boot log tail) are inspectable from the X-Ray drawer and Settings.
   - Automatically queries `/v1/models` to detect model context limits and native image input support (BYOK: DeepSeek, OpenAI-compatible endpoints, OpenAI, Anthropic Claude, Google Gemini, and local Ollama).
 
 - **Plans, Sticky Notes, Spaced Repetition & Remote Access**
@@ -58,9 +60,9 @@ MarkLoop/
 ├── packages/shared/       # Shared TypeScript types (workspaces, cards, skills, settings, desktop bridge)
 ├── apps/server/           # Hono + Node.js local server, VaultStore, reference extractors, and agent loop
 │   └── src/
-│       ├── vault/         # File-based storage, SQLite FTS5 card index, FSRS scheduling, linked references, vault/tools
+│       ├── vault/         # File-based storage, SQLite FTS5 card index, FSRS scheduling, revisions, preferences, vault/tools
 │       ├── llm/           # Multi-provider BYOK router and model capability detection
-│       └── harness/       # Context assembly, tool/skill/custom-tool registries, extractors, library index, web ingestor, transcriber
+│       └── harness/       # Context assembly, tool/skill/custom-tool registries, MCP client, diagnostics, extractors, library index, web ingestor, transcriber
 ├── apps/web/              # React 19 + Vite + Tailwind CSS + Zustand frontend
 ├── apps/desktop/          # Electron desktop shell (in-process server, native dialogs, window capture, floating stickies)
 └── docs/images/           # Documentation screenshots

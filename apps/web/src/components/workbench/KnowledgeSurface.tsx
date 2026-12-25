@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import type {
   KnowledgeCard,
   KnowledgePluginWithCards,
@@ -10,6 +10,7 @@ import {
   StickyNote,
 } from 'lucide-react';
 import { useOSStore } from '../../store/useOSStore';
+import { CardRevisionPopover } from './CardRevisionPopover';
 import { getCardRenderer, getCardRendererMeta } from './renderers';
 
 interface KnowledgeSurfaceProps {
@@ -38,7 +39,51 @@ function formatNextReviewHint(card: KnowledgeCard): string {
   return '已记录本次复习';
 }
 
-export function KnowledgeSurface({
+function getHighlightsKey(highlights?: KnowledgeCard['highlights']): string {
+  if (!highlights || highlights.length === 0) return '';
+  return highlights.map((h) => `${h.id}:${h.color}:${h.text}`).join('\u001f');
+}
+
+function getVideoNotesKey(videoMeta?: KnowledgeCard['videoMeta']): string {
+  if (!videoMeta) return '';
+  const notesPart = (videoMeta.notes ?? [])
+    .map((n) => `${n.id}:${n.timestampSec}:${n.title}`)
+    .join('|');
+  const transcriptCount = videoMeta.transcript?.length ?? 0;
+  return `${videoMeta.sourceUrl ?? ''}#${videoMeta.durationSec ?? ''}#${transcriptCount}#${notesPart}`;
+}
+
+function areKnowledgePropsEqual(
+  prev: KnowledgeSurfaceProps,
+  next: KnowledgeSurfaceProps
+): boolean {
+  if (prev.isDropTarget !== next.isDropTarget) return false;
+  if (prev.onOpenAgentMobile !== next.onOpenAgentMobile) return false;
+  if (prev.plugin.id !== next.plugin.id) return false;
+
+  const a = prev.card;
+  const b = next.card;
+  if (a === b) return true;
+
+  return (
+    a.id === b.id &&
+    a.title === b.title &&
+    a.tag === b.tag &&
+    a.summary === b.summary &&
+    a.accent === b.accent &&
+    a.estimatedMinutes === b.estimatedMinutes &&
+    a.renderKind === b.renderKind &&
+    a.content === b.content &&
+    a.updatedAt === b.updatedAt &&
+    a.fsrs?.reps === b.fsrs?.reps &&
+    a.fsrs?.scheduledDays === b.fsrs?.scheduledDays &&
+    a.fsrs?.due === b.fsrs?.due &&
+    getHighlightsKey(a.highlights) === getHighlightsKey(b.highlights) &&
+    getVideoNotesKey(a.videoMeta) === getVideoNotesKey(b.videoMeta)
+  );
+}
+
+function KnowledgeSurfaceImpl({
   plugin,
   card,
   isDropTarget = false,
@@ -123,26 +168,38 @@ export function KnowledgeSurface({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => void handlePinSticky()}
-            className={`ink-btn px-2.5 py-1 text-xs font-black inline-flex items-center gap-1 cursor-pointer ${
-              stickySaved ? 'fill-mint' : 'fill-cream'
-            }`}
-            title={selectedText ? '将当前选中文本贴到桌面便签' : '将卡片摘要贴到桌面便签'}
-          >
-            {stickySaved ? (
-              <>
-                <Check className="w-3.5 h-3.5" />
-                已贴桌面便签
-              </>
-            ) : (
-              <>
-                <StickyNote className="w-3.5 h-3.5" />
-                贴便签
-              </>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {card.renderKind !== 'interactive-html' && (
+              <CardRevisionPopover
+                pluginId={plugin.id}
+                cardId={card.id}
+                updatedAt={card.updatedAt}
+                content={card.content}
+                hideWhenEmpty
+                size="sm"
+              />
             )}
-          </button>
+            <button
+              type="button"
+              onClick={() => void handlePinSticky()}
+              className={`ink-btn px-2.5 py-1 text-xs font-black inline-flex items-center gap-1 cursor-pointer ${
+                stickySaved ? 'fill-mint' : 'fill-cream'
+              }`}
+              title={selectedText ? '将当前选中文本贴到桌面便签' : '将卡片摘要贴到桌面便签'}
+            >
+              {stickySaved ? (
+                <>
+                  <Check className="w-3.5 h-3.5" />
+                  已贴桌面便签
+                </>
+              ) : (
+                <>
+                  <StickyNote className="w-3.5 h-3.5" />
+                  贴便签
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
         {/* Heavy Bold Card Title + Summary */}
@@ -225,5 +282,7 @@ export function KnowledgeSurface({
     </div>
   );
 }
+
+export const KnowledgeSurface = memo(KnowledgeSurfaceImpl, areKnowledgePropsEqual);
 
 export default KnowledgeSurface;

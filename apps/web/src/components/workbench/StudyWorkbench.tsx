@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DndContext,
   DragOverlay,
@@ -47,6 +47,8 @@ const cardGridCollisionDetection: CollisionDetection = (args) => {
 };
 
 const SPLITS_STORAGE_KEY = 'learningos:workbench-splits-v1';
+
+let lastConsumedBentoSeq = 0;
 
 interface WorkbenchSplits {
   knowledgePct: number;
@@ -169,22 +171,36 @@ function DroppableAgentPane({
   );
 }
 
-export function StudyWorkbench() {
+function MobileStreamingBadge({ cardId }: { cardId: string }) {
+  const isStreaming = useOSStore((s) => s.streamingCardId === cardId);
+  if (!isStreaming) return null;
+  return (
+    <span className="px-1.5 py-0.5 rounded-full border border-current fill-mint text-[10px] font-black animate-pulse">
+      回复中
+    </span>
+  );
+}
+
+function StudyWorkbenchImpl() {
   const plugins = useOSStore((s) => s.plugins);
   const activePluginId = useOSStore((s) => s.activePluginId);
   const activeCardId = useOSStore((s) => s.activeCardId);
   const compareCardId = useOSStore((s) => s.compareCardId);
-  const streamingCardId = useOSStore((s) => s.streamingCardId);
   const goHome = useOSStore((s) => s.goHome);
   const selectCard = useOSStore((s) => s.selectCard);
   const setCompareCard = useOSStore((s) => s.setCompareCard);
   const sendAgentMessage = useOSStore((s) => s.sendAgentMessage);
   const updateCard = useOSStore((s) => s.updateCard);
   const reorderCards = useOSStore((s) => s.reorderCards);
+  const uiBentoCollapsed = useOSStore((s) => s.uiBentoCollapsed);
 
   const [draggingCard, setDraggingCard] = useState<KnowledgeCard | null>(null);
   const [mobileView, setMobileView] = useState<'wall' | 'study'>('study');
   const [mobileAgentOpen, setMobileAgentOpen] = useState(false);
+
+  const openMobileAgent = useCallback(() => {
+    setMobileAgentOpen(true);
+  }, []);
 
   // Resizable 3-column desktop split state
   const desktopRowRef = useRef<HTMLDivElement | null>(null);
@@ -198,6 +214,18 @@ export function StudyWorkbench() {
   useEffect(() => {
     saveSplits(splits);
   }, [splits]);
+
+  // React to AI control_workspace_ui bento collapse/expand signal
+  useEffect(() => {
+    if (!uiBentoCollapsed) return;
+    if (uiBentoCollapsed.seq <= lastConsumedBentoSeq) return;
+    lastConsumedBentoSeq = uiBentoCollapsed.seq;
+    setSplits((prev) =>
+      prev.bentoCollapsed === uiBentoCollapsed.value
+        ? prev
+        : { ...prev, bentoCollapsed: uiBentoCollapsed.value }
+    );
+  }, [uiBentoCollapsed]);
 
   useEffect(() => {
     return () => {
@@ -316,7 +344,7 @@ export function StudyWorkbench() {
     return activePlugin.cards.find((c) => c.id === compareCardId) ?? null;
   }, [activePlugin, compareCardId]);
 
-  // Card grid shortcut: press 'R' while dragging a card to rotate wide (2×1) <-> tall (1×2) live
+  // Card grid shortcut: press 'R' while dragging a card to cycle all 4 sizes (1×1 -> 2×1 -> 1×2 -> 2×2)
   useEffect(() => {
     if (!draggingCard || !activePlugin) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -637,7 +665,7 @@ export function StudyWorkbench() {
                 {draggingCard.title}
               </div>
               <div className="mt-1.5 pt-1 border-t border-dashed border-current/45 text-[10px] font-extrabold opacity-80">
-                按 R 旋转 · 拖到卡片换位 / 左页精读 / Agent 对比
+                按 R 轮换尺寸 · 拖到卡片换位 / 左页精读 / Agent 对比
               </div>
             </div>
           ) : null}
@@ -725,7 +753,7 @@ export function StudyWorkbench() {
                 <KnowledgeSurface
                   plugin={activePlugin}
                   card={activeCard}
-                  onOpenAgentMobile={() => setMobileAgentOpen(true)}
+                  onOpenAgentMobile={openMobileAgent}
                 />
               ) : (
                 <div className="p-6 text-center space-y-2">
@@ -756,11 +784,7 @@ export function StudyWorkbench() {
                     <div className="text-left min-w-0">
                       <div className="text-xs font-black flex items-center gap-1.5">
                         <span className="truncate">{activePlugin.tutorPersona}</span>
-                        {streamingCardId === activeCard.id && (
-                          <span className="px-1.5 py-0.5 rounded-full border border-current fill-mint text-[10px] font-black animate-pulse">
-                            回复中
-                          </span>
-                        )}
+                        <MobileStreamingBadge cardId={activeCard.id} />
                       </div>
                       <div className="text-[11px] font-bold opacity-75 truncate">
                         {compareCard
@@ -840,5 +864,7 @@ export function StudyWorkbench() {
     </div>
   );
 }
+
+export const StudyWorkbench = memo(StudyWorkbenchImpl);
 
 export default StudyWorkbench;

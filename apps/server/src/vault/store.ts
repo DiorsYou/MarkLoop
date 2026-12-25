@@ -6,19 +6,24 @@ import { fileURLToPath } from 'node:url';
 import { createEmptyCard, fsrs, Rating, State, type Card, type Grade } from 'ts-fsrs';
 import type {
   AppSettings,
+  CardRevision,
   ChatMessage,
   CustomToolDefinition,
+  DiagnosticErrorEntry,
   FSRSCardState,
   KnowledgeCard,
   KnowledgePluginManifest,
   KnowledgePluginWithCards,
+  McpServerConfig,
   ModelEndpointConfig,
   ProviderKind,
+  PublicMcpServerConfig,
   PublicSettings,
   RemoteAccessConfig,
   StickyNote,
   StudyPlanItem,
   TranscriptionConfig,
+  UIPreferences,
 } from '@learning-os/shared';
 import { createSeedData } from '../data/seed.js';
 
@@ -210,6 +215,67 @@ const MAX_LINKED_DIR_DEPTH = 2;
 const MAX_LINKED_DIR_FILES = 150;
 const MAX_CONTEXT_TOKENS_CAP = 2_000_000;
 const DEFAULT_MAX_CONTEXT_TOKENS = 128_000;
+const MAX_CARD_REVISIONS = 15;
+const MAX_DIAGNOSTIC_ERRORS = 50;
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+const DEFAULT_UI_PREFERENCES: UIPreferences = {
+  fontScale: 1,
+  lineHeight: 1.7,
+  paperTint: 'warm',
+  highlightYellow: '#FDE68A',
+  defaultReasoningEffort: 'medium',
+};
+
+function isPaperTint(value: unknown): value is UIPreferences['paperTint'] {
+  return value === 'warm' || value === 'ivory' || value === 'sage' || value === 'cool';
+}
+
+function isReasoningEffort(value: unknown): value is UIPreferences['defaultReasoningEffort'] {
+  return value === 'low' || value === 'medium' || value === 'high';
+}
+
+function clampRounded(val: number, min: number, max: number): number {
+  return Math.round(Math.min(max, Math.max(min, val)) * 100) / 100;
+}
+
+function normalizeUiPreferences(
+  raw: Partial<UIPreferences> | null | undefined,
+  base: UIPreferences = DEFAULT_UI_PREFERENCES,
+): UIPreferences {
+  const fontScale =
+    typeof raw?.fontScale === 'number' && Number.isFinite(raw.fontScale)
+      ? clampRounded(raw.fontScale, 0.85, 1.35)
+      : base.fontScale;
+  const lineHeight =
+    typeof raw?.lineHeight === 'number' && Number.isFinite(raw.lineHeight)
+      ? clampRounded(raw.lineHeight, 1.45, 2.0)
+      : base.lineHeight;
+  const paperTint = isPaperTint(raw?.paperTint) ? raw.paperTint : base.paperTint;
+  const highlightYellow =
+    typeof raw?.highlightYellow === 'string' && HEX_COLOR_RE.test(raw.highlightYellow.trim())
+      ? raw.highlightYellow.trim().toUpperCase()
+      : base.highlightYellow;
+  const defaultReasoningEffort = isReasoningEffort(raw?.defaultReasoningEffort)
+    ? raw.defaultReasoningEffort
+    : base.defaultReasoningEffort;
+
+  return {
+    fontScale,
+    lineHeight,
+    paperTint,
+    ...(highlightYellow ? { highlightYellow } : {}),
+    defaultReasoningEffort,
+  };
+}
+
+function redactDiagnosticText(input: string, maxLen: number): string {
+  return input
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/-]{8,}/gi, '$1[REDACTED]')
+    .replace(/\b(sk-[A-Za-z0-9_-]{8,})\b/g, '[REDACTED]')
+    .replace(/\b(oc-[A-Za-z0-9_-]{8,})\b/g, '[REDACTED]')
+    .slice(0, maxLen);
+}
 
 const INTERNAL_REF_FILES = new Set([
   '_links.json',
@@ -465,11 +531,15 @@ export class VaultStore {
   private readonly pluginsDir: string;
   private readonly chatsDir: string;
   private readonly snapshotsDir: string;
+  private readonly revisionsDir: string;
   private readonly referencesDir: string;
   private readonly toolsDir: string;
   private readonly plansFile: string;
   private readonly stickiesFile: string;
   private readonly settingsFile: string;
+  private readonly preferencesFile: string;
+  private readonly mcpServersFile: string;
+  private readonly diagnosticErrorsFile: string;
   private readonly sqliteFile: string;
   private readonly seedDemo: boolean;
 
@@ -488,11 +558,15 @@ export class VaultStore {
     this.pluginsDir = path.join(this.vaultDir, 'plugins');
     this.chatsDir = path.join(this.vaultDir, 'chats');
     this.snapshotsDir = path.join(this.vaultDir, 'snapshots');
+    this.revisionsDir = path.join(this.vaultDir, 'revisions');
     this.referencesDir = path.join(this.vaultDir, 'references');
     this.toolsDir = path.join(this.vaultDir, 'tools');
     this.plansFile = path.join(this.vaultDir, 'plans.json');
     this.stickiesFile = path.join(this.vaultDir, 'stickies.json');
     this.settingsFile = path.join(this.vaultDir, 'settings.json');
+    this.preferencesFile = path.join(this.vaultDir, 'preferences.json');
+    this.mcpServersFile = path.join(this.vaultDir, 'mcp-servers.json');
+    this.diagnosticErrorsFile = path.join(this.vaultDir, 'diagnostic-errors.json');
     this.sqliteFile = path.join(this.vaultDir, 'index.sqlite');
   }
 
@@ -509,6 +583,7 @@ export class VaultStore {
     fs.mkdirSync(this.pluginsDir, { recursive: true });
     fs.mkdirSync(this.chatsDir, { recursive: true });
     fs.mkdirSync(this.snapshotsDir, { recursive: true });
+    fs.mkdirSync(this.revisionsDir, { recursive: true });
     fs.mkdirSync(this.referencesDir, { recursive: true });
     fs.mkdirSync(this.toolsDir, { recursive: true });
   }
@@ -884,11 +959,107 @@ export class VaultStore {
     return card;
   }
 
-  updateCard(pluginId: string, cardId: string, patch: Partial<KnowledgeCard>): KnowledgeCard | null {
+  private cardRevisionsPath(pluginId: string, cardId: string): string {
+    const safePluginId = assertSafeId(pluginId, 'pluginId');
+    const safeCardId = assertSafeId(cardId, 'cardId');
+    return path.join(this.revisionsDir, safePluginId, `${safeCardId}.json`);
+  }
+
+  listCardRevisions(pluginId: string, cardId: string): CardRevision[] {
+    if (!SAFE_ID_RE.test((pluginId || '').trim()) || !SAFE_ID_RE.test((cardId || '').trim())) {
+      return [];
+    }
+    const raw = readJsonFile<CardRevision[]>(this.cardRevisionsPath(pluginId, cardId));
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(
+      (rev) =>
+        rev &&
+        typeof rev.revisionId === 'string' &&
+        typeof rev.cardId === 'string' &&
+        typeof rev.content === 'string',
+    );
+  }
+
+  saveCardRevision(pluginId: string, cardId: string, reason = '更新前自动备份'): CardRevision | null {
+    const existing = this.getCard(pluginId, cardId);
+    if (!existing) return null;
+
+    this.ensureDirs();
+    const revisions = this.listCardRevisions(existing.pluginId, existing.id);
+    const rev: CardRevision = {
+      revisionId: generateId('rev'),
+      cardId: existing.id,
+      pluginId: existing.pluginId,
+      content: existing.content,
+      title: existing.title,
+      summary: existing.summary,
+      reason: (reason || '更新前自动备份').trim().slice(0, 120) || '更新前自动备份',
+      createdAt: new Date().toISOString(),
+    };
+    const next = [rev, ...revisions].slice(0, MAX_CARD_REVISIONS);
+    writeJsonFile(this.cardRevisionsPath(existing.pluginId, existing.id), next);
+    return rev;
+  }
+
+  rollbackCardRevision(pluginId: string, cardId: string, revisionId: string): KnowledgeCard | null {
+    const existing = this.getCard(pluginId, cardId);
+    if (!existing) return null;
+
+    const targetId = (revisionId || '').trim();
+    if (!targetId) return null;
+    const revisions = this.listCardRevisions(existing.pluginId, existing.id);
+    const target = revisions.find((r) => r.revisionId === targetId);
+    if (!target) return null;
+
+    // Save current version as a revision first so rollback itself can be undone
+    this.saveCardRevision(existing.pluginId, existing.id, `回退前保存（目标：${target.reason}）`);
+    this.saveCardSnapshot(existing, 'update');
+
+    const now = new Date().toISOString();
+    const restored: KnowledgeCard = {
+      ...existing,
+      content: target.content,
+      title: target.title,
+      summary: target.summary,
+      updatedAt: now,
+    };
+
+    writeJsonFile(this.cardFilePath(existing.pluginId, existing.id), restored);
+    this.touchPluginUpdatedAt(existing.pluginId, now);
+    this.indexCard(restored);
+    return restored;
+  }
+
+  updateCard(
+    pluginId: string,
+    cardId: string,
+    patch: Partial<KnowledgeCard>,
+    options?: { revisionReason?: string; skipAutoRevision?: boolean },
+  ): KnowledgeCard | null {
     const existing = this.getCard(pluginId, cardId);
     if (!existing) return null;
 
     this.saveCardSnapshot(existing, 'update');
+
+    if (
+      patch.content !== undefined &&
+      patch.content !== existing.content &&
+      !options?.skipAutoRevision
+    ) {
+      const latest = this.listCardRevisions(existing.pluginId, existing.id)[0];
+      const recentlySavedIdentical =
+        latest &&
+        latest.content === existing.content &&
+        latest.title === existing.title &&
+        Date.now() - Date.parse(latest.createdAt) < 5000;
+      if (!recentlySavedIdentical) {
+        this.saveCardRevision(
+          existing.pluginId,
+          existing.id,
+          options?.revisionReason || '编辑内容前自动备份',
+        );
+      }
+    }
 
     const now = new Date().toISOString();
     const updated: KnowledgeCard = {
@@ -2060,6 +2231,235 @@ export class VaultStore {
       // Ignore optional .py cleanup error.
     }
     return true;
+  }
+
+  // -------------------- UI Preferences --------------------
+
+  getPreferences(): UIPreferences {
+    const stored = readJsonFile<Partial<UIPreferences>>(this.preferencesFile);
+    return normalizeUiPreferences(stored, DEFAULT_UI_PREFERENCES);
+  }
+
+  updatePreferences(patch: Partial<UIPreferences>): UIPreferences {
+    this.ensureDirs();
+    const current = this.getPreferences();
+    const next = normalizeUiPreferences(patch, current);
+    writeJsonFile(this.preferencesFile, next);
+    return next;
+  }
+
+  resetPreferences(): UIPreferences {
+    this.ensureDirs();
+    const reset = { ...DEFAULT_UI_PREFERENCES };
+    writeJsonFile(this.preferencesFile, reset);
+    return reset;
+  }
+
+  // -------------------- MCP Server Configs --------------------
+
+  private readRawMcpServers(): McpServerConfig[] {
+    const raw = readJsonFile<McpServerConfig[]>(this.mcpServersFile);
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(
+      (item) =>
+        item &&
+        typeof item.id === 'string' &&
+        typeof item.name === 'string' &&
+        (item.transport === 'http' || item.transport === 'stdio'),
+    );
+  }
+
+  listMcpServers(): McpServerConfig[] {
+    return this.readRawMcpServers().sort((a, b) =>
+      (a.createdAt || '').localeCompare(b.createdAt || ''),
+    );
+  }
+
+  listPublicMcpServers(): PublicMcpServerConfig[] {
+    return this.listMcpServers().map((cfg) => {
+      const { headers, ...rest } = cfg;
+      const headerKeys = headers ? Object.keys(headers).filter(Boolean) : [];
+      return {
+        ...rest,
+        headerKeys,
+        hasHeaders: headerKeys.length > 0,
+      };
+    });
+  }
+
+  getMcpServer(id: string): McpServerConfig | null {
+    const query = (id || '').trim();
+    if (!query || !SAFE_ID_RE.test(query)) return null;
+    return this.readRawMcpServers().find((s) => s.id === query) || null;
+  }
+
+  saveMcpServer(
+    input: Omit<McpServerConfig, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
+  ): McpServerConfig {
+    this.ensureDirs();
+    const name = String(input.name || '').trim();
+    if (!name) throw new Error('MCP server name is required');
+    if (input.transport !== 'http' && input.transport !== 'stdio') {
+      throw new Error(`Invalid MCP transport: "${String(input.transport)}"`);
+    }
+    if (input.command && input.command.includes('\0')) {
+      throw new Error('Invalid MCP command');
+    }
+    if (input.url && input.url.includes('\0')) {
+      throw new Error('Invalid MCP url');
+    }
+
+    const id = input.id ? assertSafeId(input.id, 'mcpServerId') : slugifyId('mcp', name);
+    const list = this.readRawMcpServers();
+    const existingIdx = list.findIndex((s) => s.id === id);
+    const now = new Date().toISOString();
+
+    const cleanHeaders =
+      input.headers && typeof input.headers === 'object'
+        ? Object.fromEntries(
+            Object.entries(input.headers)
+              .filter(([k, v]) => typeof k === 'string' && k.trim() && typeof v === 'string')
+              .map(([k, v]) => [k.trim(), v]),
+          )
+        : undefined;
+
+    const cleanArgs = Array.isArray(input.args)
+      ? input.args.filter((a): a is string => typeof a === 'string')
+      : undefined;
+
+    const record: McpServerConfig = {
+      id,
+      name,
+      transport: input.transport,
+      ...(input.command?.trim() ? { command: input.command.trim() } : {}),
+      ...(cleanArgs !== undefined ? { args: cleanArgs } : {}),
+      ...(input.url?.trim() ? { url: input.url.trim() } : {}),
+      ...(cleanHeaders && Object.keys(cleanHeaders).length > 0 ? { headers: cleanHeaders } : {}),
+      enabled: input.enabled !== false,
+      createdAt: existingIdx !== -1 ? list[existingIdx].createdAt : now,
+      updatedAt: now,
+    };
+
+    if (existingIdx !== -1) {
+      list[existingIdx] = record;
+    } else {
+      list.push(record);
+    }
+    writeJsonFile(this.mcpServersFile, list);
+    return record;
+  }
+
+  updateMcpServer(
+    id: string,
+    patch: Partial<Omit<McpServerConfig, 'id' | 'createdAt' | 'updatedAt'>>,
+  ): McpServerConfig | null {
+    const safeId = (id || '').trim();
+    if (!SAFE_ID_RE.test(safeId)) return null;
+    const list = this.readRawMcpServers();
+    const idx = list.findIndex((s) => s.id === safeId);
+    if (idx === -1) return null;
+
+    const existing = list[idx];
+    if (patch.command && patch.command.includes('\0')) {
+      throw new Error('Invalid MCP command');
+    }
+    if (patch.url && patch.url.includes('\0')) {
+      throw new Error('Invalid MCP url');
+    }
+
+    let nextHeaders = existing.headers;
+    if (patch.headers !== undefined) {
+      const cleaned = Object.fromEntries(
+        Object.entries(patch.headers)
+          .filter(([k, v]) => typeof k === 'string' && k.trim() && typeof v === 'string')
+          .map(([k, v]) => [k.trim(), v]),
+      );
+      nextHeaders = Object.keys(cleaned).length > 0 ? cleaned : undefined;
+    }
+
+    const updated: McpServerConfig = {
+      id: existing.id,
+      name: typeof patch.name === 'string' && patch.name.trim() ? patch.name.trim() : existing.name,
+      transport:
+        patch.transport === 'http' || patch.transport === 'stdio'
+          ? patch.transport
+          : existing.transport,
+      ...(patch.command !== undefined
+        ? patch.command.trim()
+          ? { command: patch.command.trim() }
+          : {}
+        : existing.command
+          ? { command: existing.command }
+          : {}),
+      ...(patch.args !== undefined
+        ? { args: patch.args.filter((a): a is string => typeof a === 'string') }
+        : existing.args !== undefined
+          ? { args: existing.args }
+          : {}),
+      ...(patch.url !== undefined
+        ? patch.url.trim()
+          ? { url: patch.url.trim() }
+          : {}
+        : existing.url
+          ? { url: existing.url }
+          : {}),
+      ...(nextHeaders ? { headers: nextHeaders } : {}),
+      enabled: typeof patch.enabled === 'boolean' ? patch.enabled : existing.enabled,
+      createdAt: existing.createdAt,
+      updatedAt: new Date().toISOString(),
+    };
+
+    list[idx] = updated;
+    writeJsonFile(this.mcpServersFile, list);
+    return updated;
+  }
+
+  deleteMcpServer(id: string): boolean {
+    const safeId = (id || '').trim();
+    if (!SAFE_ID_RE.test(safeId)) return false;
+    const list = this.readRawMcpServers();
+    const next = list.filter((s) => s.id !== safeId);
+    if (next.length === list.length) return false;
+    writeJsonFile(this.mcpServersFile, next);
+    return true;
+  }
+
+  // -------------------- Diagnostic Errors (ring buffer max 50) --------------------
+
+  recordDiagnosticError(
+    entry: Omit<DiagnosticErrorEntry, 'id' | 'timestamp'>,
+  ): DiagnosticErrorEntry {
+    this.ensureDirs();
+    const source: DiagnosticErrorEntry['source'] =
+      entry.source === 'frontend' || entry.source === 'backend' || entry.source === 'desktop'
+        ? entry.source
+        : 'backend';
+    const created: DiagnosticErrorEntry = {
+      id: generateId('err'),
+      timestamp: new Date().toISOString(),
+      source,
+      message: redactDiagnosticText(String(entry.message || 'Unknown error').trim(), 1000),
+      ...(typeof entry.stack === 'string' && entry.stack.trim()
+        ? { stack: redactDiagnosticText(entry.stack.trim(), 4000) }
+        : {}),
+    };
+
+    const existing = this.listDiagnosticErrors(MAX_DIAGNOSTIC_ERRORS);
+    const next = [created, ...existing].slice(0, MAX_DIAGNOSTIC_ERRORS);
+    writeJsonFile(this.diagnosticErrorsFile, next);
+    return created;
+  }
+
+  listDiagnosticErrors(limit?: number): DiagnosticErrorEntry[] {
+    const raw = readJsonFile<DiagnosticErrorEntry[]>(this.diagnosticErrorsFile);
+    if (!Array.isArray(raw)) return [];
+    const valid = raw.filter(
+      (item) => item && typeof item.id === 'string' && typeof item.message === 'string',
+    );
+    if (typeof limit === 'number' && Number.isFinite(limit) && limit >= 0) {
+      return valid.slice(0, Math.floor(limit));
+    }
+    return valid;
   }
 
   // -------------------- Settings --------------------

@@ -20,10 +20,12 @@ import type {
   ExtractCardsRequest,
   ForgePluginRequest,
   KnowledgeCard,
+  McpServerConfig,
   NetworkInfoResponse,
   OSCommandRequest,
   PluginIconKind,
   StickyNote,
+  UIPreferences,
 } from '@learning-os/shared';
 import { createVaultStore, vaultStore, type VaultStore } from './vault/store.js';
 import {
@@ -42,7 +44,16 @@ import {
   executeCustomTool,
   pendingProposalStore,
 } from './harness/custom-tools.js';
+import {
+  buildDiagnosticsBundle,
+  recentTraceBuffer,
+  redactSensitiveText,
+} from './harness/diagnostics.js';
 import { libraryIndex } from './harness/library-index.js';
+import {
+  defaultMcpClientManager,
+  type McpClientManager,
+} from './harness/mcp-client.js';
 import { transcribeMedia } from './harness/media-transcriber.js';
 import { defaultSkillRegistry } from './harness/skills.js';
 import { ingestWebSource } from './harness/web-ingestor.js';
@@ -333,11 +344,13 @@ const chunkNotesSchema = z.object({
 export interface CreateAppOptions {
   webDistDir?: string | null;
   port?: number;
+  mcpManager?: McpClientManager;
 }
 
 export function createApp(store: VaultStore, options: CreateAppOptions = {}): Hono {
   const app = new Hono();
   const webDistDir = resolveWebDistDir(options.webDistDir);
+  const mcpManager = options.mcpManager ?? defaultMcpClientManager;
 
   app.use('*', cors());
 
@@ -371,6 +384,17 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
 
   app.onError((err, c) => {
     const message = err instanceof Error ? err.message : 'Internal server error';
+    try {
+      store.recordDiagnosticError({
+        source: 'backend',
+        message: redactSensitiveText(message),
+        ...(err instanceof Error && err.stack
+          ? { stack: redactSensitiveText(err.stack).slice(0, 2000) }
+          : {}),
+      });
+    } catch {
+      // Never throw inside error handler
+    }
     return c.json({ error: message }, 500);
   });
 
@@ -557,6 +581,31 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
       return c.json({ error: 'Card not found' }, 404);
     }
     return c.json(updated);
+  });
+
+  // Card Revision History & 1-Click Rollback
+  app.get('/api/plugins/:pluginId/cards/:cardId/revisions', (c) => {
+    const pluginId = c.req.param('pluginId');
+    const cardId = c.req.param('cardId');
+    if (!store.getCard(pluginId, cardId)) {
+      return c.json({ error: 'Card not found' }, 404);
+    }
+    return c.json({ revisions: store.listCardRevisions(pluginId, cardId) });
+  });
+
+  app.post('/api/plugins/:pluginId/cards/:cardId/revisions/:revisionId/rollback', (c) => {
+    const pluginId = c.req.param('pluginId');
+    const cardId = c.req.param('cardId');
+    const revisionId = c.req.param('revisionId');
+    const card = store.rollbackCardRevision(pluginId, cardId, revisionId);
+    if (!card) {
+      return c.json({ error: 'Card or revision not found' }, 404);
+    }
+    return c.json({
+      ok: true,
+      card,
+      revisions: store.listCardRevisions(pluginId, cardId),
+    });
   });
 
   // Reference Files (Uploaded + Zero-Copy Local Linked Files & Directories)
@@ -1111,6 +1160,145 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
     return c.json({ ok: true });
   });
 
+  // Reading Appearance & Layout Preferences
+  app.get('/api/preferences', (c) => {
+    return c.json(store.getPreferences());
+  });
+
+  app.put('/api/preferences', async (c) => {
+    let patch: Partial<UIPreferences>;
+    try {
+      patch = (await c.req.json()) as Partial<UIPreferences>;
+    } catch {
+      return c.json({ error: 'Invalid JSON body' }, 400);
+    }
+    return c.json(store.updatePreferences(patch));
+  });
+
+  app.post('/api/preferences/reset', (c) => {
+    return c.json(store.resetPreferences());
+  });
+
+  // External MCP Server Registry & Runtime Status
+  app.get('/api/mcp/servers', (c) => {
+    const fullConfigs = store.listMcpServers();
+    return c.json({
+      servers: store.listPublicMcpServers(),
+      statuses: mcpManager.getStatuses(fullConfigs),
+    });
+  });
+
+  app.post('/api/mcp/servers', async (c) => {
+    let body: Partial<McpServerConfig>;
+    try {
+      body = (await c.req.json()) as Partial<McpServerConfig>;
+    } catch {
+      return c.json({ error: 'Invalid JSON body' }, 400);
+    }
+    if (!body.name?.trim()) {
+      return c.json({ error: 'name is required' }, 400);
+    }
+    if (body.transport !== 'http' && body.transport !== 'stdio') {
+      return c.json({ error: 'transport must be "http" or "stdio"' }, 400);
+    }
+    if (body.transport === 'http' && !body.url?.trim()) {
+      return c.json({ error: 'url is required for http MCP servers' }, 400);
+    }
+    if (body.transport === 'stdio' && !body.command?.trim()) {
+      return c.json({ error: 'command is required for stdio MCP servers' }, 400);
+    }
+
+    let saved: McpServerConfig;
+    try {
+      saved = store.saveMcpServer({
+        ...(body.id ? { id: body.id } : {}),
+        name: body.name.trim(),
+        transport: body.transport,
+        ...(body.command?.trim() ? { command: body.command.trim() } : {}),
+        ...(Array.isArray(body.args) ? { args: body.args.map(String) } : {}),
+        ...(body.url?.trim() ? { url: body.url.trim() } : {}),
+        ...(body.headers && typeof body.headers === 'object' ? { headers: body.headers } : {}),
+        enabled: body.enabled !== false,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return c.json({ error: message }, 400);
+    }
+
+    const status = await mcpManager.connectOrRefresh(saved);
+    const pub = store.listPublicMcpServers().find((s) => s.id === saved.id);
+    return c.json({ server: pub ?? saved, status }, 201);
+  });
+
+  app.patch('/api/mcp/servers/:id', async (c) => {
+    const id = c.req.param('id');
+    let patch: Partial<McpServerConfig>;
+    try {
+      patch = (await c.req.json()) as Partial<McpServerConfig>;
+    } catch {
+      return c.json({ error: 'Invalid JSON body' }, 400);
+    }
+    const updated = store.updateMcpServer(id, patch);
+    if (!updated) {
+      return c.json({ error: 'MCP server not found' }, 404);
+    }
+    const status = updated.enabled
+      ? await mcpManager.connectOrRefresh(updated)
+      : (await mcpManager.disconnectServer(updated.id),
+        mcpManager.getStatuses([updated])[0]);
+    const pub = store.listPublicMcpServers().find((s) => s.id === updated.id);
+    return c.json({ server: pub ?? updated, status });
+  });
+
+  app.delete('/api/mcp/servers/:id', async (c) => {
+    const id = c.req.param('id');
+    await mcpManager.disconnectServer(id);
+    const ok = store.deleteMcpServer(id);
+    if (!ok) {
+      return c.json({ error: 'MCP server not found' }, 404);
+    }
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/mcp/servers/:id/refresh', async (c) => {
+    const id = c.req.param('id');
+    const cfg = store.getMcpServer(id);
+    if (!cfg) {
+      return c.json({ error: 'MCP server not found' }, 404);
+    }
+    const status = await mcpManager.connectOrRefresh(cfg);
+    return c.json({ ok: status.connected, status });
+  });
+
+  // Safe Read-Only Runtime Diagnostics
+  app.post('/api/diagnostics/error', async (c) => {
+    let body: { source?: 'frontend' | 'backend' | 'desktop'; message?: string; stack?: string };
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return c.json({ error: 'Invalid JSON body' }, 400);
+    }
+    const rawMsg = typeof body.message === 'string' ? body.message.trim() : '';
+    if (!rawMsg) {
+      return c.json({ error: 'message is required' }, 400);
+    }
+    const source =
+      body.source === 'backend' || body.source === 'desktop' ? body.source : 'frontend';
+    const entry = store.recordDiagnosticError({
+      source,
+      message: redactSensitiveText(rawMsg).slice(0, 1000),
+      ...(typeof body.stack === 'string' && body.stack.trim()
+        ? { stack: redactSensitiveText(body.stack.trim()).slice(0, 2000) }
+        : {}),
+    });
+    return c.json({ ok: true, entry }, 201);
+  });
+
+  app.get('/api/diagnostics/bundle', async (c) => {
+    const bundle = await buildDiagnosticsBundle(store, recentTraceBuffer.list(30));
+    return c.json(bundle);
+  });
+
   // Agent Harness SSE Chat (with real AbortSignal interruption + Skill & @-mention injection)
   app.post('/api/agent/chat', async (c) => {
     const raw = await c.req.json();
@@ -1148,6 +1336,7 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
       try {
         const result = await runAgentLoop(store, reqBody, {
           abortSignal: abortController.signal,
+          mcpManager,
           onTrace: async (evt) => {
             if (abortController.signal.aborted) return;
             await stream.writeSSE({
@@ -1234,6 +1423,7 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
       try {
         const result = await runOSHarnessLoop(store, reqBody, {
           abortSignal: abortController.signal,
+          mcpManager,
           onTrace: async (evt) => {
             if (abortController.signal.aborted) return;
             await stream.writeSSE({
@@ -1532,6 +1722,7 @@ export async function startServer(
   }
 
   const close = async (): Promise<void> => {
+    await defaultMcpClientManager.closeAll().catch(() => {});
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
       const closable = server as {

@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  Activity,
   Check,
   Code2,
   Copy,
@@ -11,8 +12,12 @@ import {
   Loader2,
   Lock,
   Mic,
+  Palette,
+  Plug,
+  Plus,
   QrCode,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Smartphone,
   Sparkles,
@@ -24,9 +29,13 @@ import {
   Zap,
 } from 'lucide-react';
 import type {
+  DiagnosticsBundle,
+  McpServerStatus,
   ModelCapabilityInfo,
   NetworkInfoResponse,
   ProviderKind,
+  PublicMcpServerConfig,
+  UIPreferences,
 } from '@learning-os/shared';
 import * as api from '../../lib/api';
 import { isDesktopApp } from '../../lib/desktop';
@@ -112,14 +121,72 @@ function formatTokenCompact(tokens?: number): string {
   return String(tokens);
 }
 
+const PAPER_TINT_OPTIONS: Array<{
+  value: UIPreferences['paperTint'];
+  label: string;
+  swatch: string;
+}> = [
+  { value: 'warm', label: '暖米纸', swatch: '#FAF6EC' },
+  { value: 'ivory', label: '象牙白', swatch: '#FDFCF8' },
+  { value: 'sage', label: '护眼绿', swatch: '#EEF5EC' },
+  { value: 'cool', label: '冷雾蓝', swatch: '#EEF3FA' },
+];
+
+const HIGHLIGHT_PRESETS: Array<{ hex: string; label: string }> = [
+  { hex: '#FFE77A', label: '经典暖黄' },
+  { hex: '#FFF199', label: '浅柠檬黄' },
+  { hex: '#FFD966', label: '柔和琥珀' },
+];
+
+const DEFAULT_EFFORT_OPTIONS: Array<{
+  value: UIPreferences['defaultReasoningEffort'];
+  label: string;
+}> = [
+  { value: 'low', label: '轻' },
+  { value: 'medium', label: '中' },
+  { value: 'high', label: '深' },
+];
+
+function parseCliArgs(input: string): string[] {
+  const args: string[] = [];
+  const regex = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let match = regex.exec(input);
+  while (match) {
+    args.push(match[1] ?? match[2] ?? match[3]);
+    match = regex.exec(input);
+  }
+  return args;
+}
+
+function parseHeadersText(input: string): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  for (const rawLine of input.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const colonIdx = line.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const key = line.slice(0, colonIdx).trim();
+    const val = line.slice(colonIdx + 1).trim();
+    if (key && val) {
+      out[key] = val;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function SettingsModal() {
   const settingsOpen = useOSStore((s) => s.settingsOpen);
   const settingsTab = useOSStore((s) => s.settingsTab);
   const settings = useOSStore((s) => s.settings);
+  const preferences = useOSStore((s) => s.preferences);
   const customTools = useOSStore((s) => s.customTools);
   const setSettingsOpen = useOSStore((s) => s.setSettingsOpen);
   const setSettingsTab = useOSStore((s) => s.setSettingsTab);
   const saveSettings = useOSStore((s) => s.saveSettings);
+  const updatePreferences = useOSStore((s) => s.updatePreferences);
+  const resetPreferences = useOSStore((s) => s.resetPreferences);
+  const goHome = useOSStore((s) => s.goHome);
+  const runOSCommand = useOSStore((s) => s.runOSCommand);
   const refreshCustomTools = useOSStore((s) => s.refreshCustomTools);
   const toggleCustomTool = useOSStore((s) => s.toggleCustomTool);
   const removeCustomTool = useOSStore((s) => s.removeCustomTool);
@@ -174,6 +241,33 @@ export function SettingsModal() {
   const [freshGeneratedToken, setFreshGeneratedToken] = useState<string | null>(null);
   const [remoteNotice, setRemoteNotice] = useState<string | null>(null);
   const [confirmDeleteToolId, setConfirmDeleteToolId] = useState<string | null>(null);
+
+  // Reading appearance live draft (debounced server persistence on slider drag)
+  const [fontScaleDraft, setFontScaleDraft] = useState(preferences.fontScale);
+  const [lineHeightDraft, setLineHeightDraft] = useState(preferences.lineHeight);
+  const [prefNotice, setPrefNotice] = useState<string | null>(null);
+  const prefSaveTimerRef = useRef<number | null>(null);
+
+  // MCP external servers state
+  const [mcpServers, setMcpServers] = useState<PublicMcpServerConfig[]>([]);
+  const [mcpStatuses, setMcpStatuses] = useState<Record<string, McpServerStatus>>({});
+  const [mcpLoading, setMcpLoading] = useState(false);
+  const [mcpRefreshingId, setMcpRefreshingId] = useState<string | null>(null);
+  const [mcpError, setMcpError] = useState<string | null>(null);
+  const [mcpFormOpen, setMcpFormOpen] = useState(false);
+  const [mcpName, setMcpName] = useState('');
+  const [mcpTransport, setMcpTransport] = useState<'http' | 'stdio'>('http');
+  const [mcpUrl, setMcpUrl] = useState('');
+  const [mcpHeadersText, setMcpHeadersText] = useState('');
+  const [mcpCommand, setMcpCommand] = useState('');
+  const [mcpArgsText, setMcpArgsText] = useState('');
+  const [mcpSubmitting, setMcpSubmitting] = useState(false);
+  const [confirmDeleteMcpId, setConfirmDeleteMcpId] = useState<string | null>(null);
+
+  // App diagnostics state
+  const [diagLoading, setDiagLoading] = useState(false);
+  const [diagBundle, setDiagBundle] = useState<DiagnosticsBundle | null>(null);
+  const [diagNotice, setDiagNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!settingsOpen || !settings) return;
@@ -238,6 +332,25 @@ export function SettingsModal() {
     return () => window.clearTimeout(timer);
   }, [confirmDeleteToolId]);
 
+  useEffect(() => {
+    if (!confirmDeleteMcpId) return;
+    const timer = window.setTimeout(() => setConfirmDeleteMcpId(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [confirmDeleteMcpId]);
+
+  useEffect(() => {
+    setFontScaleDraft(preferences.fontScale);
+    setLineHeightDraft(preferences.lineHeight);
+  }, [preferences.fontScale, preferences.lineHeight]);
+
+  useEffect(() => {
+    return () => {
+      if (prefSaveTimerRef.current !== null) {
+        window.clearTimeout(prefSaveTimerRef.current);
+      }
+    };
+  }, []);
+
   // Silently auto-detect model capabilities when opening Settings with an active key
   useEffect(() => {
     if (!settingsOpen || settingsTab !== 'api' || !settings) return;
@@ -277,13 +390,162 @@ export function SettingsModal() {
     }
   };
 
+  const loadMcpServers = async () => {
+    setMcpLoading(true);
+    setMcpError(null);
+    try {
+      const res = await api.listMcpServers();
+      setMcpServers(res.servers);
+      const map: Record<string, McpServerStatus> = {};
+      for (const st of res.statuses) {
+        map[st.id] = st;
+      }
+      setMcpStatuses(map);
+    } catch (err) {
+      setMcpError(err instanceof Error ? err.message : '加载 MCP 服务列表失败');
+    } finally {
+      setMcpLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (settingsOpen && settingsTab === 'mobile') {
       void loadNetwork();
     } else if (settingsOpen && settingsTab === 'tools') {
       void refreshCustomTools();
+      void loadMcpServers();
     }
   }, [settingsOpen, settingsTab, refreshCustomTools]);
+
+  const schedulePreferencePatch = (patch: Partial<UIPreferences>) => {
+    if (typeof document !== 'undefined') {
+      if (typeof patch.fontScale === 'number') {
+        document.documentElement.style.setProperty('--user-font-scale', String(patch.fontScale));
+      }
+      if (typeof patch.lineHeight === 'number') {
+        document.documentElement.style.setProperty('--user-line-height', String(patch.lineHeight));
+      }
+    }
+    if (prefSaveTimerRef.current !== null) {
+      window.clearTimeout(prefSaveTimerRef.current);
+    }
+    prefSaveTimerRef.current = window.setTimeout(() => {
+      prefSaveTimerRef.current = null;
+      void updatePreferences(patch);
+    }, 180);
+  };
+
+  const handleResetPreferences = async () => {
+    await resetPreferences();
+    setPrefNotice('已恢复默认阅读外观');
+    window.setTimeout(() => setPrefNotice(null), 1800);
+  };
+
+  const handleAddMcpServer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = mcpName.trim();
+    if (!name || mcpSubmitting) return;
+    if (mcpTransport === 'http' && !mcpUrl.trim()) {
+      setMcpError('请填写 HTTP MCP 服务地址');
+      return;
+    }
+    if (mcpTransport === 'stdio' && !mcpCommand.trim()) {
+      setMcpError('请填写本地 Stdio 启动命令');
+      return;
+    }
+    setMcpSubmitting(true);
+    setMcpError(null);
+    try {
+      await api.createMcpServer({
+        name,
+        transport: mcpTransport,
+        url: mcpTransport === 'http' ? mcpUrl.trim() : undefined,
+        headers: mcpTransport === 'http' ? parseHeadersText(mcpHeadersText) : undefined,
+        command: mcpTransport === 'stdio' ? mcpCommand.trim() : undefined,
+        args: mcpTransport === 'stdio' ? parseCliArgs(mcpArgsText) : undefined,
+        enabled: true,
+      });
+      setMcpName('');
+      setMcpUrl('');
+      setMcpHeadersText('');
+      setMcpCommand('');
+      setMcpArgsText('');
+      setMcpFormOpen(false);
+      await loadMcpServers();
+    } catch (err) {
+      setMcpError(err instanceof Error ? err.message : '添加 MCP 服务失败');
+    } finally {
+      setMcpSubmitting(false);
+    }
+  };
+
+  const handleToggleMcpServer = async (server: PublicMcpServerConfig) => {
+    setMcpError(null);
+    try {
+      await api.updateMcpServer(server.id, { enabled: !server.enabled });
+      await loadMcpServers();
+    } catch (err) {
+      setMcpError(err instanceof Error ? err.message : '更新 MCP 服务状态失败');
+    }
+  };
+
+  const handleRefreshMcpServer = async (id: string) => {
+    setMcpRefreshingId(id);
+    setMcpError(null);
+    try {
+      const status = await api.refreshMcpServer(id);
+      setMcpStatuses((prev) => ({ ...prev, [id]: status }));
+    } catch (err) {
+      setMcpError(err instanceof Error ? err.message : '刷新 MCP 工具失败');
+    } finally {
+      setMcpRefreshingId(null);
+    }
+  };
+
+  const handleDeleteMcpServer = async (id: string) => {
+    setMcpError(null);
+    try {
+      await api.deleteMcpServer(id);
+      setMcpServers((prev) => prev.filter((s) => s.id !== id));
+      setMcpStatuses((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    } catch (err) {
+      setMcpError(err instanceof Error ? err.message : '删除 MCP 服务失败');
+    }
+  };
+
+  const handleCopyDiagnostics = async () => {
+    setDiagLoading(true);
+    setDiagNotice(null);
+    try {
+      const bundle = await api.fetchDiagnosticsBundle();
+      setDiagBundle(bundle);
+      const serialized = JSON.stringify(bundle, null, 2);
+      try {
+        await navigator.clipboard.writeText(serialized);
+        setDiagNotice('已复制脱敏诊断信息到剪贴板');
+      } catch {
+        setDiagNotice('已获取诊断信息（当前页面受限，无法自动写入剪贴板）');
+      }
+    } catch (err) {
+      setDiagNotice(err instanceof Error ? `获取诊断信息失败：${err.message}` : '获取诊断信息失败');
+    } finally {
+      setDiagLoading(false);
+    }
+  };
+
+  const handleAskAIDiagnose = () => {
+    setSettingsOpen(false);
+    goHome();
+    void runOSCommand({
+      message:
+        '请调用 inspect_app_diagnostics 读取应用诊断信息，排查最近报错与启动日志，用简明中文总结运行状态和处理建议。',
+      mode: 'auto',
+    });
+  };
 
   // Resolve real capability info for the currently entered primary model
   const activePrimaryCapability = useMemo<ModelCapabilityInfo | null>(() => {
@@ -841,6 +1103,161 @@ export function SettingsModal() {
                       />
                       {renderTestBadge('primary')}
                     </div>
+                  </div>
+
+                  {/* Compact Reading Appearance Preferences Panel */}
+                  <div className="rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-surface)] p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Palette className="w-4 h-4 stroke-[2.5]" />
+                        <h3 className="text-sm font-black">阅读外观</h3>
+                        <span className="text-[11px] font-bold text-[var(--ink-muted)]">
+                          即时生效，也可在对话中让 AI 帮你调整
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleResetPreferences()}
+                        className="ink-btn px-2 py-0.5 text-[11px]"
+                        title="恢复默认字号、行距、纸色与高亮颜色"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>恢复默认</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px] font-black">
+                          <span>正文字号缩放</span>
+                          <span className="rounded border border-[var(--ink)] fill-cream px-1.5 py-0 text-[10.5px] font-mono">
+                            {Math.round(fontScaleDraft * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.85}
+                          max={1.35}
+                          step={0.05}
+                          value={fontScaleDraft}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            setFontScaleDraft(val);
+                            schedulePreferencePatch({ fontScale: val });
+                          }}
+                          aria-label="正文字号缩放"
+                          className="w-full accent-[#1E1D1B]"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px] font-black">
+                          <span>正文行距</span>
+                          <span className="rounded border border-[var(--ink)] fill-sky px-1.5 py-0 text-[10.5px] font-mono">
+                            {lineHeightDraft.toFixed(2)}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={1.45}
+                          max={2.0}
+                          step={0.05}
+                          value={lineHeightDraft}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            setLineHeightDraft(val);
+                            schedulePreferencePatch({ lineHeight: val });
+                          }}
+                          aria-label="正文行距"
+                          className="w-full accent-[#1E1D1B]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-black mr-0.5">护眼纸色：</span>
+                        {PAPER_TINT_OPTIONS.map((opt) => {
+                          const active = preferences.paperTint === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => void updatePreferences({ paperTint: opt.value })}
+                              className={`inline-flex items-center gap-1.5 rounded-lg border-[1.5px] border-[var(--ink)] px-2 py-1 text-[11px] font-black transition-all ${
+                                active
+                                  ? 'fill-cream shadow-[2px_2px_0_var(--shadow-ink)]'
+                                  : 'bg-[var(--bg-muted)] hover:bg-[var(--bg-surface)]'
+                              }`}
+                            >
+                              <span
+                                className="h-3 w-3 rounded-full border border-[#1E1D1B]"
+                                style={{ backgroundColor: opt.swatch }}
+                              />
+                              <span>{opt.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex items-center gap-1">
+                          <span className="text-[11px] font-black">荧光黄：</span>
+                          {HIGHLIGHT_PRESETS.map((preset) => (
+                            <button
+                              key={preset.hex}
+                              type="button"
+                              title={preset.label}
+                              onClick={() =>
+                                void updatePreferences({ highlightYellow: preset.hex })
+                              }
+                              className={`h-5 w-5 rounded-md border-[1.5px] border-[var(--ink)] transition-transform ${
+                                (preferences.highlightYellow ?? '#FFE77A').toUpperCase() ===
+                                preset.hex
+                                  ? 'scale-110 shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                                  : 'opacity-80 hover:opacity-100'
+                              }`}
+                              style={{ backgroundColor: preset.hex }}
+                            />
+                          ))}
+                          <input
+                            type="color"
+                            value={preferences.highlightYellow || '#FFE77A'}
+                            onChange={(e) =>
+                              void updatePreferences({
+                                highlightYellow: e.target.value.toUpperCase(),
+                              })
+                            }
+                            aria-label="自定义荧光黄色"
+                            className="h-5 w-6 cursor-pointer rounded border-[1.5px] border-[var(--ink)] bg-transparent p-0"
+                          />
+                        </div>
+
+                        <div className="flex items-center gap-1">
+                          <span className="text-[11px] font-black">默认思考：</span>
+                          {DEFAULT_EFFORT_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() =>
+                                void updatePreferences({ defaultReasoningEffort: opt.value })
+                              }
+                              className={`rounded-md border-[1.5px] border-[var(--ink)] px-1.5 py-0.5 text-[11px] font-black ${
+                                preferences.defaultReasoningEffort === opt.value
+                                  ? 'fill-sky'
+                                  : 'bg-[var(--bg-muted)]'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {prefNotice && (
+                      <p className="text-[11px] font-black text-[var(--em-green)]">{prefNotice}</p>
+                    )}
                   </div>
 
                   {/* Dynamic Context Budget & Harness Runtime Controls */}
@@ -1570,6 +1987,378 @@ export function SettingsModal() {
                       })}
                     </div>
                   )}
+
+                  {/* Section 2: MCP External Tool Servers */}
+                  <div className="border-t-2 border-dashed border-[var(--ink-muted)] pt-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-base font-black tracking-tight flex items-center gap-1.5">
+                          <Plug className="w-4 h-4" />
+                          MCP 外部工具 ({mcpServers.length})
+                        </h3>
+                        <p className="text-xs font-bold text-[var(--ink-soft)] mt-0.5">
+                          连接外部 HTTP 或本地 Stdio MCP 服务，已发现的工具会自动挂载给 AI 使用。
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void loadMcpServers()}
+                          disabled={mcpLoading}
+                          className="ink-btn fill-sky px-2.5 py-1 text-xs"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${mcpLoading ? 'animate-spin' : ''}`} />
+                          <span>刷新</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMcpError(null);
+                            setMcpFormOpen((v) => !v);
+                          }}
+                          className="ink-btn fill-cream px-2.5 py-1 text-xs"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>{mcpFormOpen ? '收起表单' : '添加服务'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {mcpError && (
+                      <div className="rounded-xl border-2 border-[var(--ink)] fill-coral px-3 py-2 text-xs font-black">
+                        {mcpError}
+                      </div>
+                    )}
+
+                    {mcpFormOpen && (
+                      <form
+                        onSubmit={handleAddMcpServer}
+                        className="rounded-xl border-2 border-[var(--ink)] fill-cream p-3 space-y-2.5"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-black mb-1">服务名称</label>
+                            <input
+                              type="text"
+                              value={mcpName}
+                              onChange={(e) => setMcpName(e.target.value)}
+                              placeholder="例如：本地文档检索 / GitHub MCP"
+                              className="ink-input w-full px-2.5 py-1.5 text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-black mb-1">连接方式</label>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setMcpTransport('http')}
+                                className={`ink-btn flex-1 py-1.5 text-xs ${
+                                  mcpTransport === 'http'
+                                    ? 'fill-sky'
+                                    : 'bg-[var(--bg-surface)]'
+                                }`}
+                              >
+                                HTTP
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setMcpTransport('stdio')}
+                                className={`ink-btn flex-1 py-1.5 text-xs ${
+                                  mcpTransport === 'stdio'
+                                    ? 'fill-mint'
+                                    : 'bg-[var(--bg-surface)]'
+                                }`}
+                              >
+                                Stdio 本地命令
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        {mcpTransport === 'http' ? (
+                          <div className="space-y-2">
+                            <div>
+                              <label className="block text-[11px] font-black mb-1">
+                                HTTP 服务地址 (JSON-RPC 2.0)
+                              </label>
+                              <input
+                                type="url"
+                                value={mcpUrl}
+                                onChange={(e) => setMcpUrl(e.target.value)}
+                                placeholder="http://127.0.0.1:8787/mcp"
+                                className="ink-input w-full px-2.5 py-1.5 text-xs"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-black mb-1">
+                                请求头（可选，每行一条 Key: Value，保存后不回显明文）
+                              </label>
+                              <textarea
+                                rows={2}
+                                value={mcpHeadersText}
+                                onChange={(e) => setMcpHeadersText(e.target.value)}
+                                placeholder="Authorization: Bearer your-token"
+                                className="ink-input w-full px-2.5 py-1.5 text-xs font-mono"
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                              <div>
+                                <label className="block text-[11px] font-black mb-1">启动命令</label>
+                                <input
+                                  type="text"
+                                  value={mcpCommand}
+                                  onChange={(e) => setMcpCommand(e.target.value)}
+                                  placeholder="npx / node / python"
+                                  className="ink-input w-full px-2.5 py-1.5 text-xs font-mono"
+                                />
+                              </div>
+                              <div className="sm:col-span-2">
+                                <label className="block text-[11px] font-black mb-1">
+                                  参数（空格分隔，含空格路径请加引号）
+                                </label>
+                                <input
+                                  type="text"
+                                  value={mcpArgsText}
+                                  onChange={(e) => setMcpArgsText(e.target.value)}
+                                  placeholder="-y @modelcontextprotocol/server-everything"
+                                  className="ink-input w-full px-2.5 py-1.5 text-xs font-mono"
+                                />
+                              </div>
+                            </div>
+                            <p className="text-[11px] font-bold text-[var(--ink-soft)]">
+                              本地子进程会自动移除所有 API 密钥与口令环境变量。
+                            </p>
+                          </div>
+                        )}
+
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setMcpFormOpen(false)}
+                            className="ink-btn px-3 py-1 text-xs"
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={mcpSubmitting || !mcpName.trim()}
+                            className="ink-btn fill-mint px-3.5 py-1 text-xs"
+                          >
+                            {mcpSubmitting ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>添加中...</span>
+                              </>
+                            ) : (
+                              <span>保存并连接</span>
+                            )}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {mcpServers.length === 0 ? (
+                      <div className="rounded-xl border-2 border-dashed border-[var(--ink-muted)] p-4 text-center space-y-1">
+                        <p className="text-xs font-black">尚未添加外部 MCP 服务</p>
+                        <p className="text-[11px] font-semibold text-[var(--ink-soft)]">
+                          点击右上角「添加服务」，可接入兼容标准 MCP 协议的外部工具服务。
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {mcpServers.map((server) => {
+                          const status = mcpStatuses[server.id];
+                          const isRefreshing = mcpRefreshingId === server.id;
+                          const isConfirming = confirmDeleteMcpId === server.id;
+                          const toolCount = status?.toolCount ?? status?.tools?.length ?? 0;
+
+                          return (
+                            <div
+                              key={server.id}
+                              className={`rounded-xl border-2 border-[var(--ink)] p-3 space-y-2 ${
+                                server.enabled
+                                  ? 'bg-[var(--bg-surface)]'
+                                  : 'bg-[var(--bg-muted)] opacity-80'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-xs font-black">{server.name}</span>
+                                    <span className="rounded-md border-[1.5px] border-[var(--ink)] fill-sky px-1.5 py-0 text-[10px] font-black uppercase">
+                                      {server.transport}
+                                    </span>
+                                    <span
+                                      className={`rounded-md border-[1.5px] border-[var(--ink)] px-1.5 py-0 text-[10px] font-black ${
+                                        !server.enabled
+                                          ? 'bg-[var(--bg-muted)]'
+                                          : status?.connected
+                                            ? 'fill-mint'
+                                            : 'fill-coral'
+                                      }`}
+                                    >
+                                      {!server.enabled
+                                        ? '已停用'
+                                        : status?.connected
+                                          ? `已连接 · ${toolCount} 个工具`
+                                          : '未连接'}
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] font-mono text-[var(--ink-soft)] truncate">
+                                    {server.transport === 'http'
+                                      ? server.url
+                                      : `${server.command ?? ''} ${(server.args ?? []).join(' ')}`.trim()}
+                                  </p>
+                                  {server.hasHeaders && (
+                                    <p className="text-[10.5px] font-bold text-[var(--ink-muted)]">
+                                      已配置请求头：
+                                      {server.headerKeys && server.headerKeys.length > 0
+                                        ? server.headerKeys.join(', ')
+                                        : '已加密保存'}
+                                    </p>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleRefreshMcpServer(server.id)}
+                                    disabled={!server.enabled || isRefreshing}
+                                    title="重新连接并拉取工具列表"
+                                    className="ink-btn fill-sky px-2 py-1 text-[11px]"
+                                  >
+                                    <RefreshCw
+                                      className={`w-3 h-3 ${isRefreshing ? 'animate-spin' : ''}`}
+                                    />
+                                    <span>刷新工具</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleToggleMcpServer(server)}
+                                    className={`ink-btn px-2 py-1 text-[11px] ${
+                                      server.enabled ? 'bg-[var(--bg-surface)]' : 'fill-mint'
+                                    }`}
+                                  >
+                                    {server.enabled ? '停用' : '启用'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isConfirming) {
+                                        setConfirmDeleteMcpId(null);
+                                        void handleDeleteMcpServer(server.id);
+                                      } else {
+                                        setConfirmDeleteMcpId(server.id);
+                                      }
+                                    }}
+                                    className={`ink-btn px-2 py-1 text-[11px] ${
+                                      isConfirming ? 'fill-coral' : 'bg-[var(--bg-surface)]'
+                                    }`}
+                                    title="删除此 MCP 服务"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    {isConfirming && <span>确认删?</span>}
+                                  </button>
+                                </div>
+                              </div>
+
+                              {status?.lastError && (
+                                <div className="rounded-lg border-[1.5px] border-[var(--ink)] fill-coral px-2.5 py-1.5 text-[11px] font-bold">
+                                  连接提示：{status.lastError}
+                                </div>
+                              )}
+
+                              {status?.tools && status.tools.length > 0 && (
+                                <details className="pt-0.5">
+                                  <summary className="cursor-pointer text-[11px] font-black text-[var(--ink-soft)] hover:text-[var(--ink)]">
+                                    查看已挂载工具 ({status.tools.length})
+                                  </summary>
+                                  <div className="mt-1.5 space-y-1 max-h-40 overflow-y-auto ink-scroll">
+                                    {status.tools.map((t) => (
+                                      <div
+                                        key={t.name}
+                                        className="rounded-lg border border-[var(--ink)]/40 bg-[var(--bg-muted)] px-2 py-1 text-[11px]"
+                                      >
+                                        <code className="font-mono font-black">{t.name}</code>
+                                        {t.description && (
+                                          <p className="text-[10.5px] font-semibold text-[var(--ink-soft)] mt-0.5">
+                                            {t.description}
+                                          </p>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                </details>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Section 3: Safe Runtime Diagnostics Card */}
+                  <div className="border-t-2 border-dashed border-[var(--ink-muted)] pt-3.5">
+                    <div className="rounded-xl border-2 border-[var(--ink)] fill-paper p-3 space-y-2">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-black tracking-tight flex items-center gap-1.5">
+                            <Activity className="w-4 h-4" />
+                            应用诊断
+                          </h3>
+                          <p className="text-[11px] font-bold text-[var(--ink-soft)] mt-0.5">
+                            汇集脱敏后的启动日志、最近报错与运行记录，不会包含 API 密钥或访问密码。
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyDiagnostics()}
+                            disabled={diagLoading}
+                            className="ink-btn fill-sky px-2.5 py-1 text-xs"
+                          >
+                            {diagLoading ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                            <span>复制诊断信息</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleAskAIDiagnose}
+                            className="ink-btn fill-cream px-2.5 py-1 text-xs"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>让 AI 诊断最近异常</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {diagBundle && (
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-[var(--ink-soft)]">
+                          <span className="rounded-md border border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5">
+                            版本 v{diagBundle.appVersion}
+                          </span>
+                          <span className="rounded-md border border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5">
+                            最近报错 {diagBundle.recentErrors.length} 条
+                          </span>
+                          <span className="rounded-md border border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5">
+                            启动日志 {diagBundle.bootLogTail.length} 行
+                          </span>
+                        </div>
+                      )}
+
+                      {diagNotice && (
+                        <p className="text-[11px] font-black text-[var(--em-green)]">
+                          {diagNotice}
+                        </p>
+                      )}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>

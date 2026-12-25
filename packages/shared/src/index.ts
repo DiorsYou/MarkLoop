@@ -376,3 +376,85 @@ export interface NetworkInfoResponse {
   remoteAuthEnabled?: boolean;
   qrSvg: string | null;
 }
+
+export interface UIPreferences {
+  fontScale: number;
+  lineHeight: number;
+  paperTint: 'warm' | 'ivory' | 'sage' | 'cool';
+  highlightYellow?: string;
+  defaultReasoningEffort: 'low' | 'medium' | 'high';
+}
+
+export type UIActionEvent =
+  | { type: 'open_plugin'; pluginId: string; cardId?: string }
+  | { type: 'select_card'; cardId: string }
+  | { type: 'compare_card'; cardId: string | null }
+  | { type: 'set_theme'; theme: 'sketch-light' | 'chalk-dark' }
+  | { type: 'set_bento_collapsed'; collapsed: boolean }
+  | { type: 'toggle_fullscreen_card'; open: boolean }
+  | { type: 'start_focus_timer'; minutes: number; label?: string }
+  | { type: 'apply_preferences'; preferences: UIPreferences };
+
+export interface CardRevision {
+  revisionId: string;
+  cardId: string;
+  pluginId: string;
+  content: string;
+  title: string;
+  summary: string;
+  reason: string;
+  createdAt: string;
+}
+
+export interface McpServerConfig {
+  id: string;
+  name: string;
+  transport: 'stdio' | 'http';
+  command?: string;
+  args?: string[];
+  url?: string;
+  headers?: Record<string, string>;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublicMcpServerConfig extends Omit<McpServerConfig, 'headers'> {
+  headerKeys?: string[];
+  hasHeaders?: boolean;
+}
+
+export interface McpServerStatus {
+  id: string;
+  name: string;
+  enabled: boolean;
+  connected: boolean;
+  toolCount: number;
+  tools: Array<{ name: string; description: string }>;
+  lastError?: string;
+}
+
+export interface DiagnosticErrorEntry {
+  id: string;
+  timestamp: string;
+  source: 'frontend' | 'backend' | 'desktop';
+  message: string;
+  stack?: string;
+}
+
+export interface DiagnosticsBundle {
+  generatedAt: string;
+  appVersion: string;
+  platform: string;
+  nodeVersion: string;
+  vaultDir: string;
+  bootLogTail: string[];
+  recentTraces: HarnessTraceEvent[];
+  recentErrors: DiagnosticErrorEntry[];
+  gitInfo?: {
+    available: boolean;
+    branch?: string;
+    clean?: boolean;
+    repoRoot?: string;
+  };
+}

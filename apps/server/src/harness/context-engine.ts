@@ -79,6 +79,7 @@ export function buildStableSystemPrefix(plugin: KnowledgePluginManifest): string
     '4. 当涉及网课时间戳与画面解析时，紧扣当前时间点前后字幕与 Vision Bridge 提取的视觉信息。',
     '5. 当插件存在用户上传或本地零拷贝挂载的参考资料（PDF/EPUB/Word/Excel/HTML/Markdown/SRT/图片/音视频）时，先调用 `inspect_reference_file` 的 `mode="toc"` 获取目录与元数据，再按需用 `mode="search"` 定位关键词所在页/章节/偏移，最后用 `mode="chunk"`（指定 `pageStart`/`pageEnd` 或 `offset`/`maxChars`）只读取目标片段。读取完成后可自主组合 `create_card`、`update_card`、`create_plan_item`、`pin_sticky_note` 整理知识。',
     '6. 若遇到暂不支持解析的特殊文件格式或专门的本地数据处理需求，可先用 `list_custom_tools` 检查已有自定义工具，或调用 `propose_custom_tool` 起草精简 Python 脚本提请用户审查批准（批准前不会自动执行）。',
+    '7. 你可以直接响应用户的界面与个性化需求：用 `control_workspace_ui` 切换插件/卡片、开启双卡对比、切换浅/深主题、折叠右侧卡片墙、进入大屏全屏或启动专注倒计时；用 `update_ui_preferences` 调整字号、行高、护眼纸张底色与默认思考强度；用 `patch_card_html` 对互动卡片做带历史版本快照的精确热修（用户可随时一键回退）；当用户反馈异常时可用 `inspect_app_diagnostics` 只读查看脱敏日志协助定位；若用户启用了外部 MCP 服务，可直接调用已挂载的 `mcp__*` 外部工具。',
     '',
     '## 当前学科插件设定',
     `- 插件名称：${plugin.name} (${plugin.shortName})`,

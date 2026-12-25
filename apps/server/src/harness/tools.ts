@@ -11,6 +11,8 @@ import type {
   PendingToolProposal,
   PluginIconKind,
   StickyNote,
+  UIActionEvent,
+  UIPreferences,
   VideoHighlightNote,
 } from '@learning-os/shared';
 import type { VaultStore } from '../vault/store.js';
@@ -21,6 +23,8 @@ import {
   scanCustomToolCode,
   type PendingProposalStore,
 } from './custom-tools.js';
+import { buildDiagnosticsBundle, recentTraceBuffer } from './diagnostics.js';
+import { defaultMcpClientManager, type McpClientManager } from './mcp-client.js';
 import {
   defaultExtractorRegistry,
   type ExtractMode,
@@ -41,11 +45,14 @@ export interface StatePatchEvent {
     | 'plan_deleted'
     | 'sticky_created'
     | 'sticky_updated'
-    | 'reference_linked';
+    | 'reference_linked'
+    | 'ui_action';
   pluginId?: string;
   cardId?: string;
   plugin?: unknown;
+  card?: unknown;
   sticky?: unknown;
+  action?: UIActionEvent;
   payload?: unknown;
 }
 
@@ -57,6 +64,8 @@ export interface HarnessToolContext {
   enabledRefNames?: string[];
   extractorRegistry?: ExtractorRegistry;
   proposalStore?: PendingProposalStore;
+  mcpManager?: McpClientManager;
+  recentTraces?: HarnessTraceEvent[];
   emitTrace: (event: Omit<HarnessTraceEvent, 'id' | 'timestamp'>) => Promise<void> | void;
   emitStatePatch: (patch: StatePatchEvent) => Promise<void> | void;
 }
@@ -195,7 +204,7 @@ export class ToolRegistry {
       if (aiTools[ct.name]) continue; // Never shadow built-in tools
       aiTools[ct.name] = tool({
         description: `[用户已批准的自定义本地工具] ${ct.description}`,
-        parameters: buildZodSchemaForCustomTool(ct),
+        parameters: buildZodSchemaFromJsonSchema(ct.parametersSchema),
         execute: async (args) => {
           await ctx.emitTrace({
             type: 'tool_call',
@@ -241,18 +250,76 @@ export class ToolRegistry {
       });
     }
 
+    // Dynamically mount discovered tools from enabled connected MCP Servers (Tier 1 audited)
+    const mcpMgr = ctx.mcpManager ?? defaultMcpClientManager;
+    const enabledMcpServers = ctx.store.listMcpServers().filter((s) => s.enabled);
+    const mcpById = new Map(enabledMcpServers.map((s) => [s.id, s]));
+    const mcpTools = mcpMgr.getDiscoveredTools(enabledMcpServers);
+    for (const mt of mcpTools) {
+      if (aiTools[mt.qualifiedName]) continue; // Never shadow built-in or custom tools
+      const serverCfg = mcpById.get(mt.serverId);
+      aiTools[mt.qualifiedName] = tool({
+        description: `[MCP 外部工具 · ${mt.serverName}] ${mt.description}`,
+        parameters: buildZodSchemaFromJsonSchema(mt.inputSchema),
+        execute: async (args) => {
+          await ctx.emitTrace({
+            type: 'tool_call',
+            summary: `调用 MCP 外部工具 ${mt.serverName}/${mt.name}`,
+            detail: {
+              tool: mt.qualifiedName,
+              mcpServerId: mt.serverId,
+              mcpServerName: mt.serverName,
+              mcpToolName: mt.name,
+              tier: 1,
+              source: 'mcp',
+              args,
+            },
+          });
+          await ctx.emitTrace({
+            type: 'permission_gate',
+            summary: `Permission Gate 审计通过（已启用 MCP 服务「${mt.serverName}」· Tier 1）：放行 ${mt.name}`,
+            detail: {
+              tool: mt.qualifiedName,
+              mcpServerId: mt.serverId,
+              tier: 1,
+              decision: 'approved_mcp_server',
+            },
+          });
+          const res = await mcpMgr.callTool(
+            mt.serverId,
+            mt.name,
+            args && typeof args === 'object' ? (args as Record<string, unknown>) : {},
+            serverCfg,
+          );
+          await ctx.emitTrace({
+            type: 'tool_result',
+            summary: `MCP 工具 ${mt.serverName}/${mt.name} 执行${res.ok ? '成功' : '失败'}`,
+            detail: {
+              tool: mt.qualifiedName,
+              mcpServerId: mt.serverId,
+              ok: res.ok,
+              ...(res.error ? { error: res.error } : {}),
+            },
+          });
+          return res;
+        },
+      });
+    }
+
     return aiTools;
   }
 }
 
-function buildZodSchemaForCustomTool(ct: CustomToolDefinition): z.ZodObject<Record<string, z.ZodTypeAny>> {
+function buildZodSchemaFromJsonSchema(
+  schema: Record<string, unknown> | undefined,
+): z.ZodObject<Record<string, z.ZodTypeAny>> {
   const shape: Record<string, z.ZodTypeAny> = {};
   const rawProps =
-    ct.parametersSchema &&
-    typeof ct.parametersSchema === 'object' &&
-    ct.parametersSchema.properties &&
-    typeof ct.parametersSchema.properties === 'object'
-      ? (ct.parametersSchema.properties as Record<string, unknown>)
+    schema &&
+    typeof schema === 'object' &&
+    schema.properties &&
+    typeof schema.properties === 'object'
+      ? (schema.properties as Record<string, unknown>)
       : null;
 
   if (rawProps) {
@@ -1144,6 +1211,255 @@ export function createDefaultToolRegistry(): ToolRegistry {
         name: proposal.name,
         safetyWarnings,
         message: '已生成 Tier-2 工具审批卡片，等待用户在聊天区审查 Python 代码并点击批准后才会保存并执行。',
+      };
+    },
+  });
+
+  registry.registerTool({
+    name: 'control_workspace_ui',
+    tier: 0,
+    source: 'builtin',
+    description:
+      '操控当前学习工作台界面：打开插件/卡片、切卡对比、切换浅色/黑板深色主题、折叠或展开右侧卡片墙、开关互动卡片大屏全屏，或启动顶部专注倒计时（Tier 0，直接下发安全 UI 指令）。',
+    parameters: z.object({
+      action: z
+        .enum([
+          'open_plugin',
+          'select_card',
+          'compare_card',
+          'set_theme',
+          'set_bento_collapsed',
+          'toggle_fullscreen_card',
+          'start_focus_timer',
+        ])
+        .describe('要执行的工作台界面动作'),
+      pluginId: z.string().optional().describe('open_plugin 时必填的目标插件 ID'),
+      cardId: z
+        .string()
+        .nullable()
+        .optional()
+        .describe('open_plugin（可选）/ select_card（必填）/ compare_card（传 null 可取消对比）的卡片 ID'),
+      theme: z.enum(['sketch-light', 'chalk-dark']).optional().describe('set_theme 时的目标主题'),
+      collapsed: z.boolean().optional().describe('set_bento_collapsed 时是否折叠右侧卡片墙'),
+      open: z.boolean().optional().describe('toggle_fullscreen_card 时是否进入大屏全屏'),
+      minutes: z.number().min(1).max(180).optional().describe('start_focus_timer 时的倒计时分钟数（1-180，默认 25）'),
+      label: z.string().max(60).optional().describe('start_focus_timer 时的倒计时标签（如「专注刷题」）'),
+    }),
+    execute: async (ctx, args) => {
+      let uiAction: UIActionEvent;
+      switch (args.action) {
+        case 'open_plugin': {
+          const pid = args.pluginId?.trim();
+          if (!pid) return { ok: false, error: 'open_plugin 需要提供 pluginId。' };
+          if (!ctx.store.getPlugin(pid)) {
+            return { ok: false, error: `插件不存在: ${pid}` };
+          }
+          uiAction = {
+            type: 'open_plugin',
+            pluginId: pid,
+            ...(args.cardId ? { cardId: args.cardId } : {}),
+          };
+          break;
+        }
+        case 'select_card': {
+          const cid = args.cardId?.trim();
+          if (!cid) return { ok: false, error: 'select_card 需要提供 cardId。' };
+          uiAction = { type: 'select_card', cardId: cid };
+          break;
+        }
+        case 'compare_card': {
+          uiAction = {
+            type: 'compare_card',
+            cardId: args.cardId ? args.cardId.trim() : null,
+          };
+          break;
+        }
+        case 'set_theme': {
+          if (!args.theme) return { ok: false, error: 'set_theme 需要提供 theme（sketch-light 或 chalk-dark）。' };
+          ctx.store.updateSettings({ theme: args.theme });
+          uiAction = { type: 'set_theme', theme: args.theme };
+          break;
+        }
+        case 'set_bento_collapsed': {
+          uiAction = {
+            type: 'set_bento_collapsed',
+            collapsed: args.collapsed ?? true,
+          };
+          break;
+        }
+        case 'toggle_fullscreen_card': {
+          uiAction = {
+            type: 'toggle_fullscreen_card',
+            open: args.open ?? true,
+          };
+          break;
+        }
+        case 'start_focus_timer': {
+          const mins = Math.max(1, Math.min(180, Math.round(args.minutes ?? 25)));
+          uiAction = {
+            type: 'start_focus_timer',
+            minutes: mins,
+            ...(args.label?.trim() ? { label: args.label.trim() } : {}),
+          };
+          break;
+        }
+      }
+
+      await ctx.emitStatePatch({
+        kind: 'ui_action',
+        action: uiAction,
+        payload: uiAction,
+      });
+
+      return { ok: true, action: uiAction };
+    },
+  });
+
+  registry.registerTool({
+    name: 'update_ui_preferences',
+    tier: 1,
+    source: 'builtin',
+    description:
+      '调整阅读外观与默认偏好：字号缩放（0.85–1.35）、行高（1.45–2.0）、护眼纸张底色（warm/ivory/sage/cool）、荧光笔颜色（#RRGGBB）、默认思考强度（low/medium/high），或传入 reset: true 一键恢复默认（Tier 1）。',
+    parameters: z.object({
+      fontScale: z.number().min(0.85).max(1.35).optional().describe('字号缩放比例（0.85–1.35，默认 1.0）'),
+      lineHeight: z.number().min(1.45).max(2.0).optional().describe('正文行高（1.45–2.0，默认 1.72）'),
+      paperTint: z
+        .enum(['warm', 'ivory', 'sage', 'cool'])
+        .optional()
+        .describe('纸张护眼底色：warm(暖米) / ivory(象牙白) / sage(淡绿护眼) / cool(清爽白)'),
+      highlightYellow: z
+        .string()
+        .regex(/^#[0-9a-fA-F]{6}$/, '必须为 #RRGGBB 格式色值')
+        .optional()
+        .describe('荧光笔颜色（#RRGGBB）'),
+      defaultReasoningEffort: z
+        .enum(['low', 'medium', 'high'])
+        .optional()
+        .describe('默认思考强度：low(轻) / medium(中) / high(深)'),
+      reset: z.boolean().optional().describe('设为 true 一键恢复全部默认阅读外观'),
+    }),
+    execute: async (ctx, args) => {
+      let preferences: UIPreferences;
+      if (args.reset) {
+        preferences = ctx.store.resetPreferences();
+      } else {
+        const patch: Partial<UIPreferences> = {};
+        if (args.fontScale !== undefined) patch.fontScale = args.fontScale;
+        if (args.lineHeight !== undefined) patch.lineHeight = args.lineHeight;
+        if (args.paperTint !== undefined) patch.paperTint = args.paperTint;
+        if (args.highlightYellow !== undefined) patch.highlightYellow = args.highlightYellow;
+        if (args.defaultReasoningEffort !== undefined) {
+          patch.defaultReasoningEffort = args.defaultReasoningEffort;
+        }
+        preferences = ctx.store.updatePreferences(patch);
+      }
+
+      const uiAction: UIActionEvent = {
+        type: 'apply_preferences',
+        preferences,
+      };
+      await ctx.emitStatePatch({
+        kind: 'ui_action',
+        action: uiAction,
+        payload: uiAction,
+      });
+
+      return { ok: true, preferences };
+    },
+  });
+
+  registry.registerTool({
+    name: 'patch_card_html',
+    tier: 1,
+    source: 'builtin',
+    description:
+      '对互动卡片（interactive-html）或知识卡片执行带版本快照的热修：修改前自动保存可一键回退的 CardRevision 快照，支持精确局部替换（findText -> replaceText）或整卡重写（newHtml），保存后实时同步前端刷新（Tier 1）。',
+    parameters: z.object({
+      pluginId: z.string().optional().describe('目标插件 ID，默认当前插件'),
+      cardId: z.string().optional().describe('目标卡片 ID，默认当前卡片'),
+      findText: z.string().min(1).optional().describe('局部替换模式：要查找的原始精确文本片段'),
+      replaceText: z.string().optional().describe('局部替换模式：替换后的新文本片段'),
+      newHtml: z.string().min(1).optional().describe('整卡重写模式：完整的自包含 HTML/CSS/JS 或正文内容'),
+      reason: z.string().max(120).optional().describe('本次修改说明（记录于历史版本列表中）'),
+    }),
+    execute: async (ctx, args) => {
+      const targetPluginId = args.pluginId || ctx.pluginId;
+      const targetCardId = args.cardId || ctx.cardId;
+      if (!targetPluginId || !targetCardId) {
+        return { ok: false, error: '请提供目标 pluginId 和 cardId。' };
+      }
+
+      const existing = ctx.store.getCard(targetPluginId, targetCardId);
+      if (!existing) {
+        return { ok: false, error: `未找到卡片 ${targetCardId}` };
+      }
+
+      let nextContent: string;
+      if (typeof args.newHtml === 'string' && args.newHtml.length > 0) {
+        nextContent = args.newHtml;
+      } else if (typeof args.findText === 'string' && args.replaceText !== undefined) {
+        if (!existing.content.includes(args.findText)) {
+          return {
+            ok: false,
+            error:
+              '未在卡片源码中找到匹配的 findText 片段，已中止修改（原卡片未改动）。请先调用 read_card 核对精确文本后重试。',
+          };
+        }
+        nextContent = existing.content.replace(args.findText, () => args.replaceText!);
+      } else {
+        return {
+          ok: false,
+          error: '请提供 findText + replaceText（局部替换）或 newHtml（整卡重写）。',
+        };
+      }
+
+      const reason = args.reason?.trim() || 'AI 热修互动卡片';
+      const savedRevision = ctx.store.saveCardRevision(targetPluginId, targetCardId, reason);
+      const updated = ctx.store.updateCard(targetPluginId, targetCardId, { content: nextContent });
+      if (!updated) {
+        return { ok: false, error: `更新卡片 ${targetCardId} 失败` };
+      }
+
+      await ctx.emitStatePatch({
+        kind: 'card_updated',
+        pluginId: targetPluginId,
+        cardId: updated.id,
+        card: updated,
+        payload: updated,
+      });
+
+      const revisions = ctx.store.listCardRevisions(targetPluginId, targetCardId);
+      return {
+        ok: true,
+        pluginId: targetPluginId,
+        cardId: updated.id,
+        title: updated.title,
+        revisionId: savedRevision?.revisionId ?? revisions[0]?.revisionId ?? null,
+        totalRevisions: revisions.length,
+        reason,
+      };
+    },
+  });
+
+  registry.registerTool({
+    name: 'inspect_app_diagnostics',
+    tier: 0,
+    source: 'builtin',
+    description:
+      '只读查看脱敏后的应用运行诊断包（版本、系统平台、已脱敏启动日志尾部、最近报错记录、近期工具调用轨迹与开发态只读 Git 状态），用于协助定位界面或服务异常；绝不修改应用本体或暴露密钥（Tier 0）。',
+    parameters: z.object({
+      includeGit: z.boolean().optional().default(true).describe('是否附带只读开发态 Git 分支状态'),
+    }),
+    execute: async (ctx, args) => {
+      const bundle = await buildDiagnosticsBundle(
+        ctx.store,
+        ctx.recentTraces ?? recentTraceBuffer.list(30),
+        { includeGit: args.includeGit },
+      );
+      return {
+        ok: true,
+        bundle,
       };
     },
   });

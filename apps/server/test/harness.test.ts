@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -53,6 +54,15 @@ import {
   pendingProposalStore,
   scanCustomToolCode,
 } from '../src/harness/custom-tools.js';
+import {
+  recentTraceBuffer,
+  redactSensitiveText,
+} from '../src/harness/diagnostics.js';
+import {
+  McpClientManager,
+  buildSafeMcpStdioEnv,
+  makeMcpQualifiedToolName,
+} from '../src/harness/mcp-client.js';
 import {
   transcribeMedia,
 } from '../src/harness/media-transcriber.js';
@@ -2402,5 +2412,470 @@ token = os.environ.get("oc_api")
       (e) => e.event === 'trace' && (e.data as { type?: string }).type === 'loop_start',
     );
     expect((osStart?.data as { detail?: { reasoningEffort?: string } })?.detail?.reasoningEffort).toBe('low');
+  });
+
+  it('supports Stage 1.5 control_workspace_ui, update_ui_preferences, and /api/preferences REST routes', async () => {
+    const plugin = store.listPlugins()[0];
+    const card = plugin.cards[0];
+    const patches: Array<{ kind: string; action?: { type: string; [k: string]: unknown } }> = [];
+    const registry = createDefaultToolRegistry();
+    const tools = createHarnessTools(
+      {
+        store,
+        settings: store.getSettings(),
+        pluginId: plugin.id,
+        cardId: card.id,
+        emitTrace: () => {},
+        emitStatePatch: (p) => {
+          patches.push(p as typeof patches[number]);
+        },
+      },
+      registry,
+    );
+
+    const openRes = (await tools.control_workspace_ui.execute!(
+      { action: 'open_plugin', pluginId: plugin.id, cardId: card.id },
+      { toolCallId: 'ui-1', messages: [] },
+    )) as { ok: boolean; action: { type: string; pluginId: string } };
+    expect(openRes.ok).toBe(true);
+    expect(openRes.action.type).toBe('open_plugin');
+
+    const badOpen = (await tools.control_workspace_ui.execute!(
+      { action: 'open_plugin', pluginId: 'plug-does-not-exist' },
+      { toolCallId: 'ui-1b', messages: [] },
+    )) as { ok: boolean };
+    expect(badOpen.ok).toBe(false);
+
+    const themeRes = (await tools.control_workspace_ui.execute!(
+      { action: 'set_theme', theme: 'chalk-dark' },
+      { toolCallId: 'ui-2', messages: [] },
+    )) as { ok: boolean };
+    expect(themeRes.ok).toBe(true);
+    expect(store.getSettings().theme).toBe('chalk-dark');
+
+    const timerRes = (await tools.control_workspace_ui.execute!(
+      { action: 'start_focus_timer', minutes: 25, label: '冲刺刷题' },
+      { toolCallId: 'ui-3', messages: [] },
+    )) as { ok: boolean; action: { type: string; minutes: number; label: string } };
+    expect(timerRes.ok).toBe(true);
+    expect(timerRes.action).toEqual({ type: 'start_focus_timer', minutes: 25, label: '冲刺刷题' });
+
+    const prefToolRes = (await tools.update_ui_preferences.execute!(
+      {
+        fontScale: 1.15,
+        lineHeight: 1.85,
+        paperTint: 'sage',
+        highlightYellow: '#FDE047',
+        defaultReasoningEffort: 'high',
+      },
+      { toolCallId: 'ui-4', messages: [] },
+    )) as { ok: boolean; preferences: { fontScale: number; paperTint: string; defaultReasoningEffort: string } };
+    expect(prefToolRes.ok).toBe(true);
+    expect(prefToolRes.preferences.fontScale).toBe(1.15);
+    expect(prefToolRes.preferences.paperTint).toBe('sage');
+    expect(prefToolRes.preferences.defaultReasoningEffort).toBe('high');
+
+    expect(patches.map((p) => p.action?.type)).toEqual([
+      'open_plugin',
+      'set_theme',
+      'start_focus_timer',
+      'apply_preferences',
+    ]);
+
+    // Verify REST /api/preferences GET / PUT / POST reset
+    const app = createApp(store);
+    const getPrefs = (await (await app.request('/api/preferences')).json()) as { paperTint: string };
+    expect(getPrefs.paperTint).toBe('sage');
+
+    const putPrefs = (await (
+      await app.request('/api/preferences', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fontScale: 9.9, paperTint: 'cool' }),
+      })
+    ).json()) as { fontScale: number; paperTint: string };
+    expect(putPrefs.fontScale).toBeLessThanOrEqual(1.35);
+    expect(putPrefs.paperTint).toBe('cool');
+
+    const resetPrefs = (await (
+      await app.request('/api/preferences/reset', { method: 'POST' })
+    ).json()) as { fontScale: number; paperTint: string };
+    expect(resetPrefs.fontScale).toBe(1);
+    expect(resetPrefs.paperTint).toBe('warm');
+  });
+
+  it('supports Stage 1.5 patch_card_html with automatic CardRevision snapshot and 1-click HTTP rollback', async () => {
+    const plugin = store.listPlugins()[0];
+    const htmlCard = store.createCard(plugin.id, {
+      title: '互动计数器卡片',
+      tag: '互动卡片',
+      bentoSpan: 'wide',
+      accent: 'mint',
+      estimatedMinutes: 5,
+      summary: '用于测试局部热修与一键回退',
+      renderKind: 'interactive-html',
+      content: '<!doctype html><html><body><h1>旧标题</h1><button>点我</button></body></html>',
+    });
+
+    const patches: Array<{ kind: string; cardId?: string; card?: KnowledgeCard }> = [];
+    const registry = createDefaultToolRegistry();
+    const tools = createHarnessTools(
+      {
+        store,
+        settings: store.getSettings(),
+        pluginId: plugin.id,
+        cardId: htmlCard.id,
+        emitTrace: () => {},
+        emitStatePatch: (p) => {
+          patches.push(p as typeof patches[number]);
+        },
+      },
+      registry,
+    );
+
+    // 1. Non-matching findText fails cleanly without touching card content
+    const missRes = (await tools.patch_card_html.execute!(
+      { findText: '不存在的片段', replaceText: '不会写入' },
+      { toolCallId: 'patch-miss', messages: [] },
+    )) as { ok: boolean; error: string };
+    expect(missRes.ok).toBe(false);
+    expect(store.getCard(plugin.id, htmlCard.id)?.content).toContain('旧标题');
+
+    // 2. Targeted findText -> replaceText saves snapshot & updates card cleanly
+    const hitRes = (await tools.patch_card_html.execute!(
+      {
+        findText: '<h1>旧标题</h1>',
+        replaceText: '<h1>新标题 $100</h1>',
+        reason: '升级标题与金额显示',
+      },
+      { toolCallId: 'patch-hit', messages: [] },
+    )) as { ok: boolean; revisionId: string; totalRevisions: number };
+    expect(hitRes.ok).toBe(true);
+    expect(hitRes.revisionId).toBeTruthy();
+    expect(hitRes.totalRevisions).toBeGreaterThanOrEqual(1);
+    expect(store.getCard(plugin.id, htmlCard.id)?.content).toContain('<h1>新标题 $100</h1>');
+    expect(patches.some((p) => p.kind === 'card_updated' && p.cardId === htmlCard.id)).toBe(true);
+
+    // 3. List revisions & rollback via HTTP API
+    const app = createApp(store);
+    const listRevRes = await app.request(
+      `/api/plugins/${plugin.id}/cards/${htmlCard.id}/revisions`,
+    );
+    expect(listRevRes.status).toBe(200);
+    const listRevJson = (await listRevRes.json()) as {
+      revisions: Array<{ revisionId: string; reason: string; content: string }>;
+    };
+    expect(listRevJson.revisions.length).toBeGreaterThanOrEqual(1);
+    const snap = listRevJson.revisions.find((r) => r.content.includes('旧标题'))!;
+    expect(snap).toBeDefined();
+
+    const rollbackRes = await app.request(
+      `/api/plugins/${plugin.id}/cards/${htmlCard.id}/revisions/${snap.revisionId}/rollback`,
+      { method: 'POST' },
+    );
+    expect(rollbackRes.status).toBe(200);
+    const rollbackJson = (await rollbackRes.json()) as {
+      ok: boolean;
+      card: KnowledgeCard;
+      revisions: Array<{ revisionId: string }>;
+    };
+    expect(rollbackJson.ok).toBe(true);
+    expect(rollbackJson.card.content).toContain('<h1>旧标题</h1>');
+    expect(store.getCard(plugin.id, htmlCard.id)?.content).toContain('<h1>旧标题</h1>');
+    // Rollback itself saved pre-rollback state so rollback is undoable!
+    expect(rollbackJson.revisions.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('connects to an HTTP MCP server (initialize -> tools/list -> tools/call), mounts mcp__ tools dynamically, and strips secrets from stdio env', async () => {
+    // Verify stdio env secret stripping strictly excludes keys/tokens/secrets
+    const stripped = buildSafeMcpStdioEnv({
+      PATH: '/usr/bin',
+      oc_api: 'secret-oc-key',
+      OC_API: 'secret-oc-upper',
+      DEEPSEEK_API_KEY: 'sk-ds-secret',
+      OPENAI_API_KEY: 'sk-oa-secret',
+      MARKLOOP_REMOTE_TOKEN: 'secret-remote-token',
+      MY_SERVICE_SECRET: 'top-secret',
+      SAFE_NORMAL_VAR: 'keep-me',
+    });
+    expect(stripped.PATH).toBe('/usr/bin');
+    expect(stripped.SAFE_NORMAL_VAR).toBe('keep-me');
+    expect(stripped.PYTHONUTF8).toBe('1');
+    expect(stripped.oc_api).toBeUndefined();
+    expect(stripped.OC_API).toBeUndefined();
+    expect(stripped.DEEPSEEK_API_KEY).toBeUndefined();
+    expect(stripped.OPENAI_API_KEY).toBeUndefined();
+    expect(stripped.MARKLOOP_REMOTE_TOKEN).toBeUndefined();
+    expect(stripped.MY_SERVICE_SECRET).toBeUndefined();
+
+    // Spin up a real local HTTP JSON-RPC 2.0 MCP mock server on 127.0.0.1:0
+    let seenAuthHeader = '';
+    const rpcMethodsSeen: string[] = [];
+    const mockServer = http.createServer((req, res) => {
+      seenAuthHeader = String(req.headers['x-demo-mcp'] || '');
+      let body = '';
+      req.on('data', (chunk) => {
+        body += chunk.toString('utf8');
+      });
+      req.on('end', () => {
+        const rpc = JSON.parse(body || '{}') as {
+          id?: number;
+          method?: string;
+          params?: { name?: string; arguments?: Record<string, unknown> };
+        };
+        if (rpc.method) rpcMethodsSeen.push(rpc.method);
+
+        if (rpc.method === 'notifications/initialized') {
+          res.writeHead(202);
+          res.end();
+          return;
+        }
+        if (rpc.method === 'initialize') {
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Mcp-Session-Id': 'mcp-ses-test-1',
+          });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: {
+                protocolVersion: '2024-11-05',
+                capabilities: { tools: {} },
+                serverInfo: { name: 'mock-formula-mcp', version: '1.0.0' },
+              },
+            }),
+          );
+          return;
+        }
+        if (rpc.method === 'tools/list') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: {
+                tools: [
+                  {
+                    name: 'lookup_formula',
+                    description: '查询常用物理与数学公式',
+                    inputSchema: {
+                      type: 'object',
+                      properties: { topic: { type: 'string', description: '公式关键词' } },
+                    },
+                  },
+                ],
+              },
+            }),
+          );
+          return;
+        }
+        if (rpc.method === 'tools/call') {
+          const topic = String(rpc.params?.arguments?.topic ?? '');
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: {
+                content: [{ type: 'text', text: `公式(${topic}): E = mc^2` }],
+                isError: false,
+              },
+            }),
+          );
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+
+    await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = mockServer.address();
+    const mcpPort = typeof addr === 'object' && addr ? addr.port : 0;
+    const mcpManager = new McpClientManager();
+
+    try {
+      const app = createApp(store, { mcpManager });
+
+      // 1. POST /api/mcp/servers registers + connects + discovers tools
+      const createRes = await app.request('/api/mcp/servers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'formula_srv',
+          name: '公式库 MCP',
+          transport: 'http',
+          url: `http://127.0.0.1:${mcpPort}/mcp`,
+          headers: { 'X-Demo-Mcp': 'header-secret-xyz' },
+          enabled: true,
+        }),
+      });
+      expect(createRes.status).toBe(201);
+      const created = (await createRes.json()) as {
+        server: { id: string; hasHeaders?: boolean; headers?: unknown };
+        status: { connected: boolean; toolCount: number; tools: Array<{ name: string }> };
+      };
+      expect(created.server.id).toBe('formula_srv');
+      expect(created.server.hasHeaders).toBe(true);
+      expect(created.server.headers).toBeUndefined(); // raw header values omitted!
+      expect(created.status.connected).toBe(true);
+      expect(created.status.toolCount).toBe(1);
+      expect(created.status.tools[0].name).toBe('lookup_formula');
+      expect(seenAuthHeader).toBe('header-secret-xyz');
+      expect(rpcMethodsSeen).toEqual(expect.arrayContaining(['initialize', 'tools/list']));
+
+      // 2. Dynamically mounted into ToolRegistry as mcp__formula_srv__lookup_formula
+      const qualified = makeMcpQualifiedToolName('formula_srv', 'lookup_formula');
+      expect(qualified).toBe('mcp__formula_srv__lookup_formula');
+      const traces: Array<Omit<HarnessTraceEvent, 'id' | 'timestamp'>> = [];
+      const plugin = store.listPlugins()[0];
+      const registry = createDefaultToolRegistry();
+      const tools = createHarnessTools(
+        {
+          store,
+          settings: store.getSettings(),
+          pluginId: plugin.id,
+          mcpManager,
+          emitTrace: (t) => {
+            traces.push(t);
+          },
+          emitStatePatch: () => {},
+        },
+        registry,
+      );
+      expect(tools[qualified]).toBeDefined();
+
+      const callRes = (await tools[qualified].execute!(
+        { topic: '质能方程' },
+        { toolCallId: 'mcp-call-1', messages: [] },
+      )) as { ok: boolean; text: string };
+      expect(callRes.ok).toBe(true);
+      expect(callRes.text).toBe('公式(质能方程): E = mc^2');
+      expect(traces.some((t) => t.type === 'permission_gate')).toBe(true);
+
+      // 3. Refresh & disable & delete routes
+      const refreshRes = await app.request('/api/mcp/servers/formula_srv/refresh', {
+        method: 'POST',
+      });
+      expect(refreshRes.status).toBe(200);
+
+      const disableRes = await app.request('/api/mcp/servers/formula_srv', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: false }),
+      });
+      expect(disableRes.status).toBe(200);
+      const toolsAfterDisable = createHarnessTools(
+        {
+          store,
+          settings: store.getSettings(),
+          pluginId: plugin.id,
+          mcpManager,
+          emitTrace: () => {},
+          emitStatePatch: () => {},
+        },
+        registry,
+      );
+      expect(toolsAfterDisable[qualified]).toBeUndefined();
+
+      const delRes = await app.request('/api/mcp/servers/formula_srv', { method: 'DELETE' });
+      expect(delRes.status).toBe(200);
+    } finally {
+      await mcpManager.closeAll();
+      await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+    }
+  });
+
+  it('collects read-only diagnostics bundle & inspect_app_diagnostics tool with strict secret redaction', async () => {
+    const fakeKey1 = ['sk', 'abc1234567890xyz'].join('-');
+    const fakeKey2 = ['sk', 'secretkey1234567890abcdef'].join('-');
+    const fakeKey3 = ['sk', 'stacksecret9876543210'].join('-');
+
+    expect(
+      redactSensitiveText(`Authorization: Bearer secret-jwt-token-99999 ${fakeKey1}`),
+    ).not.toContain('secret-jwt-token-99999');
+
+    const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'markloop-diag-'));
+    const bootLogFile = path.join(logDir, 'desktop-boot.log');
+    fs.writeFileSync(
+      bootLogFile,
+      [
+        '[BOOT_START] Starting MarkLoop desktop',
+        '[INFO] oc_api=secret_oc_value_never_show',
+        '[INFO] Authorization: Bearer super-secret-bearer-token-999',
+        `[INFO] key=${fakeKey2}`,
+        '[INFO] X-MarkLoop-Token: secret-remote-access-token-777',
+        '[BOOT_OK] visible=true port=3456',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const prevBootLogPath = process.env.MARKLOOP_BOOT_LOG_PATH;
+    process.env.MARKLOOP_BOOT_LOG_PATH = bootLogFile;
+    recentTraceBuffer.clear();
+
+    try {
+      const app = createApp(store);
+
+      // 1. Report a frontend error with an accidental Bearer token -> auto-redacted
+      const errPostRes = await app.request('/api/diagnostics/error', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source: 'frontend',
+          message: 'Uncaught error with Bearer front-leak-token-88888',
+          stack: `at App.tsx:42 (${fakeKey3})`,
+        }),
+      });
+      expect(errPostRes.status).toBe(201);
+
+      // 2. Fetch GET /api/diagnostics/bundle
+      const bundleRes = await app.request('/api/diagnostics/bundle');
+      expect(bundleRes.status).toBe(200);
+      const bundle = (await bundleRes.json()) as {
+        appVersion: string;
+        platform: string;
+        nodeVersion: string;
+        bootLogTail: string[];
+        recentErrors: Array<{ message: string; stack?: string }>;
+      };
+      expect(bundle.appVersion).toBeTruthy();
+      expect(bundle.nodeVersion).toBe(process.version);
+      expect(bundle.bootLogTail.some((l) => l.includes('[BOOT_OK]'))).toBe(true);
+      expect(bundle.recentErrors.length).toBeGreaterThanOrEqual(1);
+
+      const serialized = JSON.stringify(bundle);
+      expect(serialized).toContain('***REDACTED***');
+      expect(serialized).not.toContain('secret_oc_value_never_show');
+      expect(serialized).not.toContain('super-secret-bearer-token-999');
+      expect(serialized).not.toContain(fakeKey2);
+      expect(serialized).not.toContain('secret-remote-access-token-777');
+      expect(serialized).not.toContain('front-leak-token-88888');
+      expect(serialized).not.toContain(fakeKey3);
+
+      // 3. Verify inspect_app_diagnostics Tier-0 tool returns sanitized bundle
+      const registry = createDefaultToolRegistry();
+      const tools = createHarnessTools(
+        {
+          store,
+          settings: store.getSettings(),
+          emitTrace: () => {},
+          emitStatePatch: () => {},
+        },
+        registry,
+      );
+      const diagToolRes = (await tools.inspect_app_diagnostics.execute!(
+        { includeGit: false },
+        { toolCallId: 'diag-1', messages: [] },
+      )) as { ok: boolean; bundle: { bootLogTail: string[]; gitInfo?: { available: boolean } } };
+      expect(diagToolRes.ok).toBe(true);
+      expect(diagToolRes.bundle.bootLogTail.length).toBe(6);
+      expect(diagToolRes.bundle.gitInfo?.available).toBe(false);
+    } finally {
+      if (prevBootLogPath === undefined) delete process.env.MARKLOOP_BOOT_LOG_PATH;
+      else process.env.MARKLOOP_BOOT_LOG_PATH = prevBootLogPath;
+      fs.rmSync(logDir, { recursive: true, force: true });
+    }
   });
 });

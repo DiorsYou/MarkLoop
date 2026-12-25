@@ -345,6 +345,8 @@ async function startInProcessServer() {
 
   const detectedOcApi = detectWindowsOcApiKey();
 
+  const activeBootLogPath = bootLogPath || exeFallbackLogPath;
+
   // Set env BEFORE dynamic ESM import so module-level singletons resolve exact paths
   process.env.LEARNING_OS_EMBEDDED = '1';
   process.env.HOST = '0.0.0.0';
@@ -355,6 +357,9 @@ async function startInProcessServer() {
   process.env.LEARNING_OS_VAULT_DIR = vaultDir;
   process.env.SAMPLES_DIR = samplesDir;
   process.env.PYTHON_EXTRACTOR_PATH = extractorPath;
+  if (activeBootLogPath) {
+    process.env.MARKLOOP_BOOT_LOG_PATH = activeBootLogPath;
+  }
   if (detectedOcApi) {
     process.env.oc_api = detectedOcApi;
   }

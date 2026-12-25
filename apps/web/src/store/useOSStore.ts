@@ -19,11 +19,107 @@ import type {
   PublicSettings,
   StickyNote,
   StudyPlanItem,
+  UIActionEvent,
+  UIPreferences,
 } from '@learning-os/shared';
 import * as api from '../lib/api';
 
 type ThemeMode = 'sketch-light' | 'chalk-dark';
 type SettingsTab = 'api' | 'mobile' | 'tools';
+
+export interface FocusTimerState {
+  label: string;
+  remainingSec: number;
+  totalSec: number;
+  running: boolean;
+}
+
+export const DEFAULT_UI_PREFERENCES: UIPreferences = {
+  fontScale: 1,
+  lineHeight: 1.72,
+  paperTint: 'warm',
+  highlightYellow: '#FFE77A',
+  defaultReasoningEffort: 'medium',
+};
+
+const VALID_PAPER_TINTS: ReadonlySet<UIPreferences['paperTint']> = new Set([
+  'warm',
+  'ivory',
+  'sage',
+  'cool',
+]);
+
+const VALID_EFFORTS: ReadonlySet<UIPreferences['defaultReasoningEffort']> = new Set([
+  'low',
+  'medium',
+  'high',
+]);
+
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+let uiSignalSeq = 0;
+function nextUiSignalSeq(): number {
+  uiSignalSeq += 1;
+  return uiSignalSeq;
+}
+
+function normalizePreferences(
+  input?: Partial<UIPreferences> | null,
+  base: UIPreferences = DEFAULT_UI_PREFERENCES,
+): UIPreferences {
+  const rawScale =
+    typeof input?.fontScale === 'number' && Number.isFinite(input.fontScale)
+      ? input.fontScale
+      : base.fontScale;
+  const fontScale = Math.round(Math.min(1.35, Math.max(0.85, rawScale)) * 100) / 100;
+
+  const rawLineHeight =
+    typeof input?.lineHeight === 'number' && Number.isFinite(input.lineHeight)
+      ? input.lineHeight
+      : base.lineHeight;
+  const lineHeight = Math.round(Math.min(2.0, Math.max(1.45, rawLineHeight)) * 100) / 100;
+
+  const paperTint =
+    input?.paperTint && VALID_PAPER_TINTS.has(input.paperTint)
+      ? input.paperTint
+      : base.paperTint;
+
+  const highlightYellow =
+    typeof input?.highlightYellow === 'string' && HEX_COLOR_RE.test(input.highlightYellow.trim())
+      ? input.highlightYellow.trim().toUpperCase()
+      : base.highlightYellow;
+
+  const defaultReasoningEffort =
+    input?.defaultReasoningEffort && VALID_EFFORTS.has(input.defaultReasoningEffort)
+      ? input.defaultReasoningEffort
+      : base.defaultReasoningEffort;
+
+  return {
+    fontScale,
+    lineHeight,
+    paperTint,
+    highlightYellow,
+    defaultReasoningEffort,
+  };
+}
+
+function applyPreferencesToDom(prefs: UIPreferences): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  root.style.setProperty('--user-font-scale', String(prefs.fontScale));
+  root.style.setProperty('--user-line-height', String(prefs.lineHeight));
+  root.setAttribute('data-paper-tint', prefs.paperTint);
+  if (prefs.highlightYellow && HEX_COLOR_RE.test(prefs.highlightYellow)) {
+    root.style.setProperty('--user-hl-yellow', prefs.highlightYellow);
+  } else {
+    root.style.removeProperty('--user-hl-yellow');
+  }
+  try {
+    localStorage.setItem('markloop-preferences', JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
 
 export interface ToolActivityItem {
   id: string;
@@ -418,6 +514,11 @@ export interface OSStoreState {
   traces: HarnessTraceEvent[];
   contextBudget: ContextBudgetSnapshot | null;
   settings: PublicSettings | null;
+  preferences: UIPreferences;
+  uiBentoCollapsed: { value: boolean; seq: number } | null;
+  uiFullscreenCard: { open: boolean; seq: number } | null;
+  focusTimer: FocusTimerState | null;
+  pendingAgentDraft: { text: string; seq: number } | null;
   xrayOpen: boolean;
   settingsOpen: boolean;
   settingsTab: SettingsTab;
@@ -497,6 +598,14 @@ export interface OSStoreState {
     transcriptText: string,
   ) => Promise<void>;
   toggleTheme: () => Promise<void>;
+  updatePreferences: (patch: Partial<UIPreferences>) => Promise<UIPreferences>;
+  resetPreferences: () => Promise<UIPreferences>;
+  applyUIAction: (action: UIActionEvent) => void;
+  setPendingAgentDraft: (text: string | null) => void;
+  startFocusTimer: (minutes: number, label?: string) => void;
+  toggleFocusTimerRunning: () => void;
+  tickFocusTimer: () => void;
+  stopFocusTimer: () => void;
   setXrayOpen: (v: boolean) => void;
   setSettingsOpen: (v: boolean, tab?: SettingsTab) => void;
   setSettingsTab: (tab: SettingsTab) => void;
@@ -537,6 +646,11 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   traces: [],
   contextBudget: null,
   settings: null,
+  preferences: DEFAULT_UI_PREFERENCES,
+  uiBentoCollapsed: null,
+  uiFullscreenCard: null,
+  focusTimer: null,
+  pendingAgentDraft: null,
   xrayOpen: false,
   settingsOpen: false,
   settingsTab: 'api',
@@ -545,22 +659,27 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   bootstrap: async () => {
     set({ loading: true, error: null });
     try {
-      const [plugins, plans, stickies, settings, fetchedSkills, customToolsData] = await Promise.all([
-        api.fetchPlugins(),
-        api.fetchPlans(),
-        api.fetchStickies(),
-        api.fetchSettings(),
-        api.fetchSkills().catch(() => DEFAULT_SKILLS),
-        api.listCustomTools().catch(() => ({ tools: [], proposals: [] })),
-      ]);
+      const [plugins, plans, stickies, settings, fetchedSkills, customToolsData, fetchedPrefs] =
+        await Promise.all([
+          api.fetchPlugins(),
+          api.fetchPlans(),
+          api.fetchStickies(),
+          api.fetchSettings(),
+          api.fetchSkills().catch(() => DEFAULT_SKILLS),
+          api.listCustomTools().catch(() => ({ tools: [], proposals: [] })),
+          api.fetchPreferences().catch(() => DEFAULT_UI_PREFERENCES),
+        ]);
       const theme: ThemeMode =
         settings?.theme === 'chalk-dark' ? 'chalk-dark' : 'sketch-light';
       applyThemeToDom(theme);
+      const preferences = normalizePreferences(fetchedPrefs);
+      applyPreferencesToDom(preferences);
       set({
         plugins,
         plans,
         stickies: sortStickies(stickies),
         settings,
+        preferences,
         skills: fetchedSkills.length > 0 ? fetchedSkills : DEFAULT_SKILLS,
         customTools: customToolsData.tools,
         pendingToolProposals: customToolsData.proposals,
@@ -801,6 +920,10 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           },
           onStatePatch: (patch) => {
             if (myGen !== activeOSGeneration) return;
+            if (patch.kind === 'ui_action' && patch.action && typeof patch.action === 'object') {
+              get().applyUIAction(patch.action as UIActionEvent);
+              return;
+            }
             shouldRefreshVault = true;
             const target = extractCreatedTargetFromPatch(patch);
             if (target) {
@@ -1040,8 +1163,31 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
             accumulated += delta;
             set({ streamingText: accumulated });
           },
-          onStatePatch: () => {
+          onStatePatch: (patch) => {
             if (myGen !== activeStreamGeneration) return;
+            if (patch.kind === 'ui_action' && patch.action && typeof patch.action === 'object') {
+              get().applyUIAction(patch.action as UIActionEvent);
+              return;
+            }
+            if (
+              patch.kind === 'card_updated' &&
+              typeof patch.pluginId === 'string' &&
+              patch.card &&
+              typeof patch.card === 'object'
+            ) {
+              const updatedCard = patch.card as KnowledgeCard;
+              const targetPluginId = patch.pluginId;
+              set((s) => ({
+                plugins: s.plugins.map((p) =>
+                  p.id === targetPluginId
+                    ? {
+                        ...p,
+                        cards: p.cards.map((c) => (c.id === updatedCard.id ? updatedCard : c)),
+                      }
+                    : p,
+                ),
+              }));
+            }
             shouldRefreshVault = true;
             void get().refreshVault();
           },
@@ -1520,6 +1666,188 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     } catch {
       // Theme already persisted locally even if server offline
     }
+  },
+
+  updatePreferences: async (patch) => {
+    const optimistic = normalizePreferences(patch, get().preferences);
+    applyPreferencesToDom(optimistic);
+    set({ preferences: optimistic });
+    try {
+      const saved = await api.savePreferences(patch);
+      const normalized = normalizePreferences(saved, optimistic);
+      applyPreferencesToDom(normalized);
+      set({ preferences: normalized });
+      return normalized;
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : '保存阅读外观失败' });
+      return optimistic;
+    }
+  },
+
+  resetPreferences: async () => {
+    applyPreferencesToDom(DEFAULT_UI_PREFERENCES);
+    set({ preferences: DEFAULT_UI_PREFERENCES });
+    try {
+      const reset = await api.resetPreferences();
+      const normalized = normalizePreferences(reset, DEFAULT_UI_PREFERENCES);
+      applyPreferencesToDom(normalized);
+      set({ preferences: normalized });
+      return normalized;
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : '重置阅读外观失败' });
+      return DEFAULT_UI_PREFERENCES;
+    }
+  },
+
+  applyUIAction: (action) => {
+    if (!action || typeof action !== 'object') return;
+    switch (action.type) {
+      case 'open_plugin': {
+        if (!action.pluginId) return;
+        const exists = get().plugins.some((p) => p.id === action.pluginId);
+        if (exists) {
+          void get().openPlugin(action.pluginId, action.cardId);
+        } else {
+          void get()
+            .refreshVault()
+            .then(() => get().openPlugin(action.pluginId, action.cardId));
+        }
+        return;
+      }
+      case 'select_card': {
+        if (!action.cardId) return;
+        const state = get();
+        const activePlugin = state.plugins.find((p) => p.id === state.activePluginId);
+        if (
+          state.level === 'plugin' &&
+          activePlugin?.cards.some((c) => c.id === action.cardId)
+        ) {
+          void state.selectCard(action.cardId);
+        } else {
+          const owner = state.plugins.find((p) =>
+            p.cards.some((c) => c.id === action.cardId),
+          );
+          if (owner) {
+            void state.openPlugin(owner.id, action.cardId);
+          } else {
+            void state.selectCard(action.cardId);
+          }
+        }
+        return;
+      }
+      case 'compare_card': {
+        get().setCompareCard(action.cardId ?? null);
+        return;
+      }
+      case 'set_theme': {
+        const next: ThemeMode = action.theme === 'chalk-dark' ? 'chalk-dark' : 'sketch-light';
+        applyThemeToDom(next);
+        set({ theme: next });
+        void api
+          .saveSettings({ theme: next })
+          .then((updated) => set({ settings: updated }))
+          .catch(() => undefined);
+        return;
+      }
+      case 'set_bento_collapsed': {
+        set({
+          uiBentoCollapsed: {
+            value: Boolean(action.collapsed),
+            seq: nextUiSignalSeq(),
+          },
+        });
+        return;
+      }
+      case 'toggle_fullscreen_card': {
+        set({
+          uiFullscreenCard: {
+            open: Boolean(action.open),
+            seq: nextUiSignalSeq(),
+          },
+        });
+        return;
+      }
+      case 'start_focus_timer': {
+        get().startFocusTimer(action.minutes, action.label);
+        return;
+      }
+      case 'apply_preferences': {
+        const normalized = normalizePreferences(action.preferences, get().preferences);
+        applyPreferencesToDom(normalized);
+        set({ preferences: normalized });
+        return;
+      }
+      default:
+        return;
+    }
+  },
+
+  setPendingAgentDraft: (text) => {
+    if (!text || !text.trim()) {
+      set({ pendingAgentDraft: null });
+      return;
+    }
+    set({
+      pendingAgentDraft: {
+        text,
+        seq: nextUiSignalSeq(),
+      },
+    });
+  },
+
+  startFocusTimer: (minutes, label) => {
+    const safeMinutes =
+      typeof minutes === 'number' && Number.isFinite(minutes) && minutes > 0
+        ? Math.min(180, Math.max(1, minutes))
+        : 25;
+    const totalSec = Math.round(safeMinutes * 60);
+    set({
+      focusTimer: {
+        label: label?.trim() || '专注倒计时',
+        remainingSec: totalSec,
+        totalSec,
+        running: true,
+      },
+    });
+  },
+
+  toggleFocusTimerRunning: () => {
+    set((s) => {
+      if (!s.focusTimer) return s;
+      if (s.focusTimer.remainingSec <= 0) {
+        return {
+          focusTimer: {
+            ...s.focusTimer,
+            remainingSec: s.focusTimer.totalSec,
+            running: true,
+          },
+        };
+      }
+      return {
+        focusTimer: {
+          ...s.focusTimer,
+          running: !s.focusTimer.running,
+        },
+      };
+    });
+  },
+
+  tickFocusTimer: () => {
+    set((s) => {
+      if (!s.focusTimer || !s.focusTimer.running) return s;
+      const nextRemaining = Math.max(0, s.focusTimer.remainingSec - 1);
+      return {
+        focusTimer: {
+          ...s.focusTimer,
+          remainingSec: nextRemaining,
+          running: nextRemaining > 0,
+        },
+      };
+    });
+  },
+
+  stopFocusTimer: () => {
+    set({ focusTimer: null });
   },
 
   setXrayOpen: (v) => set({ xrayOpen: v }),

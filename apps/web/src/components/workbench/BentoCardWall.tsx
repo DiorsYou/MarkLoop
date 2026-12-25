@@ -453,8 +453,8 @@ function BentoCardTile({
                 <button
                   type="button"
                   onClick={onRotateSpan}
-                  title="旋转横竖 (拖拽时按 R 键)"
-                  aria-label="旋转横竖"
+                  title="轮换尺寸 (拖拽时按 R 键)"
+                  aria-label="轮换卡片尺寸"
                   className="p-0.5 rounded border border-current/55 fill-paper hover:bg-[var(--fill-sky)] cursor-pointer"
                 >
                   <RotateCw className="w-2.5 h-2.5" />
@@ -1195,7 +1195,7 @@ export function BentoCardWall({
               <div className="text-[10px] font-bold opacity-70 truncate">
                 {mobileLayout
                   ? '点选精读 · 点击格子尺寸调整布局'
-                  : '拖拽换位/左页精读/Agent对比 · 拖拽按 R 旋转'}
+                  : '拖拽换位/左页精读/Agent对比 · 拖拽按 R 轮换尺寸'}
               </div>
             </div>
           </div>

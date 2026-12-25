@@ -10,7 +10,8 @@ export interface SketchMarkdownProps {
   className?: string;
 }
 
-const INLINE_TOKEN_RE = /==([^=\n]+?)==|\[(\d{1,2})\s*[:：]\s*([^\]]{1,90})\]/g;
+const CITATION_RE = /\[(\d{1,2})\s*[:：]\s*([^\]]{1,90})\]/g;
+const HIGHLIGHT_MARKER_RE = /(?<![=!])==(?!=)/g;
 
 function extractPlainText(node: React.ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') return String(node);
@@ -21,9 +22,9 @@ function extractPlainText(node: React.ReactNode): string {
   return '';
 }
 
-function renderStyledText(text: string, keyPrefix: string): React.ReactNode {
-  INLINE_TOKEN_RE.lastIndex = 0;
-  let match = INLINE_TOKEN_RE.exec(text);
+function renderCitationsInText(text: string, keyPrefix: string): React.ReactNode {
+  CITATION_RE.lastIndex = 0;
+  let match = CITATION_RE.exec(text);
   if (!match) return text;
 
   const nodes: React.ReactNode[] = [];
@@ -36,30 +37,22 @@ function renderStyledText(text: string, keyPrefix: string): React.ReactNode {
       nodes.push(text.slice(cursor, start));
     }
 
-    if (match[1] !== undefined) {
-      nodes.push(
-        <mark key={`${keyPrefix}-hl-${partIdx}`} className="hl-yellow">
-          {match[1]}
-        </mark>,
-      );
-    } else if (match[2] !== undefined && match[3] !== undefined) {
-      const citationNum = match[2];
-      const citationSource = match[3].trim();
-      nodes.push(
-        <span
-          key={`${keyPrefix}-cit-${partIdx}`}
-          title={`来源引用 [${citationNum}]: ${citationSource}`}
-          className="inline-flex items-center gap-0.5 align-baseline mx-0.5 rounded-md border-[1.5px] border-[var(--ink)] fill-sky px-1.5 py-0 text-[11px] font-black leading-tight text-[var(--ink)]"
-        >
-          <span>[{citationNum}]</span>
-          <span className="max-w-[180px] truncate">{citationSource}</span>
-        </span>,
-      );
-    }
+    const citationNum = match[1];
+    const citationSource = match[2].trim();
+    nodes.push(
+      <span
+        key={`${keyPrefix}-cit-${partIdx}`}
+        title={`来源引用 [${citationNum}]: ${citationSource}`}
+        className="inline-flex items-center gap-0.5 align-baseline mx-0.5 rounded-md border-[1.5px] border-[var(--ink)] fill-sky px-1.5 py-0 text-[11px] font-black leading-tight text-[var(--ink)]"
+      >
+        <span>[{citationNum}]</span>
+        <span className="max-w-[180px] truncate">{citationSource}</span>
+      </span>,
+    );
 
     cursor = start + match[0].length;
     partIdx += 1;
-    match = INLINE_TOKEN_RE.exec(text);
+    match = CITATION_RE.exec(text);
   }
 
   if (cursor < text.length) {
@@ -68,28 +61,12 @@ function renderStyledText(text: string, keyPrefix: string): React.ReactNode {
   return nodes;
 }
 
-function decorateInlineChildren(
-  children: React.ReactNode,
-  keyPrefix = 'sk',
-): React.ReactNode {
-  return React.Children.map(children, (child, idx) => {
-    if (typeof child === 'string') {
-      return renderStyledText(child, `${keyPrefix}-${idx}`);
-    }
-    if (
-      React.isValidElement<{ children?: React.ReactNode }>(child) &&
-      child.type !== 'code' &&
-      child.type !== 'pre'
-    ) {
-      if (child.props.children === undefined) return child;
-      return React.cloneElement(
-        child,
-        undefined,
-        decorateInlineChildren(child.props.children, `${keyPrefix}-${idx}`),
-      );
-    }
-    return child;
-  });
+function InlineCode({ children }: { children?: React.ReactNode }) {
+  return (
+    <code className="rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5 font-mono text-[0.86em] font-bold text-[var(--ink)] break-words">
+      {children}
+    </code>
+  );
 }
 
 function SketchCodeBlock({
@@ -142,43 +119,165 @@ function SketchCodeBlock({
   );
 }
 
+type InlineToken =
+  | { kind: 'marker' }
+  | { kind: 'text'; value: string }
+  | { kind: 'node'; node: React.ReactNode };
+
+function isProtectedCodeElement(node: React.ReactElement): boolean {
+  return (
+    node.type === 'code' ||
+    node.type === 'pre' ||
+    node.type === InlineCode ||
+    node.type === SketchCodeBlock
+  );
+}
+
+/**
+ * Pairs `==...==` highlight markers across sibling inline nodes within a block
+ * (e.g. `==键盘 `r` 的旋转环==` split across [string, InlineCode, string])
+ * and renders `[n: source]` citations, while never descending into code/pre nodes.
+ */
+function renderInlineChildren(
+  children: React.ReactNode,
+  keyPrefix = 'sk',
+): React.ReactNode {
+  const flatChildren = React.Children.toArray(children);
+  const tokens: InlineToken[] = [];
+
+  for (let i = 0; i < flatChildren.length; i += 1) {
+    const child = flatChildren[i];
+    if (typeof child === 'string') {
+      HIGHLIGHT_MARKER_RE.lastIndex = 0;
+      let cursor = 0;
+      let m = HIGHLIGHT_MARKER_RE.exec(child);
+      if (!m) {
+        if (child.length > 0) tokens.push({ kind: 'text', value: child });
+      } else {
+        while (m) {
+          if (m.index > cursor) {
+            tokens.push({ kind: 'text', value: child.slice(cursor, m.index) });
+          }
+          tokens.push({ kind: 'marker' });
+          cursor = m.index + 2;
+          m = HIGHLIGHT_MARKER_RE.exec(child);
+        }
+        if (cursor < child.length) {
+          tokens.push({ kind: 'text', value: child.slice(cursor) });
+        }
+      }
+    } else if (React.isValidElement<{ children?: React.ReactNode }>(child)) {
+      if (isProtectedCodeElement(child) || child.props.children === undefined) {
+        tokens.push({ kind: 'node', node: child });
+      } else {
+        tokens.push({
+          kind: 'node',
+          node: React.cloneElement(
+            child,
+            undefined,
+            renderInlineChildren(child.props.children, `${keyPrefix}-c${i}`),
+          ),
+        });
+      }
+    } else if (child !== null && child !== undefined && typeof child !== 'boolean') {
+      tokens.push({ kind: 'node', node: child });
+    }
+  }
+
+  // Locate valid non-empty marker pairs sequentially
+  const markerIndices: number[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i].kind === 'marker') {
+      markerIndices.push(i);
+    }
+  }
+
+  const pairMap = new Map<number, number>();
+  let mPtr = 0;
+  while (mPtr + 1 < markerIndices.length) {
+    const openIdx = markerIndices[mPtr];
+    const closeIdx = markerIndices[mPtr + 1];
+    // Skip empty `====` pairs by treating both markers as literal text
+    if (closeIdx > openIdx + 1) {
+      pairMap.set(openIdx, closeIdx);
+      mPtr += 2;
+    } else {
+      mPtr += 2;
+    }
+  }
+
+  const renderToken = (tok: InlineToken, idx: number, scope: string): React.ReactNode => {
+    if (tok.kind === 'marker') return '==';
+    if (tok.kind === 'text') {
+      return renderCitationsInText(tok.value, `${scope}-t${idx}`);
+    }
+    return tok.node;
+  };
+
+  const result: React.ReactNode[] = [];
+  let idx = 0;
+  let markIdx = 0;
+
+  while (idx < tokens.length) {
+    const closeIdx = pairMap.get(idx);
+    if (closeIdx !== undefined) {
+      const innerNodes: React.ReactNode[] = [];
+      for (let j = idx + 1; j < closeIdx; j += 1) {
+        innerNodes.push(renderToken(tokens[j], j, `${keyPrefix}-m${markIdx}`));
+      }
+      result.push(
+        <mark key={`${keyPrefix}-hl-${markIdx}`} className="hl-yellow">
+          {innerNodes}
+        </mark>,
+      );
+      markIdx += 1;
+      idx = closeIdx + 1;
+    } else {
+      result.push(renderToken(tokens[idx], idx, keyPrefix));
+      idx += 1;
+    }
+  }
+
+  return result;
+}
+
 function buildComponents(compact: boolean): Components {
   const textSize = compact ? 'text-[12.5px] leading-[1.68]' : 'text-[13px] leading-[1.72]';
 
   return {
     h1: ({ children }) => (
       <h1 className="mt-2.5 mb-1.5 first:mt-0 border-b-2 border-dashed border-[var(--ink-muted)] pb-1 text-[15px] font-black tracking-tight text-[var(--ink)]">
-        {decorateInlineChildren(children, 'h1')}
+        {renderInlineChildren(children, 'h1')}
       </h1>
     ),
     h2: ({ children }) => (
       <h2 className="mt-2.5 mb-1.5 first:mt-0 border-b-2 border-dashed border-[var(--ink-muted)] pb-0.5 text-[14px] font-black tracking-tight text-[var(--ink)]">
-        {decorateInlineChildren(children, 'h2')}
+        {renderInlineChildren(children, 'h2')}
       </h2>
     ),
     h3: ({ children }) => (
       <h3 className="mt-2 mb-1 first:mt-0 text-[13.5px] font-black tracking-tight text-[var(--ink)]">
-        {decorateInlineChildren(children, 'h3')}
+        {renderInlineChildren(children, 'h3')}
       </h3>
     ),
     h4: ({ children }) => (
       <h4 className="mt-2 mb-1 first:mt-0 text-[13px] font-black text-[var(--ink)]">
-        {decorateInlineChildren(children, 'h4')}
+        {renderInlineChildren(children, 'h4')}
       </h4>
     ),
     p: ({ children }) => (
       <p className={`my-1.5 first:mt-0 last:mb-0 break-words font-medium text-[var(--ink)] ${textSize}`}>
-        {decorateInlineChildren(children, 'p')}
+        {renderInlineChildren(children, 'p')}
       </p>
     ),
     strong: ({ children }) => (
       <strong className="font-black text-[var(--ink)]">
-        {decorateInlineChildren(children, 'strong')}
+        {renderInlineChildren(children, 'strong')}
       </strong>
     ),
     em: ({ children }) => (
       <em className="italic font-bold text-[var(--ink-soft)]">
-        {decorateInlineChildren(children, 'em')}
+        {renderInlineChildren(children, 'em')}
       </em>
     ),
     ul: ({ children }) => (
@@ -192,11 +291,11 @@ function buildComponents(compact: boolean): Components {
       </ol>
     ),
     li: ({ children }) => (
-      <li className="break-words pl-0.5">{decorateInlineChildren(children, 'li')}</li>
+      <li className="break-words pl-0.5">{renderInlineChildren(children, 'li')}</li>
     ),
     blockquote: ({ children }) => (
       <blockquote className="my-2 rounded-xl border-2 border-[var(--ink)] border-l-[5px] fill-cream px-3 py-2 text-[12.5px] font-bold leading-relaxed text-[var(--ink)] shadow-[2px_2px_0_var(--shadow-ink)]">
-        {decorateInlineChildren(children, 'bq')}
+        {renderInlineChildren(children, 'bq')}
       </blockquote>
     ),
     hr: () => (
@@ -232,11 +331,7 @@ function buildComponents(compact: boolean): Components {
       rawCode = rawCode.replace(/\n$/, '');
       return <SketchCodeBlock language={language} code={rawCode} />;
     },
-    code: ({ children }) => (
-      <code className="rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5 font-mono text-[0.86em] font-bold text-[var(--ink)] break-words">
-        {children}
-      </code>
-    ),
+    code: InlineCode,
     table: ({ children }) => (
       <div className="my-2 max-w-full overflow-x-auto ink-scroll rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-surface)] shadow-[2.5px_2.5px_0_var(--shadow-ink)]">
         <table className="w-full min-w-max border-collapse text-left text-[12px]">
@@ -249,12 +344,12 @@ function buildComponents(compact: boolean): Components {
     ),
     th: ({ children }) => (
       <th className="whitespace-nowrap border-r border-[var(--ink)]/25 last:border-r-0 px-2.5 py-1.5 font-black text-[var(--ink)]">
-        {decorateInlineChildren(children, 'th')}
+        {renderInlineChildren(children, 'th')}
       </th>
     ),
     td: ({ children }) => (
       <td className="align-top border-t border-[var(--ink)]/20 border-r border-[var(--ink)]/20 last:border-r-0 px-2.5 py-1.5 font-semibold text-[var(--ink)]">
-        {decorateInlineChildren(children, 'td')}
+        {renderInlineChildren(children, 'td')}
       </td>
     ),
   };

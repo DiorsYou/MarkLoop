@@ -80,12 +80,28 @@ const TOOL_LABEL_MAP: Record<string, string> = {
   list_reference_files: '查看资料库',
   create_card: '创建卡片',
   update_card: '更新卡片',
+  patch_card_html: '热修互动卡片',
+  control_workspace_ui: '操控工作台',
+  update_ui_preferences: '调整阅读外观',
+  inspect_app_diagnostics: '读取诊断日志',
   create_plan_item: '排入计划',
   pin_sticky_note: '贴上手账便签',
   read_card: '精读卡片',
   list_plugin_cards: '浏览卡片墙',
   append_video_note: '追加视频重点',
+  vision_bridge: '识图桥接',
 };
+
+function formatToolLabel(name: string): string {
+  if (TOOL_LABEL_MAP[name]) return TOOL_LABEL_MAP[name];
+  if (name.startsWith('mcp__')) {
+    const parts = name.split('__').filter(Boolean);
+    const toolName =
+      parts.length >= 3 ? parts.slice(2).join('__') : parts[1] || name;
+    return `MCP · ${toolName}`;
+  }
+  return name;
+}
 
 type TriggerMatch = {
   kind: 'slash' | 'mention';
@@ -150,7 +166,12 @@ export function AgentPane({
   compactHeader = false,
 }: AgentPaneProps) {
   const [mode, setMode] = useState<AgentChatRequest['mode']>('explain');
-  const [reasoningEffort, setReasoningEffort] = useState<'low' | 'medium' | 'high'>('medium');
+  const defaultReasoningEffort = useOSStore(
+    (s) => s.preferences.defaultReasoningEffort
+  );
+  const [reasoningEffort, setReasoningEffort] = useState<'low' | 'medium' | 'high'>(
+    () => useOSStore.getState().preferences.defaultReasoningEffort
+  );
   const [input, setInput] = useState('');
   const [caretPos, setCaretPos] = useState(0);
   const [manualMenu, setManualMenu] = useState<'slash' | 'mention' | null>(null);
@@ -170,8 +191,10 @@ export function AgentPane({
     Array<{ id: string; name: string; status: 'approved' | 'rejected'; output: string }>
   >([]);
 
-  const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const feedScrollRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef(true);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const lastDraftSeqRef = useRef<number>(0);
 
   const chatsByCard = useOSStore((s) => s.chatsByCard);
   const streamingCardId = useOSStore((s) => s.streamingCardId);
@@ -182,6 +205,8 @@ export function AgentPane({
   const skills = useOSStore((s) => s.skills);
   const activeToolActivities = useOSStore((s) => s.activeToolActivities);
   const pendingToolProposals = useOSStore((s) => s.pendingToolProposals);
+  const pendingAgentDraft = useOSStore((s) => s.pendingAgentDraft);
+  const setPendingAgentDraft = useOSStore((s) => s.setPendingAgentDraft);
   const sendAgentMessage = useOSStore((s) => s.sendAgentMessage);
   const abortAgentStream = useOSStore((s) => s.abortAgentStream);
   const approveToolProposal = useOSStore((s) => s.approveToolProposal);
@@ -206,6 +231,34 @@ export function AgentPane({
       setStrictGrounding(Boolean(settings.strictSourceGrounding));
     }
   }, [settings]);
+
+  // Keep reasoningEffort aligned when user or AI updates preferences.defaultReasoningEffort
+  useEffect(() => {
+    setReasoningEffort(defaultReasoningEffort);
+  }, [defaultReasoningEffort]);
+
+  // Consume pendingAgentDraft (e.g. from InteractiveHtmlSandbox "让 AI 改进") only on the visible AgentPane
+  useEffect(() => {
+    if (!pendingAgentDraft) return;
+    if (pendingAgentDraft.seq <= lastDraftSeqRef.current) return;
+    const ta = textareaRef.current;
+    if (!ta || ta.getClientRects().length === 0) return;
+
+    lastDraftSeqRef.current = pendingAgentDraft.seq;
+    const draftText = pendingAgentDraft.text;
+    setInput(draftText);
+    setCaretPos(draftText.length);
+    setManualMenu(null);
+    setDismissedTriggerKey(null);
+    setPendingAgentDraft(null);
+    window.requestAnimationFrame(() => {
+      const target = textareaRef.current;
+      if (target) {
+        target.focus();
+        target.setSelectionRange(draftText.length, draftText.length);
+      }
+    });
+  }, [pendingAgentDraft, setPendingAgentDraft]);
 
   // Load plugin reference files for @ mention menu & multi-source grounding sync
   const refreshReferences = () => {
@@ -262,8 +315,27 @@ export function AgentPane({
     return settings?.primary?.model || '未配置模型';
   }, [settings]);
 
+  const handleFeedScroll = () => {
+    const el = feedScrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    isNearBottomRef.current = distanceFromBottom <= 72;
+  };
+
   useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    isNearBottomRef.current = true;
+    const el = feedScrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [activeCard.id]);
+
+  useEffect(() => {
+    if (!isNearBottomRef.current) return;
+    const el = feedScrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [
     messages.length,
     streamingText,
@@ -271,7 +343,6 @@ export function AgentPane({
     activeToolActivities.length,
     pendingToolProposals.length,
     proposalResults.length,
-    activeCard.id,
   ]);
 
   // Global Esc to abort active stream cleanly (when popover is closed)
@@ -521,6 +592,7 @@ export function AgentPane({
       setDismissedTriggerKey(null);
     }
 
+    isNearBottomRef.current = true;
     void sendAgentMessage({
       message: effectiveMessage,
       mode: effectiveMode,
@@ -691,7 +763,7 @@ export function AgentPane({
           </div>
           <div className="flex flex-wrap items-center gap-1">
             {activeToolActivities.map((act) => {
-              const label = TOOL_LABEL_MAP[act.name] ?? act.name;
+              const label = formatToolLabel(act.name);
               const pillFill =
                 act.status === 'running'
                   ? 'fill-cream'
@@ -812,7 +884,11 @@ export function AgentPane({
       </div>
 
       {/* Staggered Manga Speech Bubble Conversation Feed */}
-      <div className="flex-1 overflow-y-auto ink-scroll px-2.5 py-2.5 space-y-2.5 min-h-0 min-w-0">
+      <div
+        ref={feedScrollRef}
+        onScroll={handleFeedScroll}
+        className="flex-1 overflow-y-auto ink-scroll px-2.5 py-2.5 space-y-2.5 min-h-0 min-w-0"
+      >
         {messages.length === 0 && !isStreamingHere ? (
           <div className="space-y-2.5 min-w-0">
             <div className="bubble-agent p-2.5 text-xs leading-relaxed break-words">
@@ -1066,7 +1142,7 @@ export function AgentPane({
           </div>
         )}
 
-        <div ref={scrollEndRef} />
+        {/* End of Feed */}
       </div>
 
       {/* Skill & Context Composer Dock (with Floating / Skills & @ Mentions Palettes) */}

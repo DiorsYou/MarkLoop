@@ -4,6 +4,7 @@ import {
   Activity,
   AlertTriangle,
   ArrowUpRight,
+  Check,
   ChevronRight,
   HelpCircle,
   Keyboard,
@@ -11,19 +12,23 @@ import {
   Loader2,
   Lock,
   Moon,
+  Pause,
   PictureInPicture2,
   Pin,
+  Play,
   Plus,
   Search,
   Settings,
   Sparkles,
   Sun,
+  Timer,
   Trash2,
   X,
 } from 'lucide-react';
 import type { AccentToken, KnowledgePluginWithCards, StickyNote } from '@learning-os/shared';
 import {
   AUTH_REQUIRED_EVENT,
+  reportDiagnosticError,
   setStoredRemoteToken,
   verifyRemoteToken,
 } from './lib/api';
@@ -300,6 +305,107 @@ function FloatingStickyCard({
   );
 }
 
+const XRayTopButton = React.memo(function XRayTopButton() {
+  const traceCount = useOSStore((s) => s.traces.length);
+  const xrayOpen = useOSStore((s) => s.xrayOpen);
+  const setXrayOpen = useOSStore((s) => s.setXrayOpen);
+
+  return (
+    <button
+      type="button"
+      onClick={() => setXrayOpen(!xrayOpen)}
+      className={`ink-btn px-2.5 py-1 text-xs ${xrayOpen ? 'fill-coral' : 'fill-sky'}`}
+    >
+      <Activity className="w-3.5 h-3.5" />
+      <span>X-Ray</span>
+      {traceCount > 0 && (
+        <span className="rounded-full border border-[var(--ink)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-black leading-tight">
+          {traceCount}
+        </span>
+      )}
+    </button>
+  );
+});
+
+function formatTimerClock(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+const FocusTimerPill = React.memo(function FocusTimerPill() {
+  const focusTimer = useOSStore((s) => s.focusTimer);
+  const toggleFocusTimerRunning = useOSStore((s) => s.toggleFocusTimerRunning);
+  const tickFocusTimer = useOSStore((s) => s.tickFocusTimer);
+  const stopFocusTimer = useOSStore((s) => s.stopFocusTimer);
+
+  const isRunning = Boolean(focusTimer?.running && focusTimer.remainingSec > 0);
+
+  useEffect(() => {
+    if (!isRunning) return;
+    const timer = window.setInterval(() => {
+      tickFocusTimer();
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isRunning, tickFocusTimer]);
+
+  if (!focusTimer) return null;
+
+  const isDone = focusTimer.remainingSec <= 0;
+
+  return (
+    <div
+      className={`inline-flex items-center gap-1.5 rounded-[10px] border-2 border-[var(--ink)] px-2 py-0.5 text-xs font-black shadow-[2px_2px_0_var(--shadow-ink)] ${
+        isDone ? 'fill-mint' : focusTimer.running ? 'fill-cream' : 'bg-[var(--bg-muted)]'
+      }`}
+      title={`${focusTimer.label}（${isDone ? '已完成' : focusTimer.running ? '计时中' : '已暂停'}）`}
+    >
+      {isDone ? (
+        <Check className="w-3.5 h-3.5 shrink-0 stroke-[2.5]" />
+      ) : (
+        <Timer className="w-3.5 h-3.5 shrink-0 stroke-[2.5]" />
+      )}
+      <span className="hidden lg:inline max-w-[84px] truncate">{focusTimer.label}</span>
+      <span className="font-mono tabular-nums text-[11.5px]">
+        {isDone ? '已完成' : formatTimerClock(focusTimer.remainingSec)}
+      </span>
+      <button
+        type="button"
+        onClick={toggleFocusTimerRunning}
+        aria-label={isDone ? '重新开始专注计时' : focusTimer.running ? '暂停计时' : '继续计时'}
+        title={isDone ? '重新开始' : focusTimer.running ? '暂停' : '继续'}
+        className="inline-flex h-5 w-5 items-center justify-center rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] hover:bg-[var(--fill-sky)] transition-colors"
+      >
+        {focusTimer.running && !isDone ? (
+          <Pause className="w-3 h-3" />
+        ) : (
+          <Play className="w-3 h-3" />
+        )}
+      </button>
+      <button
+        type="button"
+        onClick={stopFocusTimer}
+        aria-label="关闭专注计时"
+        title="关闭计时"
+        className="inline-flex h-5 w-5 items-center justify-center rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] hover:bg-[var(--fill-coral)] transition-colors"
+      >
+        <X className="w-3 h-3" />
+      </button>
+    </div>
+  );
+});
+
+function sanitizeDiagnosticText(raw: string): string {
+  return raw
+    .replace(/sk-[A-Za-z0-9_-]{8,}/g, '[REDACTED]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(
+      /(api[_-]?key|access[_-]?token|secret|password)\s*[:=]\s*['"]?[^\s'",;]+/gi,
+      '$1=[REDACTED]',
+    );
+}
+
 export function App() {
   const bootstrap = useOSStore((s) => s.bootstrap);
   const loading = useOSStore((s) => s.loading);
@@ -311,8 +417,6 @@ export function App() {
   const stickies = useOSStore((s) => s.stickies);
   const activePluginId = useOSStore((s) => s.activePluginId);
   const activeCardId = useOSStore((s) => s.activeCardId);
-  const traces = useOSStore((s) => s.traces);
-  const xrayOpen = useOSStore((s) => s.xrayOpen);
   const settings = useOSStore((s) => s.settings);
 
   const goHome = useOSStore((s) => s.goHome);
@@ -321,7 +425,6 @@ export function App() {
   const updateSticky = useOSStore((s) => s.updateSticky);
   const removeSticky = useOSStore((s) => s.removeSticky);
   const toggleTheme = useOSStore((s) => s.toggleTheme);
-  const setXrayOpen = useOSStore((s) => s.setXrayOpen);
   const setSettingsOpen = useOSStore((s) => s.setSettingsOpen);
   const setForgeOpen = useOSStore((s) => s.setForgeOpen);
 
@@ -372,6 +475,82 @@ export function App() {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // Lightweight sanitized frontend runtime error collector (deduplicated & rate-limited)
+  useEffect(() => {
+    const recentByKey = new Map<string, number>();
+    const sentTimestamps: number[] = [];
+    let reporting = false;
+
+    const sendError = (rawMessage: string, rawStack?: string) => {
+      if (reporting) return;
+      const cleanedMsg = sanitizeDiagnosticText(rawMessage.trim()).slice(0, 500);
+      if (!cleanedMsg || cleanedMsg.includes('/api/diagnostics/error')) return;
+
+      const now = Date.now();
+      while (sentTimestamps.length > 0 && now - sentTimestamps[0] > 60_000) {
+        sentTimestamps.shift();
+      }
+      if (sentTimestamps.length >= 10) return;
+
+      const dedupeKey = cleanedMsg.slice(0, 160);
+      const lastSent = recentByKey.get(dedupeKey);
+      if (lastSent && now - lastSent < 15_000) return;
+
+      recentByKey.set(dedupeKey, now);
+      if (recentByKey.size > 40) {
+        const oldestKey = recentByKey.keys().next().value;
+        if (oldestKey) recentByKey.delete(oldestKey);
+      }
+      sentTimestamps.push(now);
+
+      const cleanedStack = rawStack
+        ? sanitizeDiagnosticText(rawStack).slice(0, 1500)
+        : undefined;
+
+      reporting = true;
+      void reportDiagnosticError({
+        source: 'frontend',
+        message: cleanedMsg,
+        stack: cleanedStack,
+      }).finally(() => {
+        reporting = false;
+      });
+    };
+
+    const onWindowError = (event: ErrorEvent) => {
+      const msg =
+        event.message ||
+        (event.error instanceof Error ? event.error.message : '') ||
+        'Unhandled window error';
+      const stack =
+        event.error instanceof Error
+          ? event.error.stack
+          : event.filename
+            ? `${event.filename}:${event.lineno}:${event.colno}`
+            : undefined;
+      sendError(msg, stack);
+    };
+
+    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+      const reason = event.reason;
+      const msg =
+        reason instanceof Error
+          ? reason.message
+          : typeof reason === 'string'
+            ? reason
+            : 'Unhandled promise rejection';
+      const stack = reason instanceof Error ? reason.stack : undefined;
+      sendError(msg, stack);
+    };
+
+    window.addEventListener('error', onWindowError);
+    window.addEventListener('unhandledrejection', onUnhandledRejection);
+    return () => {
+      window.removeEventListener('error', onWindowError);
+      window.removeEventListener('unhandledrejection', onUnhandledRejection);
+    };
+  }, []);
 
   useEffect(() => {
     if (level === 'home') {
@@ -549,19 +728,9 @@ export function App() {
             <span>+ 新建知识库</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setXrayOpen(!xrayOpen)}
-            className={`ink-btn px-2.5 py-1 text-xs ${xrayOpen ? 'fill-coral' : 'fill-sky'}`}
-          >
-            <Activity className="w-3.5 h-3.5" />
-            <span>X-Ray</span>
-            {traces.length > 0 && (
-              <span className="rounded-full border border-[var(--ink)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-black leading-tight">
-                {traces.length}
-              </span>
-            )}
-          </button>
+          <FocusTimerPill />
+
+          <XRayTopButton />
 
           <button
             type="button"

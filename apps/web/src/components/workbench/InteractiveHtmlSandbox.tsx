@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { KnowledgeCard } from '@learning-os/shared';
+import type {
+  KnowledgeCard,
+  KnowledgePluginWithCards,
+} from '@learning-os/shared';
 import {
   Activity,
   Maximize2,
@@ -8,12 +11,18 @@ import {
   RefreshCw,
   Save,
   Sparkles,
+  Wand2,
 } from 'lucide-react';
 import { useOSStore } from '../../store/useOSStore';
+import { CardRevisionPopover } from './CardRevisionPopover';
 
 interface InteractiveHtmlSandboxProps {
+  plugin?: KnowledgePluginWithCards;
   card: KnowledgeCard;
+  onOpenAgentMobile?: () => void;
 }
+
+let lastConsumedFullscreenSeq = 0;
 
 const WIDGET_KV_PREFIX = 'learningos:widget-kv:';
 
@@ -474,7 +483,11 @@ const HIDDEN_TELEMETRY_KEYS = new Set([
   'notesCount',
 ]);
 
-export function InteractiveHtmlSandbox({ card }: InteractiveHtmlSandboxProps) {
+export function InteractiveHtmlSandbox({
+  plugin,
+  card,
+  onOpenAgentMobile,
+}: InteractiveHtmlSandboxProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
   const storagePulseTimerRef = useRef<number | null>(null);
@@ -491,6 +504,18 @@ export function InteractiveHtmlSandbox({ card }: InteractiveHtmlSandboxProps) {
   const telemetry = useOSStore((s) => s.widgetTelemetry[card.id]);
   const sendAgentMessage = useOSStore((s) => s.sendAgentMessage);
   const streamingCardId = useOSStore((s) => s.streamingCardId);
+  const uiFullscreenCard = useOSStore((s) => s.uiFullscreenCard);
+  const setPendingAgentDraft = useOSStore((s) => s.setPendingAgentDraft);
+
+  const pluginId = plugin?.id ?? card.pluginId;
+
+  // React to AI control_workspace_ui fullscreen signal
+  useEffect(() => {
+    if (!uiFullscreenCard) return;
+    if (uiFullscreenCard.seq <= lastConsumedFullscreenSeq) return;
+    lastConsumedFullscreenSeq = uiFullscreenCard.seq;
+    setExpanded(uiFullscreenCard.open);
+  }, [uiFullscreenCard]);
 
   const problemLabels = useMemo(
     () => extractProblemLabelsFromHtml(card.content || ''),
@@ -631,6 +656,14 @@ export function InteractiveHtmlSandbox({ card }: InteractiveHtmlSandboxProps) {
     });
   };
 
+  const handleAskAiImprove = () => {
+    if (expanded) {
+      setExpanded(false);
+    }
+    setPendingAgentDraft('请帮我修改当前互动卡片：');
+    onOpenAgentMobile?.();
+  };
+
   const hasStorageState = storageJustSaved || storageSavedCount > 0;
 
   const sandboxContent = (
@@ -687,13 +720,13 @@ export function InteractiveHtmlSandbox({ card }: InteractiveHtmlSandboxProps) {
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           {telemetry && (
             <button
               type="button"
               onClick={handleAskAboutState}
               disabled={streamingCardId === card.id}
-              className="ink-btn fill-sky px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 disabled:opacity-50"
+              className="ink-btn fill-sky px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
               title="让 AI 结合当前互动卡片状态或打卡进度讲解"
             >
               <Sparkles className="w-3 h-3" />
@@ -702,8 +735,24 @@ export function InteractiveHtmlSandbox({ card }: InteractiveHtmlSandboxProps) {
           )}
           <button
             type="button"
+            onClick={handleAskAiImprove}
+            className="ink-btn fill-cream px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
+            title="把修改指令预填到右侧 AI 助教输入框，直接描述你想改的地方"
+          >
+            <Wand2 className="w-3 h-3" />
+            让 AI 改进
+          </button>
+          <CardRevisionPopover
+            pluginId={pluginId}
+            cardId={card.id}
+            updatedAt={card.updatedAt}
+            content={card.content}
+            onRolledBack={() => setIframeKey((k) => k + 1)}
+          />
+          <button
+            type="button"
             onClick={() => setIframeKey((k) => k + 1)}
-            className="ink-btn fill-paper px-2 py-1 text-[11px] font-extrabold inline-flex items-center gap-1"
+            className="ink-btn fill-paper px-2 py-1 text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
             title="刷新互动卡片（保留已自动保存的打卡进度）"
           >
             <RefreshCw className="w-3 h-3" />
@@ -712,7 +761,7 @@ export function InteractiveHtmlSandbox({ card }: InteractiveHtmlSandboxProps) {
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
-            className={`ink-btn px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 ${
+            className={`ink-btn px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
               expanded ? 'fill-coral' : 'fill-lilac'
             }`}
             title={expanded ? '退出专注大屏模式 (Esc)' : '全屏专注展开查看交互应用'}

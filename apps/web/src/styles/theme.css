@@ -1,5 +1,10 @@
 @import "tailwindcss";
 
+:root {
+  --user-font-scale: 1;
+  --user-line-height: 1.72;
+}
+
 :root,
 [data-theme="sketch-light"] {
   --bg-paper: #FAF6EC;
@@ -19,6 +24,7 @@
   --fill-paper: #FFFDF8;
 
   --hl-yellow: #FFE77A;
+  --hl-yellow-effective: var(--user-hl-yellow, var(--hl-yellow));
   --hl-mint: #9EF0C7;
   --hl-coral: #FFC1B3;
   --hl-sky: #AEDDFE;
@@ -31,6 +37,42 @@
   --bubble-agent-bg: #FFFDF8;
   --bubble-user-bg: #FDF0C4;
   --backdrop: rgba(30, 29, 27, 0.42);
+}
+
+:root:not([data-theme="chalk-dark"])[data-paper-tint="warm"],
+[data-theme="sketch-light"][data-paper-tint="warm"] {
+  --bg-paper: #FAF6EC;
+  --bg-surface: #FFFDF8;
+  --bg-muted: #F2ECE0;
+  --spine-bg: #EFE6D3;
+  --fill-paper: #FFFDF8;
+}
+
+:root:not([data-theme="chalk-dark"])[data-paper-tint="ivory"],
+[data-theme="sketch-light"][data-paper-tint="ivory"] {
+  --bg-paper: #FDFCF8;
+  --bg-surface: #FFFFFF;
+  --bg-muted: #F4F2EA;
+  --spine-bg: #EFECE1;
+  --fill-paper: #FFFFFF;
+}
+
+:root:not([data-theme="chalk-dark"])[data-paper-tint="sage"],
+[data-theme="sketch-light"][data-paper-tint="sage"] {
+  --bg-paper: #EEF5EC;
+  --bg-surface: #F7FBF5;
+  --bg-muted: #E1ECE0;
+  --spine-bg: #D9E7D7;
+  --fill-paper: #F7FBF5;
+}
+
+:root:not([data-theme="chalk-dark"])[data-paper-tint="cool"],
+[data-theme="sketch-light"][data-paper-tint="cool"] {
+  --bg-paper: #EEF3FA;
+  --bg-surface: #F8FBFF;
+  --bg-muted: #E2EBF6;
+  --spine-bg: #DAE5F2;
+  --fill-paper: #F8FBFF;
 }
 
 [data-theme="chalk-dark"] {
@@ -51,6 +93,7 @@
   --fill-paper: #202227;
 
   --hl-yellow: rgba(255, 224, 92, 0.34);
+  --hl-yellow-effective: color-mix(in srgb, var(--user-hl-yellow, #FFE05C) 36%, transparent);
   --hl-mint: rgba(110, 231, 183, 0.28);
   --hl-coral: rgba(255, 152, 134, 0.32);
   --hl-sky: rgba(125, 200, 255, 0.30);
@@ -63,6 +106,38 @@
   --bubble-agent-bg: #23262D;
   --bubble-user-bg: #3A3320;
   --backdrop: rgba(8, 9, 11, 0.72);
+}
+
+[data-theme="chalk-dark"][data-paper-tint="warm"] {
+  --bg-paper: #17181B;
+  --bg-surface: #202227;
+  --bg-muted: #282B33;
+  --spine-bg: #262932;
+  --fill-paper: #202227;
+}
+
+[data-theme="chalk-dark"][data-paper-tint="ivory"] {
+  --bg-paper: #1B1B1E;
+  --bg-surface: #242428;
+  --bg-muted: #2D2D33;
+  --spine-bg: #2A2A30;
+  --fill-paper: #242428;
+}
+
+[data-theme="chalk-dark"][data-paper-tint="sage"] {
+  --bg-paper: #151C18;
+  --bg-surface: #1D2621;
+  --bg-muted: #25312B;
+  --spine-bg: #222D27;
+  --fill-paper: #1D2621;
+}
+
+[data-theme="chalk-dark"][data-paper-tint="cool"] {
+  --bg-paper: #151A22;
+  --bg-surface: #1D242F;
+  --bg-muted: #252E3C;
+  --spine-bg: #222B38;
+  --fill-paper: #1D242F;
 }
 
 @layer base {
@@ -265,8 +340,8 @@
   background: linear-gradient(
     102deg,
     transparent 0.6%,
-    var(--hl-yellow) 2.5%,
-    var(--hl-yellow) 97.2%,
+    var(--hl-yellow-effective, var(--hl-yellow)) 2.5%,
+    var(--hl-yellow-effective, var(--hl-yellow)) 97.2%,
     transparent 99.4%
   );
 }
@@ -355,11 +430,39 @@
   background-color: var(--ink);
 }
 
-/* Clean prose styling for Markdown cards */
+/* Clean prose styling for Markdown cards & reading preferences */
 .sketch-prose {
   color: var(--ink);
-  line-height: 1.72;
-  font-size: 0.94rem;
+  line-height: var(--user-line-height, 1.72);
+  font-size: calc(0.94rem * var(--user-font-scale, 1));
+}
+
+.select-text > h1 {
+  font-size: calc(19px * var(--user-font-scale, 1));
+}
+
+.select-text > h2 {
+  font-size: calc(16px * var(--user-font-scale, 1));
+}
+
+.select-text > h3 {
+  font-size: calc(14.5px * var(--user-font-scale, 1));
+}
+
+.select-text > p,
+.select-text > ul,
+.select-text > ol,
+.select-text > blockquote {
+  font-size: calc(14px * var(--user-font-scale, 1));
+  line-height: var(--user-line-height, 1.72);
+}
+
+.bubble-agent p,
+.bubble-agent ul,
+.bubble-agent ol,
+.bubble-user {
+  font-size: calc(13px * var(--user-font-scale, 1));
+  line-height: var(--user-line-height, 1.72);
 }
 
 .sketch-prose h1,
