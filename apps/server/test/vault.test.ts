@@ -944,4 +944,57 @@ describe('VaultStore', () => {
     expect(allErrs[0].message).not.toContain('sk-secretkey999999');
     expect(store.listDiagnosticErrors(5).length).toBe(5);
   });
+
+  it('persists UIPreferences.locale and generates pure English demo data on seedDemoWorkspace("en")', async () => {
+    // 1. Locale persistence and validation
+    expect(store.getPreferences().locale).toBe('zh-CN');
+    expect(store.updatePreferences({ locale: 'en' }).locale).toBe('en');
+    expect(store.getPreferences().locale).toBe('en');
+    // Invalid locale must be ignored
+    expect(
+      store.updatePreferences({ locale: 'fr' as unknown as 'en' }).locale,
+    ).toBe('en');
+    expect(store.resetPreferences().locale).toBe('zh-CN');
+
+    // 2. Pure English demo seed on fresh empty vault (ZERO Chinese characters!)
+    const enDir = fs.mkdtempSync(path.join(os.tmpdir(), 'learning-os-en-seed-'));
+    const enStore = new VaultStore({ rootDir: enDir, seedDemo: false });
+    try {
+      await enStore.init();
+      expect(enStore.listPlugins()).toEqual([]);
+
+      const seeded = enStore.seedDemoWorkspace('en');
+      expect(seeded.plugins.map((p) => p.name)).toEqual([
+        'Agent Harness',
+        'Finance & Economics',
+        'Video Courses',
+        'English Practice',
+        'Algorithms & Code',
+      ]);
+      expect(seeded.plans.length).toBe(4);
+      expect(seeded.stickies.length).toBe(2);
+      expect(seeded.stickies[0].pinned).toBe(true);
+
+      // Zero CJK characters anywhere in English seed payload
+      const serialized = JSON.stringify(seeded);
+      expect(serialized).not.toMatch(/[\u4e00-\u9fff]/);
+
+      // Verify all 5 English interactive HTML widgets have valid JS and call LearningBridge
+      const enWidgets = seeded.plugins.flatMap((p) =>
+        p.cards.filter((c) => c.renderKind === 'interactive-html'),
+      );
+      expect(enWidgets.length).toBe(5);
+      for (const widget of enWidgets) {
+        expect(widget.content).toContain('<html lang="en">');
+        expect(widget.content).toContain('LearningBridge');
+        expect(widget.content).not.toMatch(/https?:\/\/(cdn|unpkg|jsdelivr)/i);
+        const match = widget.content.match(/<script>([\s\S]*?)<\/script>/);
+        expect(match).not.toBeNull();
+        expect(() => new Function(match![1])).not.toThrow();
+      }
+    } finally {
+      enStore.close();
+      fs.rmSync(enDir, { recursive: true, force: true });
+    }
+  });
 });

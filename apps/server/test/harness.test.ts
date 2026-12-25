@@ -2878,4 +2878,104 @@ token = os.environ.get("oc_api")
       fs.rmSync(logDir, { recursive: true, force: true });
     }
   });
+
+  it('supports bilingual zh-CN / en locales on /api/skills, /api/vault/seed-demo, ContextEngine, and forgePluginWithHarness', async () => {
+    const app = createApp(store);
+
+    // 1. GET /api/skills?locale=en returns clean English built-in names & descriptions
+    const zhSkills = (await (await app.request('/api/skills')).json()) as Array<{
+      command: string;
+      name: string;
+      description: string;
+    }>;
+    const enSkills = (await (await app.request('/api/skills?locale=en')).json()) as Array<{
+      command: string;
+      name: string;
+      description: string;
+    }>;
+    expect(enSkills.length).toBeGreaterThanOrEqual(9);
+    const enCardSkill = enSkills.find((s) => s.command === '/card')!;
+    const zhCardSkill = zhSkills.find((s) => s.command === '/card')!;
+    expect(enCardSkill.name).toBe('Create Study Card');
+    expect(zhCardSkill.name).toBe('拆成新卡片');
+    for (const skill of enSkills) {
+      expect(/[\u4e00-\u9fa5]/.test(skill.name)).toBe(false);
+      expect(/[\u4e00-\u9fa5]/.test(skill.description)).toBe(false);
+    }
+
+    // 2. ContextEngine with locale='en' adds dynamic Response Language note while preserving KV-cache prefix
+    const plugin = store.listPlugins()[0];
+    const card = plugin.cards[0];
+    const engine = new ContextEngine();
+    const zhBuilt = await engine.buildContext({
+      settings: store.getSettings(),
+      plugin,
+      card,
+      history: [],
+      userMessage: 'Explain this',
+      mode: 'explain',
+      locale: 'zh-CN',
+      allowRemoteCompaction: false,
+    });
+    const enBuilt = await engine.buildContext({
+      settings: store.getSettings(),
+      plugin,
+      card,
+      history: [],
+      userMessage: 'Explain this',
+      mode: 'explain',
+      locale: 'en',
+      allowRemoteCompaction: false,
+    });
+    expect(enBuilt.systemPrefix).toBe(zhBuilt.systemPrefix);
+    expect(JSON.stringify(enBuilt.messages)).toContain('Response Language');
+
+    // 3. forgePluginWithHarness with locale='en' produces English cards, HTML widget, and plans
+    const enForged = await forgePluginWithHarness(store, {
+      topic: 'Linear Algebra',
+      goal: 'Understand eigenvalues visually',
+      dailyMinutes: 20,
+      locale: 'en',
+    });
+    expect(enForged.plugin.name).toBe('Linear Algebra');
+    expect(enForged.plugin.cards.some((c) => c.title.includes('Overview Map'))).toBe(true);
+    expect(enForged.plugin.cards.some((c) => c.renderKind === 'interactive-html' && c.content.includes('Mastery Check'))).toBe(true);
+    expect(enForged.plans.every((p) => !/[\u4e00-\u9fa5]/.test(p.text))).toBe(true);
+
+    // 4. POST /api/vault/seed-demo with { locale: 'en' } populates English demo workspace on empty vault
+    const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'markloop-en-demo-'));
+    const emptyStore = createVaultStore({ vaultDir: emptyDir, seedDemo: false });
+    try {
+      await emptyStore.init();
+      const emptyApp = createApp(emptyStore);
+      const seedRes = await emptyApp.request('/api/vault/seed-demo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ locale: 'en' }),
+      });
+      expect(seedRes.status).toBe(200);
+      const seedJson = (await seedRes.json()) as {
+        ok: boolean;
+        locale: string;
+        plugins: Array<{ name: string; cards: KnowledgeCard[] }>;
+        plans: Array<{ text: string }>;
+        stickies: Array<{ title: string; text: string }>;
+      };
+      expect(seedJson.ok).toBe(true);
+      expect(seedJson.locale).toBe('en');
+      expect(seedJson.plugins.length).toBe(5);
+      for (const p of seedJson.plugins) {
+        expect(/[\u4e00-\u9fa5]/.test(p.name)).toBe(false);
+      }
+      for (const plan of seedJson.plans) {
+        expect(/[\u4e00-\u9fa5]/.test(plan.text)).toBe(false);
+      }
+      for (const sticky of seedJson.stickies) {
+        expect(/[\u4e00-\u9fa5]/.test(sticky.title)).toBe(false);
+      }
+    } finally {
+      emptyStore.close();
+      fs.rmSync(emptyDir, { recursive: true, force: true });
+    }
+  });
 });

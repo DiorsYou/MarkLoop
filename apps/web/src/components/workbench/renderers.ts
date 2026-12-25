@@ -1,5 +1,6 @@
 import type { FC } from 'react';
 import type {
+  AppLocale,
   CardRenderKind,
   KnowledgeCard,
   KnowledgePluginWithCards,
@@ -8,6 +9,7 @@ import { BookOpen, Layers, Sparkles, Video, type LucideIcon } from 'lucide-react
 import { InteractiveHtmlSandbox } from './InteractiveHtmlSandbox';
 import { MarkdownCardSurface } from './MarkdownCardSurface';
 import { VideoCompanionSurface } from './VideoCompanionSurface';
+import { tWorkbench, type WorkbenchMessageKey } from './workbenchI18n';
 
 export interface CardRendererProps {
   plugin: KnowledgePluginWithCards;
@@ -20,6 +22,16 @@ export interface CardRendererMeta {
   kind: CardRenderKind | string;
   label: string;
   shortLabel: string;
+  badgeFill: string;
+  icon: LucideIcon;
+}
+
+interface InternalRendererMeta {
+  kind: CardRenderKind | string;
+  labelKey?: WorkbenchMessageKey;
+  shortLabelKey?: WorkbenchMessageKey;
+  label?: string;
+  shortLabel?: string;
   badgeFill: string;
   icon: LucideIcon;
 }
@@ -37,36 +49,53 @@ export const cardRendererRegistry: Record<CardRenderKind, FC<CardRendererProps>>
   quiz: MarkdownCardSurface,
 };
 
-const cardRendererMetaMap: Record<string, CardRendererMeta> = {
+const cardRendererMetaMap: Record<string, InternalRendererMeta> = {
   markdown: {
     kind: 'markdown',
-    label: '精读卡片',
-    shortLabel: '精读',
+    labelKey: 'renderer.markdown.label',
+    shortLabelKey: 'renderer.markdown.short',
     badgeFill: 'fill-sky',
     icon: BookOpen,
   },
   'interactive-html': {
     kind: 'interactive-html',
-    label: '互动卡片',
-    shortLabel: '互动卡',
+    labelKey: 'renderer.interactive.label',
+    shortLabelKey: 'renderer.interactive.short',
     badgeFill: 'fill-mint',
     icon: Layers,
   },
   'video-companion': {
     kind: 'video-companion',
-    label: '网课伴看',
-    shortLabel: '视频',
+    labelKey: 'renderer.video.label',
+    shortLabelKey: 'renderer.video.short',
     badgeFill: 'fill-lilac',
     icon: Video,
   },
   quiz: {
     kind: 'quiz',
-    label: '速测卡',
-    shortLabel: '速测',
+    labelKey: 'renderer.quiz.label',
+    shortLabelKey: 'renderer.quiz.short',
     badgeFill: 'fill-coral',
     icon: Sparkles,
   },
 };
+
+function resolveMeta(
+  entry: InternalRendererMeta,
+  locale: AppLocale
+): CardRendererMeta {
+  return {
+    kind: entry.kind,
+    label: entry.labelKey
+      ? tWorkbench(locale, entry.labelKey)
+      : (entry.label ?? entry.kind),
+    shortLabel: entry.shortLabelKey
+      ? tWorkbench(locale, entry.shortLabelKey)
+      : (entry.shortLabel ?? entry.label ?? entry.kind),
+    badgeFill: entry.badgeFill,
+    icon: entry.icon,
+  };
+}
 
 export function registerCardRenderer(
   kind: string,
@@ -89,10 +118,18 @@ export function getCardRenderer(kind: string): FC<CardRendererProps> {
   return cardRendererRegistry[kind] ?? cardRendererRegistry.markdown;
 }
 
-export function getCardRendererMeta(kind: string): CardRendererMeta {
-  return cardRendererMetaMap[kind] ?? cardRendererMetaMap.markdown;
+export function getCardRendererMeta(
+  kind: string,
+  locale: AppLocale = 'zh-CN'
+): CardRendererMeta {
+  const base = cardRendererMetaMap[kind] ?? cardRendererMetaMap.markdown;
+  return resolveMeta(base, locale);
 }
 
-export function listRegisteredCardRenderers(): CardRendererMeta[] {
-  return Object.values(cardRendererMetaMap);
+export function listRegisteredCardRenderers(
+  locale: AppLocale = 'zh-CN'
+): CardRendererMeta[] {
+  return Object.values(cardRendererMetaMap).map((entry) =>
+    resolveMeta(entry, locale)
+  );
 }

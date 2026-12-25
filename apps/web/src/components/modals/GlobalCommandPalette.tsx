@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AccentToken, PluginIconKind } from '@learning-os/shared';
+import { useOsI18n } from '../../lib/i18n';
 import { useOSStore } from '../../store/useOSStore';
 import { PluginIcon } from '../icons/PluginIcons';
 
@@ -34,14 +35,6 @@ interface PaletteItem {
   onSelect: () => void;
 }
 
-const GROUP_LABELS: Record<PaletteGroup, string> = {
-  ai: 'AI 指令',
-  plugin: '学科知识库',
-  card: '知识卡片',
-  sticky: '手账便签',
-  action: '快捷操作',
-};
-
 function accentFill(accent?: AccentToken): string {
   switch (accent) {
     case 'cream':
@@ -60,6 +53,7 @@ function accentFill(accent?: AccentToken): string {
 }
 
 export function GlobalCommandPalette({ open, onClose }: GlobalCommandPaletteProps) {
+  const { t } = useOsI18n();
   const plugins = useOSStore((s) => s.plugins);
   const stickies = useOSStore((s) => s.stickies);
   const level = useOSStore((s) => s.level);
@@ -92,6 +86,17 @@ export function GlobalCommandPalette({ open, onClose }: GlobalCommandPaletteProp
     [plugins],
   );
 
+  const groupLabels: Record<PaletteGroup, string> = useMemo(
+    () => ({
+      ai: t('palette.group.ai'),
+      plugin: t('palette.group.plugin'),
+      card: t('palette.group.card'),
+      sticky: t('palette.group.sticky'),
+      action: t('palette.group.action'),
+    }),
+    [t],
+  );
+
   const items = useMemo<PaletteItem[]>(() => {
     const q = query.trim().toLowerCase();
     const out: PaletteItem[] = [];
@@ -102,9 +107,9 @@ export function GlobalCommandPalette({ open, onClose }: GlobalCommandPaletteProp
       out.push({
         id: 'ai-run-command',
         group: 'ai',
-        title: `让 AI 执行：「${cmdText}」`,
-        subtitle: '回到首页并通过 AI 指令台跨库整理、建卡或排计划',
-        badge: 'Enter 执行',
+        title: t('palette.askAiTitle', { cmd: cmdText }),
+        subtitle: t('palette.askAiSubtitle'),
+        badge: t('palette.askAiBadge'),
         accent: 'cream',
         onSelect: () => {
           onClose();
@@ -129,7 +134,7 @@ export function GlobalCommandPalette({ open, onClose }: GlobalCommandPaletteProp
         group: 'plugin',
         title: p.name,
         subtitle: p.tagline,
-        badge: `${p.cards.length} 张卡`,
+        badge: t('palette.cardCountBadge', { count: p.cards.length }),
         accent: p.accent,
         pluginIcon: p.icon,
         onSelect: () => {
@@ -200,9 +205,11 @@ export function GlobalCommandPalette({ open, onClose }: GlobalCommandPaletteProp
       out.push({
         id: `sticky-${st.id}`,
         group: 'sticky',
-        title: st.title || '未命名便签',
-        subtitle: st.text.trim() || '空白便签',
-        badge: linked ? `直达 · ${linked.shortName}` : '首页便签',
+        title: st.title || t('palette.untitledNote'),
+        subtitle: st.text.trim() || t('palette.emptyNote'),
+        badge: linked
+          ? t('palette.linkedNoteBadge', { name: linked.shortName })
+          : t('palette.homeNoteBadge'),
         accent: st.accent,
         onSelect: () => {
           onClose();
@@ -220,9 +227,9 @@ export function GlobalCommandPalette({ open, onClose }: GlobalCommandPaletteProp
       {
         id: 'action-forge',
         group: 'action',
-        title: '新建知识库（导入资料 / 网址）',
-        subtitle: '挂载本地文件、文件夹或导入在线网址并自动生成卡片',
-        badge: '新建',
+        title: t('palette.actionForgeTitle'),
+        subtitle: t('palette.actionForgeSub'),
+        badge: t('palette.actionForgeBadge'),
         accent: 'cream',
         onSelect: () => {
           onClose();
@@ -234,9 +241,9 @@ export function GlobalCommandPalette({ open, onClose }: GlobalCommandPaletteProp
             {
               id: 'action-home',
               group: 'action' as const,
-              title: '返回桌面首页',
-              subtitle: '查看今日手账清单、便签与全部知识库',
-              badge: '首页',
+              title: t('palette.actionHomeTitle'),
+              subtitle: t('palette.actionHomeSub'),
+              badge: t('palette.actionHomeBadge'),
               accent: 'sky' as const,
               onSelect: () => {
                 onClose();
@@ -248,9 +255,9 @@ export function GlobalCommandPalette({ open, onClose }: GlobalCommandPaletteProp
       {
         id: 'action-settings',
         group: 'action',
-        title: '打开设置与手机连接',
-        subtitle: '配置模型 API、语音转写、手机扫码与外出访问密码',
-        badge: '设置',
+        title: t('palette.actionSettingsTitle'),
+        subtitle: t('palette.actionSettingsSub'),
+        badge: t('palette.actionSettingsBadge'),
         accent: 'mint',
         onSelect: () => {
           onClose();
@@ -260,9 +267,9 @@ export function GlobalCommandPalette({ open, onClose }: GlobalCommandPaletteProp
       {
         id: 'action-theme',
         group: 'action',
-        title: '切换浅色纸张 / 粉笔暗色主题',
-        subtitle: '立即切换全局界面配色',
-        badge: '主题',
+        title: t('palette.actionThemeTitle'),
+        subtitle: t('palette.actionThemeSub'),
+        badge: t('palette.actionThemeBadge'),
         accent: 'lilac',
         onSelect: () => {
           onClose();
@@ -295,6 +302,7 @@ export function GlobalCommandPalette({ open, onClose }: GlobalCommandPaletteProp
     setForgeOpen,
     setSettingsOpen,
     toggleTheme,
+    t,
   ]);
 
   // Clamp activeIndex whenever filtered list shrinks
@@ -454,8 +462,8 @@ export function GlobalCommandPalette({ open, onClose }: GlobalCommandPaletteProp
                 onKeyDown={handleKeyDown}
                 onCompositionStart={() => setIsComposing(true)}
                 onCompositionEnd={() => setIsComposing(false)}
-                placeholder="搜索学科、卡片、便签，或直接给 AI 发指令..."
-                aria-label="全局搜索与 AI 指令输入"
+                placeholder={t('palette.searchPlaceholder')}
+                aria-label={t('palette.searchAria')}
                 className="flex-1 bg-transparent text-sm font-extrabold text-[var(--ink)] outline-none placeholder:font-semibold placeholder:text-[var(--ink-muted)]"
               />
               {query && (
@@ -466,7 +474,7 @@ export function GlobalCommandPalette({ open, onClose }: GlobalCommandPaletteProp
                     setActiveIndex(0);
                     inputRef.current?.focus();
                   }}
-                  aria-label="清空输入"
+                  aria-label={t('palette.clearAria')}
                   className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink)]"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -484,7 +492,7 @@ export function GlobalCommandPalette({ open, onClose }: GlobalCommandPaletteProp
             >
               {renderedRows.length === 0 ? (
                 <div className="py-8 text-center text-xs font-bold text-[var(--ink-muted)]">
-                  没有匹配项，直接输入内容并按 Enter 交给 AI 处理
+                  {t('palette.emptyResult')}
                 </div>
               ) : (
                 renderedRows.map((row) => {
@@ -494,7 +502,7 @@ export function GlobalCommandPalette({ open, onClose }: GlobalCommandPaletteProp
                         key={`hdr-${row.group}`}
                         className="px-2 pt-2 pb-0.5 first:pt-0.5 text-[10.5px] font-black tracking-wide text-[var(--ink-muted)]"
                       >
-                        {GROUP_LABELS[row.group]}
+                        {groupLabels[row.group]}
                       </div>
                     );
                   }
@@ -551,16 +559,16 @@ export function GlobalCommandPalette({ open, onClose }: GlobalCommandPaletteProp
                   <kbd className="rounded border border-[var(--ink)] bg-[var(--bg-surface)] px-1 text-[10px] font-black">
                     ↑↓
                   </kbd>
-                  选择
+                  {t('palette.navHint')}
                 </span>
                 <span className="inline-flex items-center gap-1">
                   <kbd className="inline-flex items-center rounded border border-[var(--ink)] bg-[var(--bg-surface)] px-1 text-[10px] font-black">
                     <CornerDownLeft className="w-2.5 h-2.5" />
                   </kbd>
-                  跳转 / 执行
+                  {t('palette.openHint')}
                 </span>
               </div>
-              <span>在任意页面按 Ctrl+K 随时呼出</span>
+              <span>{t('palette.footerHint')}</span>
             </div>
           </motion.div>
         </motion.div>

@@ -1,6 +1,7 @@
 import type {
   AccentToken,
   AgentChatRequest,
+  AppLocale,
   BentoSpan,
   CardRenderKind,
   CardRevision,
@@ -828,14 +829,20 @@ export async function fetchNetworkInfo(): Promise<NetworkInfoResponse> {
   return requestJson<NetworkInfoResponse>('/network');
 }
 
-export async function fetchSkills(): Promise<LearningSkillDefinition[]> {
-  const data = await requestJson<unknown>('/skills');
+export async function fetchSkills(
+  locale?: AppLocale,
+): Promise<LearningSkillDefinition[]> {
+  const query = locale ? `?locale=${encodeURIComponent(locale)}` : '';
+  const data = await requestJson<unknown>(`/skills${query}`);
   return unwrapArray<LearningSkillDefinition>(data, ['skills', 'items']);
 }
 
-export async function seedDemoWorkspace(): Promise<SeedDemoResponse> {
+export async function seedDemoWorkspace(
+  locale?: AppLocale,
+): Promise<SeedDemoResponse> {
   const data = await requestJson<Partial<SeedDemoResponse>>('/vault/seed-demo', {
     method: 'POST',
+    body: JSON.stringify(locale ? { locale } : {}),
   });
   return {
     ok: data?.ok !== false,
@@ -1108,6 +1115,7 @@ export async function forgePlugin(req: ForgePluginRequest): Promise<ForgePluginR
       req.uploadedFiles && req.uploadedFiles.length > 0 ? req.uploadedFiles : undefined,
     webUrls: req.webUrls && req.webUrls.length > 0 ? req.webUrls : undefined,
     mode: req.mode,
+    locale: req.locale,
   };
   const data = await requestJson<unknown>('/agent/forge-plugin', {
     method: 'POST',

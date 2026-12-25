@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDraggable, useDroppable } from '@dnd-kit/core';
 import type {
   AccentToken,
+  AppLocale,
   BentoSpan,
   CardRenderKind,
   KnowledgeCard,
@@ -61,6 +62,11 @@ import {
   rotateBentoSpan,
 } from './cardGrid';
 import { getCardRendererMeta } from './renderers';
+import {
+  tWorkbench,
+  useWorkbenchI18n,
+  type WorkbenchMessageKey,
+} from './workbenchI18n';
 
 interface BentoCardWallProps {
   plugin: KnowledgePluginWithCards;
@@ -81,18 +87,21 @@ const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
 const AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.ogg', '.flac']);
 const VIDEO_EXTS = new Set(['.mp4', '.avi', '.mkv', '.mov', '.webm']);
 
-function getMediaSourceBadge(ref: ReferenceFileItem): { label: string; fill: string } | null {
+function getMediaSourceBadge(
+  ref: ReferenceFileItem,
+  locale: AppLocale
+): { label: string; fill: string } | null {
   const rawName = (ref.ext || ref.name || ref.filename || '').toLowerCase();
   const dotIdx = rawName.lastIndexOf('.');
   const ext = dotIdx >= 0 ? rawName.slice(dotIdx) : '';
   if (IMAGE_EXTS.has(ext)) {
-    return { label: '[图片]', fill: 'fill-mint' };
+    return { label: tWorkbench(locale, 'wall.media.image'), fill: 'fill-mint' };
   }
   if (AUDIO_EXTS.has(ext)) {
-    return { label: '[音频]', fill: 'fill-lilac' };
+    return { label: tWorkbench(locale, 'wall.media.audio'), fill: 'fill-lilac' };
   }
   if (VIDEO_EXTS.has(ext)) {
-    return { label: '[视频]', fill: 'fill-coral' };
+    return { label: tWorkbench(locale, 'wall.media.video'), fill: 'fill-coral' };
   }
   return null;
 }
@@ -104,7 +113,10 @@ function notifyRefsChanged(pluginId: string): void {
   );
 }
 
-function getWebSourceBadge(ref: ReferenceFileItem): { label: string; fill: string } | null {
+function getWebSourceBadge(
+  ref: ReferenceFileItem,
+  locale: AppLocale
+): { label: string; fill: string } | null {
   if (ref.sourceKind === 'github') {
     return { label: '[GitHub]', fill: 'fill-lilac' };
   }
@@ -112,7 +124,7 @@ function getWebSourceBadge(ref: ReferenceFileItem): { label: string; fill: strin
     return { label: '[llms.txt]', fill: 'fill-mint' };
   }
   if (ref.sourceKind === 'webpage' || ref.source === 'web') {
-    return { label: '[网页]', fill: 'fill-sky' };
+    return { label: tWorkbench(locale, 'wall.web.webpage'), fill: 'fill-sky' };
   }
   return null;
 }
@@ -126,9 +138,15 @@ function formatFileSize(bytes?: number): string {
 
 function extractHtmlCardMetadata(
   htmlText: string,
-  filename: string
+  filename: string,
+  locale: AppLocale = 'zh-CN'
 ): { title: string; summary: string } {
-  const fallbackTitle = filename.replace(/\.(html?|HTML?)$/, '').trim() || 'HTML 互动卡片';
+  const fallbackTitle =
+    filename.replace(/\.(html?|HTML?)$/, '').trim() ||
+    tWorkbench(locale, 'wall.htmlDefaultTitle');
+  const fallbackSummary = tWorkbench(locale, 'wall.htmlDefaultSummary', {
+    filename,
+  });
   try {
     const parser = new DOMParser();
     const doc = parser.parseFromString(htmlText, 'text/html');
@@ -143,7 +161,7 @@ function extractHtmlCardMetadata(
     const title = parsedTitle || h1Text || fallbackTitle;
     const summary =
       metaDesc ||
-      (h1Text && h1Text !== title ? h1Text : `导入自 ${filename} 的 HTML 互动卡片（打卡进度自动保存）`);
+      (h1Text && h1Text !== title ? h1Text : fallbackSummary);
     return {
       title: title.slice(0, 80),
       summary: summary.slice(0, 140),
@@ -153,60 +171,29 @@ function extractHtmlCardMetadata(
     const title = titleMatch?.[1]?.replace(/\s+/g, ' ').trim() || fallbackTitle;
     return {
       title: title.slice(0, 80),
-      summary: `导入自 ${filename} 的 HTML 互动卡片（打卡进度自动保存）`,
+      summary: fallbackSummary,
     };
   }
 }
 
-const INTERACTIVE_HTML_STARTER = `<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="UTF-8" />
-<style>
-  body { font-family: system-ui, sans-serif; background: #FAF6EC; color: #1E1D1B; margin: 0; padding: 14px; }
-  .panel { border: 2px solid #1E1D1B; border-radius: 12px; padding: 14px; background: #FFFDF8; box-shadow: 3px 3px 0 #1E1D1B; }
-  h3 { margin: 0 0 8px; font-weight: 900; }
-  input[type=range] { width: 100%; margin: 10px 0; }
-  .pill { display: inline-block; padding: 4px 10px; border: 2px solid #1E1D1B; border-radius: 999px; background: #D4F3E4; font-weight: 800; font-size: 13px; }
-</style>
-</head>
-<body>
-  <div class="panel">
-    <h3>交互实验滑块</h3>
-    <input id="slider" type="range" min="1" max="100" value="42" />
-    <div>当前参数：<span id="val" class="pill">42</span></div>
-  </div>
-  <script>
-    var s = document.getElementById('slider');
-    var v = document.getElementById('val');
-    function sync() {
-      v.textContent = s.value;
-      window.LearningBridge && window.LearningBridge.reportState({ value: Number(s.value), status: Number(s.value) > 70 ? 'high' : 'normal' });
-    }
-    s.addEventListener('input', sync);
-    sync();
-  </script>
-</body>
-</html>`;
-
-const ACCENTS: Array<{ id: AccentToken; label: string }> = [
-  { id: 'cream', label: '奶油' },
-  { id: 'sky', label: '天蓝' },
-  { id: 'mint', label: '薄荷' },
-  { id: 'lilac', label: '丁香' },
-  { id: 'coral', label: '珊瑚' },
-  { id: 'paper', label: '手账白' },
+const ACCENTS: Array<{ id: AccentToken; labelKey: WorkbenchMessageKey }> = [
+  { id: 'cream', labelKey: 'wall.accent.cream' },
+  { id: 'sky', labelKey: 'wall.accent.sky' },
+  { id: 'mint', labelKey: 'wall.accent.mint' },
+  { id: 'lilac', labelKey: 'wall.accent.lilac' },
+  { id: 'coral', labelKey: 'wall.accent.coral' },
+  { id: 'paper', labelKey: 'wall.accent.paper' },
 ];
 
-const SPANS: Array<{ id: BentoSpan; label: string }> = [
-  { id: 'square', label: '1×1 标准' },
-  { id: 'wide', label: '2×1 横卡' },
-  { id: 'tall', label: '1×2 竖卡' },
-  { id: 'feature', label: '2×2 大卡' },
+const SPANS: Array<{ id: BentoSpan; labelKey: WorkbenchMessageKey }> = [
+  { id: 'square', labelKey: 'wall.span.square' },
+  { id: 'wide', labelKey: 'wall.span.wide' },
+  { id: 'tall', labelKey: 'wall.span.tall' },
+  { id: 'feature', labelKey: 'wall.span.feature' },
 ];
 
-function getKindBadge(kind: CardRenderKind) {
-  const meta = getCardRendererMeta(kind);
+function getKindBadge(kind: CardRenderKind, locale: AppLocale) {
+  const meta = getCardRendererMeta(kind, locale);
   return {
     label: meta.shortLabel,
     Icon: meta.icon,
@@ -254,6 +241,7 @@ function BentoCardTile({
   onTogglePin,
   onDeleteClick,
 }: BentoCardTileProps) {
+  const { locale, t } = useWorkbenchI18n();
   const {
     attributes,
     listeners,
@@ -277,7 +265,10 @@ function BentoCardTile({
     [setDragRef, setDropRef]
   );
 
-  const { label: kindLabel, Icon: KindIcon, badgeFill } = getKindBadge(card.renderKind);
+  const { label: kindLabel, Icon: KindIcon, badgeFill } = getKindBadge(
+    card.renderKind,
+    locale
+  );
   const dueNow = isCardDueNow(card);
   const isPinned = Boolean(card.pinned);
   const footprint = getFootprint(card.bentoSpan);
@@ -339,8 +330,8 @@ function BentoCardTile({
               <button
                 type="button"
                 onClick={onTogglePin}
-                title={isPinned ? '取消钉住（解锁）' : '钉住此格（自动整理不动 · 防误删）'}
-                aria-label={isPinned ? '取消钉住此卡片' : '钉住此卡片'}
+                title={isPinned ? t('wall.tile.unpinTitle') : t('wall.tile.pinTitle')}
+                aria-label={isPinned ? t('wall.tile.unpinAria') : t('wall.tile.pinAria')}
                 className={`p-0.5 rounded border cursor-pointer ${
                   isPinned
                     ? 'border-current bg-[var(--ink)] text-[var(--bg-surface)]'
@@ -352,15 +343,15 @@ function BentoCardTile({
               <button
                 type="button"
                 onClick={onCycleSpan}
-                title={`切换格子尺寸（当前 ${footprint.label}）`}
+                title={t('wall.tile.cycleSpanMobileTitle', { size: footprint.label })}
                 className="px-1 py-0.5 rounded border border-current/60 fill-paper font-mono text-[9px] font-black leading-none cursor-pointer"
               >
                 {footprint.label}
               </button>
               {isPinned ? (
                 <span
-                  title="卡片已钉住，取消钉住后可删除"
-                  aria-label="已锁定不可删除"
+                  title={t('wall.tile.pinnedDeleteTitle')}
+                  aria-label={t('wall.tile.lockedAria')}
                   className="p-0.5 rounded border border-current/45 fill-paper opacity-75 inline-flex items-center justify-center"
                 >
                   <Lock className="w-2.5 h-2.5" />
@@ -369,15 +360,27 @@ function BentoCardTile({
                 <button
                   type="button"
                   onClick={onDeleteClick}
-                  title={confirmDelete ? '再次点击确认删除该卡片' : '删除卡片'}
-                  aria-label={confirmDelete ? '确认删除卡片' : '删除卡片'}
+                  title={
+                    confirmDelete
+                      ? t('wall.tile.confirmDeleteTitle')
+                      : t('wall.tile.deleteTitle')
+                  }
+                  aria-label={
+                    confirmDelete
+                      ? t('wall.tile.confirmDeleteAria')
+                      : t('wall.tile.deleteTitle')
+                  }
                   className={`rounded border border-current font-black leading-none inline-flex items-center gap-0.5 cursor-pointer ${
                     confirmDelete
                       ? 'px-1.5 py-0.5 bg-[#C82829] text-white border-[#1E1D1B] text-[9px]'
                       : 'p-0.5 fill-paper hover:bg-[var(--fill-coral)]'
                   }`}
                 >
-                  {confirmDelete ? <span>确认删?</span> : <Trash2 className="w-2.5 h-2.5" />}
+                  {confirmDelete ? (
+                    <span>{t('wall.tile.confirmDeleteLabel')}</span>
+                  ) : (
+                    <Trash2 className="w-2.5 h-2.5" />
+                  )}
                 </button>
               )}
             </div>
@@ -406,7 +409,7 @@ function BentoCardTile({
               <div className="flex items-center gap-1 shrink-0">
                 {isPinned && (
                   <span
-                    title="已钉住"
+                    title={t('wall.tile.pinned')}
                     className="p-0.5 rounded border border-current bg-[var(--ink)] text-[var(--bg-surface)] inline-flex items-center justify-center"
                   >
                     <Pin className="w-2.5 h-2.5" />
@@ -430,8 +433,8 @@ function BentoCardTile({
                 <button
                   type="button"
                   onClick={onTogglePin}
-                  title={isPinned ? '取消钉住（解锁）' : '钉住此格（自动整理不动 · 防误删）'}
-                  aria-label={isPinned ? '取消钉住此卡片' : '钉住此卡片'}
+                  title={isPinned ? t('wall.tile.unpinTitle') : t('wall.tile.pinTitle')}
+                  aria-label={isPinned ? t('wall.tile.unpinAria') : t('wall.tile.pinAria')}
                   className={`p-0.5 rounded border cursor-pointer ${
                     isPinned
                       ? 'border-current bg-[var(--ink)] text-[var(--bg-surface)] shadow-[1px_1px_0_var(--shadow-ink)]'
@@ -444,7 +447,7 @@ function BentoCardTile({
                 <button
                   type="button"
                   onClick={onCycleSpan}
-                  title={`切换格子尺寸（当前 ${footprint.label}，点击循环 1×1 / 2×1 / 1×2 / 2×2）`}
+                  title={t('wall.tile.cycleSpanTitle', { size: footprint.label })}
                   className="px-1 py-0.5 rounded border border-current/60 fill-paper hover:bg-[var(--fill-cream)] font-mono text-[9px] font-black leading-none cursor-pointer"
                 >
                   {footprint.label}
@@ -453,8 +456,8 @@ function BentoCardTile({
                 <button
                   type="button"
                   onClick={onRotateSpan}
-                  title="轮换尺寸 (拖拽时按 R 键)"
-                  aria-label="轮换卡片尺寸"
+                  title={t('wall.tile.rotateTitle')}
+                  aria-label={t('wall.tile.rotateAria')}
                   className="p-0.5 rounded border border-current/55 fill-paper hover:bg-[var(--fill-sky)] cursor-pointer"
                 >
                   <RotateCw className="w-2.5 h-2.5" />
@@ -463,16 +466,16 @@ function BentoCardTile({
                 <button
                   type="button"
                   onClick={onCycleAccent}
-                  title="切换卡片色卡"
-                  aria-label="切换卡片色卡"
+                  title={t('wall.tile.accentTitle')}
+                  aria-label={t('wall.tile.accentTitle')}
                   className={`w-3.5 h-3.5 rounded-full border-[1.5px] border-current fill-${card.accent} cursor-pointer`}
                 />
               </div>
 
               {isPinned ? (
                 <span
-                  title="卡片已钉住，取消钉住后可删除"
-                  aria-label="已锁定不可删除"
+                  title={t('wall.tile.pinnedDeleteTitle')}
+                  aria-label={t('wall.tile.lockedAria')}
                   className="p-0.5 rounded border border-current/45 fill-paper opacity-75 inline-flex items-center justify-center shrink-0"
                 >
                   <Lock className="w-2.5 h-2.5" />
@@ -481,15 +484,27 @@ function BentoCardTile({
                 <button
                   type="button"
                   onClick={onDeleteClick}
-                  title={confirmDelete ? '再次点击确认删除该卡片' : '删除卡片'}
-                  aria-label={confirmDelete ? '确认删除卡片' : '删除卡片'}
+                  title={
+                    confirmDelete
+                      ? t('wall.tile.confirmDeleteTitle')
+                      : t('wall.tile.deleteTitle')
+                  }
+                  aria-label={
+                    confirmDelete
+                      ? t('wall.tile.confirmDeleteAria')
+                      : t('wall.tile.deleteTitle')
+                  }
                   className={`rounded border border-current font-black leading-none inline-flex items-center gap-0.5 cursor-pointer shrink-0 ${
                     confirmDelete
                       ? 'px-1.5 py-0.5 bg-[#C82829] text-white border-[#1E1D1B] text-[9px]'
                       : 'p-0.5 fill-paper hover:bg-[var(--fill-coral)]'
                   }`}
                 >
-                  {confirmDelete ? <span>确认删?</span> : <Trash2 className="w-2.5 h-2.5" />}
+                  {confirmDelete ? (
+                    <span>{t('wall.tile.confirmDeleteLabel')}</span>
+                  ) : (
+                    <Trash2 className="w-2.5 h-2.5" />
+                  )}
                 </button>
               )}
             </div>
@@ -529,12 +544,12 @@ function BentoCardTile({
       <div className="flex items-center justify-between gap-1 pt-0.5 min-w-0">
         <div className="flex items-center gap-1 min-w-0">
           <span className="text-[10px] font-extrabold opacity-75 truncate">
-            #{card.tag || '笔记'}
+            #{card.tag || t('wall.tile.defaultTag')}
           </span>
           {dueNow && (
             <span
               className="w-2 h-2 rounded-full border border-current fill-coral shrink-0"
-              title="已到防遗忘复习时间（FSRS 遗忘曲线）"
+              title={t('wall.tile.dueTooltip')}
             />
           )}
         </div>
@@ -543,17 +558,17 @@ function BentoCardTile({
           {isPinned && (
             <span className="px-1.5 py-0.5 rounded border border-current bg-[var(--ink)] text-[var(--bg-surface)] text-[9px] font-black leading-none inline-flex items-center gap-0.5">
               <Pin className="w-2 h-2" />
-              已钉住
+              {t('wall.tile.pinned')}
             </span>
           )}
           {isActive && (
             <span className="px-1.5 py-0.5 rounded border border-current fill-paper text-[9px] font-black leading-none">
-              精读中
+              {t('wall.tile.active')}
             </span>
           )}
           {isComparing && (
             <span className="px-1.5 py-0.5 rounded border border-current fill-lilac text-[9px] font-black leading-none">
-              对比中
+              {t('wall.tile.comparing')}
             </span>
           )}
           {!isActive && onCompare && (
@@ -564,7 +579,7 @@ function BentoCardTile({
                 e.stopPropagation();
                 onCompare();
               }}
-              title="一键送入 Agent 与当前卡片对比"
+              title={t('wall.tile.compareTitle')}
               className="p-0.5 rounded-md border border-current/50 fill-paper hover:bg-[var(--fill-lilac)] opacity-80 group-hover:opacity-100 transition-all cursor-pointer"
             >
               <Link2 className="w-2.5 h-2.5" />
@@ -588,7 +603,7 @@ function BentoCardTile({
           className="pointer-events-none absolute inset-0 z-10 border-2 border-dashed border-current rounded-[11px] flex items-center justify-center"
         >
           <span className="px-2 py-1 rounded-lg border-2 border-current fill-paper text-[11px] font-black shadow-[2px_2px_0_var(--shadow-ink)]">
-            松手换位
+            {t('wall.tile.dropSwap')}
           </span>
         </div>
       )}
@@ -601,7 +616,7 @@ function BentoCardTile({
         >
           <span className="px-2 py-1 rounded-lg border-2 border-current fill-paper text-[11px] font-black inline-flex items-center gap-1 shadow-[2px_2px_0_var(--shadow-ink)]">
             <Lock className="w-3 h-3 shrink-0" />
-            {isPinned ? '已钉住' : '已钉住·不换位'}
+            {isPinned ? t('wall.tile.pinned') : t('wall.tile.pinnedLocked')}
           </span>
         </div>
       )}
@@ -620,6 +635,7 @@ export function BentoCardWall({
   onOpenAgentMobile,
   mobileLayout = false,
 }: BentoCardWallProps) {
+  const { locale, t } = useWorkbenchI18n();
   const desktopMode = useMemo(() => isDesktopApp(), []);
 
   const refFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -657,7 +673,7 @@ export function BentoCardWall({
 
   // Tab 2: Manual Card State
   const [title, setTitle] = useState('');
-  const [tag, setTag] = useState('新重点');
+  const [tag, setTag] = useState('');
   const [summary, setSummary] = useState('');
   const [renderKind, setRenderKind] = useState<CardRenderKind>('markdown');
   const [accent, setAccent] = useState<AccentToken>(plugin.accent || 'cream');
@@ -749,7 +765,7 @@ export function BentoCardWall({
       const packedIds = packCardGridIds(sortedCards, cols);
       await reorderCards(plugin.id, packedIds);
 
-      setPackToast('网格已整理');
+      setPackToast(t('wall.packToast'));
       if (packToastTimerRef.current !== null) {
         window.clearTimeout(packToastTimerRef.current);
       }
@@ -791,14 +807,14 @@ export function BentoCardWall({
         });
         setRefNotice(
           mountedLabels.length === 1
-            ? `已零拷贝直连「${mountedLabels[0]}」`
-            : `已零拷贝直连 ${mountedLabels.length} 项本地资料`
+            ? t('wall.linkedOne', { label: mountedLabels[0] })
+            : t('wall.linkedMany', { count: mountedLabels.length })
         );
       }
     } catch (err) {
       const msg =
-        err instanceof Error ? err.message : '挂载本地路径失败，请检查路径是否存在';
-      setRefNotice(`挂载失败：${msg}`);
+        err instanceof Error ? err.message : t('wall.linkFailedFallback');
+      setRefNotice(t('wall.linkFailed', { error: msg }));
       setExtractError(msg);
     } finally {
       setLinkingLocal(false);
@@ -828,10 +844,10 @@ export function BentoCardWall({
     setRefNotice(null);
     try {
       const htmlText = await file.text();
-      const meta = extractHtmlCardMetadata(htmlText, file.name);
+      const meta = extractHtmlCardMetadata(htmlText, file.name, locale);
       const created = await addCard(plugin.id, {
         title: meta.title,
-        tag: '互动卡片',
+        tag: t('wall.interactiveTag'),
         summary: meta.summary,
         renderKind: 'interactive-html',
         content: htmlText,
@@ -841,10 +857,14 @@ export function BentoCardWall({
       });
       if (created) {
         onSelectCard(created.id);
-        setRefNotice(`已导入 HTML 互动卡《${created.title}》，打卡进度自动保存`);
+        setRefNotice(t('wall.htmlImported', { title: created.title }));
       }
     } catch (err) {
-      setRefNotice(err instanceof Error ? `导入 HTML 失败：${err.message}` : '导入 HTML 互动卡失败');
+      setRefNotice(
+        err instanceof Error
+          ? t('wall.htmlImportFailedReason', { error: err.message })
+          : t('wall.htmlImportFailed')
+      );
     } finally {
       setImportingHtml(false);
     }
@@ -856,10 +876,10 @@ export function BentoCardWall({
     if (!file) return;
     try {
       const htmlText = await file.text();
-      const meta = extractHtmlCardMetadata(htmlText, file.name);
+      const meta = extractHtmlCardMetadata(htmlText, file.name, locale);
       setRenderKind('interactive-html');
       setTitle(meta.title);
-      setTag('互动卡片');
+      setTag(t('wall.interactiveTag'));
       setSummary(meta.summary);
       setAccent('mint');
       setBentoSpan('feature');
@@ -890,9 +910,13 @@ export function BentoCardWall({
       notifyRefsChanged(plugin.id);
       const validNames = new Set(res.files.map((f) => f.name || f.filename));
       setSelectedRefNames((prev) => prev.filter((name) => validNames.has(name)));
-      setRefNotice(`已取消挂载「${link.label}」（本地磁盘原文件完好无损）`);
+      setRefNotice(t('wall.unlinked', { label: link.label }));
     } catch (err) {
-      setRefNotice(err instanceof Error ? `取消挂载失败：${err.message}` : '取消挂载失败');
+      setRefNotice(
+        err instanceof Error
+          ? t('wall.unlinkFailedReason', { error: err.message })
+          : t('wall.unlinkFailed')
+      );
     } finally {
       setUnlinkingId(null);
     }
@@ -932,12 +956,13 @@ export function BentoCardWall({
       });
       setRefNotice(
         uploaded.length === 1
-          ? `已上传「${uploaded[0].filename}」`
-          : `已上传 ${uploaded.length} 份参考资料`
+          ? t('wall.uploadedOne', { name: uploaded[0].filename })
+          : t('wall.uploadedMany', { count: uploaded.length })
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '上传参考资料失败';
-      setRefNotice(`上传失败：${msg}`);
+      const msg =
+        err instanceof Error ? err.message : t('wall.uploadFailedFallback');
+      setRefNotice(t('wall.uploadFailed', { error: msg }));
       setExtractError(msg);
     } finally {
       setUploadingRef(false);
@@ -976,10 +1001,11 @@ export function BentoCardWall({
       notifyRefsChanged(plugin.id);
       setUrlInput('');
       setUrlPopoverOpen(false);
-      setRefNotice(`已抓取离线快照「${newName || trimmed}」`);
+      setRefNotice(t('wall.urlSaved', { name: newName || trimmed }));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '导入网址失败，请检查地址是否可访问';
-      setRefNotice(`导入失败：${msg}`);
+      const msg =
+        err instanceof Error ? err.message : t('wall.urlFailedFallback');
+      setRefNotice(t('wall.urlFailed', { error: msg }));
       setExtractError(msg);
     } finally {
       setImportingUrl(false);
@@ -1008,7 +1034,11 @@ export function BentoCardWall({
       }
       notifyRefsChanged(plugin.id);
     } catch (err) {
-      setRefNotice(err instanceof Error ? `切换失败：${err.message}` : '切换资料状态失败');
+      setRefNotice(
+        err instanceof Error
+          ? t('wall.toggleFailedReason', { error: err.message })
+          : t('wall.toggleFailed')
+      );
       const refreshed = await listPluginReferences(plugin.id).catch(() => null);
       if (refreshed) {
         setReferences(refreshed.files);
@@ -1026,12 +1056,22 @@ export function BentoCardWall({
     try {
       const res = await reindexPluginLibrary(plugin.id);
       const sourceText =
-        typeof res.sourceCount === 'number' ? `${res.sourceCount} 份资料` : '全库';
+        typeof res.sourceCount === 'number'
+          ? t('wall.sourceCount', { count: res.sourceCount })
+          : t('wall.allSources');
       const chunkText =
-        typeof res.chunkCount === 'number' ? ` · ${res.chunkCount} 个检索切片` : '';
-      setRefNotice(`已完成全库索引（${sourceText}${chunkText}）`);
+        typeof res.chunkCount === 'number'
+          ? t('wall.chunkCount', { count: res.chunkCount })
+          : '';
+      setRefNotice(
+        t('wall.reindexed', { sources: sourceText, chunks: chunkText })
+      );
     } catch (err) {
-      setRefNotice(err instanceof Error ? `重建索引失败：${err.message}` : '重建索引失败');
+      setRefNotice(
+        err instanceof Error
+          ? t('wall.reindexFailedReason', { error: err.message })
+          : t('wall.reindexFailed')
+      );
     } finally {
       setReindexing(false);
     }
@@ -1047,7 +1087,7 @@ export function BentoCardWall({
     e.preventDefault();
     if (extracting) return;
     if (references.length === 0) {
-      setExtractError('请先挂载本地文件/文件夹或上传参考资料，再让 AI 提炼卡片。');
+      setExtractError(t('wall.extractNeedRefs'));
       return;
     }
 
@@ -1074,12 +1114,17 @@ export function BentoCardWall({
       setExtractFocusPrompt('');
       setCreateOpen(false);
       setRefNotice(
-        `AI 已提炼 ${createdCount} 张原生漫画卡${planCount > 0 ? ` + ${planCount} 条计划` : ''}${
-          res.offlineMode ? '（离线提要模式）' : ''
-        }`
+        t('wall.extractedSuccess', {
+          cards: createdCount,
+          plans:
+            planCount > 0 ? t('wall.extractPlanSuffix', { count: planCount }) : '',
+          offline: res.offlineMode ? t('wall.extractOfflineSuffix') : '',
+        })
       );
     } catch (err) {
-      setExtractError(err instanceof Error ? err.message : '提取新卡失败，请稍后重试');
+      setExtractError(
+        err instanceof Error ? err.message : t('wall.extractFailed')
+      );
     } finally {
       setExtracting(false);
     }
@@ -1089,11 +1134,14 @@ export function BentoCardWall({
     if (references.length === 0 || streamingCardId !== null) return;
     const names = references
       .slice(0, 5)
-      .map((r) => `「${r.name || r.filename}」`)
-      .join('、');
-    const moreHint = references.length > 5 ? ` 等共 ${references.length} 份资料` : '';
+      .map((r) => t('wall.digestQuote', { name: r.name || r.filename }))
+      .join(t('wall.digestSep'));
+    const more =
+      references.length > 5
+        ? t('wall.digestMore', { count: references.length })
+        : '';
     void sendAgentMessage({
-      message: `我为本插件准备了参考资料：${names}${moreHint}。请你先调用 list_reference_files，对大文档/电子书/HTML 先用 inspect_reference_file(mode="toc") 看目录大纲，再按需用 search 或 chunk 精读重点章节，帮我：1) 自动创建 2~3 张高质量 Bento 原生漫画 Markdown 知识卡片（用 ==荧光笔== 标出关键要点）；2) 把后续复习与实操任务添加到今日学习计划清单！`,
+      message: t('wall.digestPrompt', { names, more }),
       mode: 'explain',
     });
     onOpenAgentMobile?.();
@@ -1102,7 +1150,7 @@ export function BentoCardWall({
   const handleKindChange = (nextKind: CardRenderKind) => {
     setRenderKind(nextKind);
     if (nextKind === 'interactive-html' && !content.trim()) {
-      setContent(INTERACTIVE_HTML_STARTER);
+      setContent(t('wall.htmlStarter'));
     }
   };
 
@@ -1113,8 +1161,10 @@ export function BentoCardWall({
     try {
       const created = await addCard(plugin.id, {
         title: title.trim(),
-        tag: tag.trim() || '新卡片',
-        summary: summary.trim() || `${title.trim()} 核心笔记`,
+        tag: tag.trim() || t('wall.newCardTag'),
+        summary:
+          summary.trim() ||
+          t('wall.defaultCardSummary', { title: title.trim() }),
         renderKind,
         accent,
         bentoSpan,
@@ -1122,8 +1172,8 @@ export function BentoCardWall({
         content:
           content.trim() ||
           (renderKind === 'interactive-html'
-            ? INTERACTIVE_HTML_STARTER
-            : `## ${title.trim()}\n\n在这里记录你的关键拆解与思考…`),
+            ? t('wall.htmlStarter')
+            : t('wall.defaultMdContent', { title: title.trim() })),
       });
       if (created) {
         setTitle('');
@@ -1184,7 +1234,7 @@ export function BentoCardWall({
                   {plugin.name}
                 </span>
                 <span className="px-1.5 py-0.5 rounded-full border border-current/60 fill-cream text-[10px] font-black shrink-0">
-                  {sortedCards.length} 卡
+                  {t('wall.cardsCount', { count: sortedCards.length })}
                 </span>
                 {packToast && (
                   <span className="px-1.5 py-0.5 rounded-full border border-current fill-mint text-[10px] font-black shrink-0">
@@ -1193,9 +1243,7 @@ export function BentoCardWall({
                 )}
               </div>
               <div className="text-[10px] font-bold opacity-70 truncate">
-                {mobileLayout
-                  ? '点选精读 · 点击格子尺寸调整布局'
-                  : '拖拽换位/左页精读/Agent对比 · 拖拽按 R 轮换尺寸'}
+                {mobileLayout ? t('wall.hintMobile') : t('wall.hintDesktop')}
               </div>
             </div>
           </div>
@@ -1206,11 +1254,13 @@ export function BentoCardWall({
                 type="button"
                 disabled={packing}
                 onClick={() => void handleAutoPackGrid()}
-                title="按 2×2 / 2×1 / 1×2 / 1×1 自动整理卡片网格排版"
+                title={t('wall.autoPackTitle')}
                 className="ink-btn fill-cream px-2 py-1.5 text-[11px] font-black inline-flex items-center gap-1 shrink-0 cursor-pointer"
               >
                 <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">{packing ? '整理中…' : '自动整理'}</span>
+                <span className="hidden sm:inline">
+                  {packing ? t('wall.packing') : t('wall.autoPack')}
+                </span>
               </button>
             )}
 
@@ -1230,12 +1280,12 @@ export function BentoCardWall({
               {createOpen ? (
                 <>
                   <X className="w-3.5 h-3.5" />
-                  收起
+                  {t('wall.close')}
                 </>
               ) : (
                 <>
                   <Plus className="w-3.5 h-3.5" />
-                  充实新卡
+                  {t('wall.addCards')}
                 </>
               )}
             </button>
@@ -1250,21 +1300,21 @@ export function BentoCardWall({
                 type="button"
                 disabled={linkingLocal}
                 onClick={() => void handleDesktopPickFiles()}
-                title="调用 Windows 原生文件选择器，零拷贝挂载 PDF/EPUB/Word/Excel/HTML 等大文件"
+                title={t('wall.pickFilesTitle')}
                 className="ink-btn fill-cream px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
               >
                 <HardDrive className="w-3 h-3 shrink-0" />
-                {linkingLocal ? '挂载中…' : '选本地文件'}
+                {linkingLocal ? t('wall.linking') : t('wall.pickFiles')}
               </button>
               <button
                 type="button"
                 disabled={linkingLocal}
                 onClick={() => void handleDesktopPickFolder()}
-                title="调用 Windows 原生目录选择器，零拷贝挂载整本电子书资料库（如 D:\Books）"
+                title={t('wall.pickFolderTitle')}
                 className="ink-btn fill-sky px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
               >
                 <FolderPlus className="w-3 h-3 shrink-0" />
-                选本地文件夹
+                {t('wall.pickFolder')}
               </button>
             </>
           ) : (
@@ -1276,24 +1326,24 @@ export function BentoCardWall({
                   setUrlPopoverOpen(false);
                   setCreateOpen(false);
                 }}
-                title="零拷贝挂载本机大体积 PDF/EPUB 电子书或资料目录（如 D:\Books），不复制不上传"
+                title={t('wall.linkPathTitle')}
                 className={`ink-btn px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
                   linkPopoverOpen ? 'fill-coral' : 'fill-cream'
                 }`}
               >
                 <HardDrive className="w-3 h-3 shrink-0" />
-                挂载本地大书/目录
+                {t('wall.linkPath')}
               </button>
 
               <button
                 type="button"
                 disabled={uploadingRef}
                 onClick={() => refFileInputRef.current?.click()}
-                title="上传 PDF / Word / Excel / EPUB / HTML / 图片 / 音频 / 视频等参考资料"
+                title={t('wall.uploadTitle')}
                 className="ink-btn fill-sky px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
               >
                 <Paperclip className="w-3 h-3 shrink-0" />
-                {uploadingRef ? '上传中…' : '上传资料'}
+                {uploadingRef ? t('wall.uploading') : t('wall.upload')}
               </button>
             </>
           )}
@@ -1305,29 +1355,29 @@ export function BentoCardWall({
               setLinkPopoverOpen(false);
               setCreateOpen(false);
             }}
-            title="抓取公开网页、llms.txt 文档或 GitHub 仓库保存为本地离线 Markdown 快照"
+            title={t('wall.importUrlTitle')}
             className={`ink-btn px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
               urlPopoverOpen ? 'fill-coral' : 'fill-lilac'
             }`}
           >
             <Globe className="w-3 h-3 shrink-0" />
-            导入网址 / GitHub
+            {t('wall.importUrl')}
           </button>
 
           <button
             type="button"
             disabled={importingHtml}
             onClick={() => htmlCardInputRef.current?.click()}
-            title="选择本地 .html/.htm 互动页面（如打卡清单、路线图），一键导入为互动卡片"
+            title={t('wall.importHtmlTitle')}
             className="ink-btn fill-mint px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
           >
             <FileCode2 className="w-3 h-3 shrink-0" />
-            {importingHtml ? '导入中…' : '导入 HTML 互动卡'}
+            {importingHtml ? t('wall.importing') : t('wall.importHtml')}
           </button>
         </div>
       </div>
 
-      {/* Inline "导入网址 / GitHub" Popover */}
+      {/* Inline URL / GitHub Popover */}
       {urlPopoverOpen && (
         <form
           onSubmit={(e) => void handleImportUrlReference(e)}
@@ -1336,12 +1386,12 @@ export function BentoCardWall({
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-black inline-flex items-center gap-1">
               <Globe className="w-3.5 h-3.5 shrink-0" />
-              抓取网页 / llms.txt / GitHub 仓库为离线资料
+              {t('wall.urlPopoverTitle')}
             </span>
             <button
               type="button"
               onClick={() => setUrlPopoverOpen(false)}
-              aria-label="关闭网址导入面板"
+              aria-label={t('wall.closeUrlPopoverAria')}
               className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
@@ -1351,11 +1401,14 @@ export function BentoCardWall({
           <div className="flex flex-wrap items-center gap-1">
             {(
               [
-                { id: 'auto', label: '自动识别' },
-                { id: 'webpage', label: '网页' },
+                { id: 'auto', label: t('wall.urlKindAuto') },
+                { id: 'webpage', label: t('wall.urlKindWebpage') },
                 { id: 'llms-txt', label: 'llms.txt' },
                 { id: 'github', label: 'GitHub' },
-              ] as Array<{ id: 'auto' | 'webpage' | 'llms-txt' | 'github'; label: string }>
+              ] as Array<{
+                id: 'auto' | 'webpage' | 'llms-txt' | 'github';
+                label: string;
+              }>
             ).map((opt) => (
               <button
                 key={opt.id}
@@ -1377,7 +1430,7 @@ export function BentoCardWall({
               autoFocus
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
-              placeholder="https://github.com/owner/repo 或文档网址 / llms.txt"
+              placeholder={t('wall.urlPlaceholder')}
               className="flex-1 min-w-0 rounded-lg border-[1.5px] border-current fill-paper px-2.5 py-1.5 text-xs font-mono font-bold focus:outline-none"
             />
             <button
@@ -1388,17 +1441,17 @@ export function BentoCardWall({
               {importingUrl ? (
                 <>
                   <Loader2 className="w-3 h-3 animate-spin" />
-                  抓取中…
+                  {t('wall.fetching')}
                 </>
               ) : (
-                '抓取入库'
+                t('wall.fetchImport')
               )}
             </button>
           </div>
         </form>
       )}
 
-      {/* Inline Browser-Mode "挂载本地大书/目录" Popover */}
+      {/* Inline Browser-Mode Local Path Popover */}
       {linkPopoverOpen && (
         <form
           onSubmit={(e) => void handleLinkLocalReferenceSubmit(e)}
@@ -1407,12 +1460,12 @@ export function BentoCardWall({
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-black inline-flex items-center gap-1">
               <HardDrive className="w-3.5 h-3.5 shrink-0" />
-              零拷贝直连本机电子书或文件夹
+              {t('wall.linkPopoverTitle')}
             </span>
             <button
               type="button"
               onClick={() => setLinkPopoverOpen(false)}
-              aria-label="关闭挂载面板"
+              aria-label={t('wall.closeLinkPopoverAria')}
               className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
@@ -1426,7 +1479,7 @@ export function BentoCardWall({
               autoFocus
               value={localPathInput}
               onChange={(e) => setLocalPathInput(e.target.value)}
-              placeholder="例如 D:\Books 或 D:\Books\handbook.pdf"
+              placeholder={t('wall.linkPlaceholder')}
               className="flex-1 min-w-0 rounded-lg border-[1.5px] border-current fill-paper px-2.5 py-1.5 text-xs font-mono font-bold focus:outline-none"
             />
             <button
@@ -1434,17 +1487,17 @@ export function BentoCardWall({
               disabled={linkingLocal || !localPathInput.trim()}
               className="ink-btn fill-mint px-3 py-1.5 text-xs font-black shrink-0 cursor-pointer"
             >
-              {linkingLocal ? '挂载中…' : '立即挂载'}
+              {linkingLocal ? t('wall.linking') : t('wall.linkNow')}
             </button>
           </div>
 
           <div className="text-[10px] font-bold opacity-80 leading-snug">
-            [本地直连·零拷贝] 仅记录本机路径，绝不复制大文件；取消挂载只删索引、不删磁盘原文件。
+            {t('wall.linkNotice')}
           </div>
         </form>
       )}
 
-      {/* 2-Tab "+ 充实新卡" Panel (Tab 1: AI Reference Extraction | Tab 2: Manual Creation) */}
+      {/* 2-Tab Card Creator Panel (Tab 1: AI Reference Extraction | Tab 2: Manual Creation) */}
       {createOpen && (
         <div className="ink-box fill-paper p-2.5 flex flex-col gap-2 shrink-0 max-h-[64%] overflow-y-auto ink-scroll">
           {/* Tab Switcher */}
@@ -1459,7 +1512,7 @@ export function BentoCardWall({
               }`}
             >
               <Wand2 className="w-3.5 h-3.5 shrink-0" />
-              AI 从参考资料提取新卡
+              {t('wall.tabAiExtract')}
             </button>
             <button
               type="button"
@@ -1471,7 +1524,7 @@ export function BentoCardWall({
               }`}
             >
               <Plus className="w-3.5 h-3.5 shrink-0" />
-              手动建卡
+              {t('wall.tabManual')}
             </button>
           </div>
 
@@ -1483,7 +1536,10 @@ export function BentoCardWall({
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-black">
-                  1. 勾选要提炼的参考资料 ({selectedRefNames.length}/{references.length})
+                  {t('wall.extractStep1', {
+                    selected: selectedRefNames.length,
+                    total: references.length,
+                  })}
                 </span>
                 <div className="flex items-center gap-1">
                   {desktopMode ? (
@@ -1495,7 +1551,7 @@ export function BentoCardWall({
                         className="px-1.5 py-0.5 rounded-md border border-current fill-cream text-[10px] font-black inline-flex items-center gap-0.5 cursor-pointer"
                       >
                         <HardDrive className="w-2.5 h-2.5" />
-                        添文件
+                        {t('wall.addFilesShort')}
                       </button>
                       <button
                         type="button"
@@ -1504,7 +1560,7 @@ export function BentoCardWall({
                         className="px-1.5 py-0.5 rounded-md border border-current fill-sky text-[10px] font-black inline-flex items-center gap-0.5 cursor-pointer"
                       >
                         <FolderPlus className="w-2.5 h-2.5" />
-                        添目录
+                        {t('wall.addFolderShort')}
                       </button>
                     </>
                   ) : (
@@ -1516,7 +1572,7 @@ export function BentoCardWall({
                         className="px-1.5 py-0.5 rounded-md border border-current fill-sky text-[10px] font-black inline-flex items-center gap-0.5 cursor-pointer"
                       >
                         <Paperclip className="w-2.5 h-2.5" />
-                        上传
+                        {t('wall.uploadShort')}
                       </button>
                       <button
                         type="button"
@@ -1524,7 +1580,7 @@ export function BentoCardWall({
                         className="px-1.5 py-0.5 rounded-md border border-current fill-cream text-[10px] font-black inline-flex items-center gap-0.5 cursor-pointer"
                       >
                         <HardDrive className="w-2.5 h-2.5" />
-                        挂载路径
+                        {t('wall.linkPathShort')}
                       </button>
                     </>
                   )}
@@ -1533,11 +1589,11 @@ export function BentoCardWall({
 
               {references.length === 0 ? (
                 <div className="rounded-xl border-2 border-dashed border-current/45 fill-cream p-3 text-center space-y-1.5">
-                  <div className="text-xs font-black">当前插件还没有参考资料</div>
+                  <div className="text-xs font-black">{t('wall.noRefsTitle')}</div>
                   <p className="text-[11px] font-bold opacity-80">
                     {desktopMode
-                      ? '点击上方「添文件」或「添目录」零拷贝挂载电子书、PDF、HTML 或笔记！'
-                      : '点击上方「上传」或「挂载路径」导入 PDF/EPUB/Word/Excel/HTML 资料！'}
+                      ? t('wall.noRefsDesktop')
+                      : t('wall.noRefsBrowser')}
                   </p>
                 </div>
               ) : (
@@ -1573,7 +1629,9 @@ export function BentoCardWall({
                           </span>
                         </span>
                         <span className="text-[9px] font-black opacity-70 shrink-0">
-                          {ref.source === 'linked' ? '本地直连' : formatFileSize(ref.sizeBytes || ref.size)}
+                          {ref.source === 'linked'
+                            ? t('wall.refLinkedShort')
+                            : formatFileSize(ref.sizeBytes || ref.size)}
                         </span>
                       </label>
                     );
@@ -1583,20 +1641,22 @@ export function BentoCardWall({
 
               <div className="space-y-1">
                 <label className="text-[11px] font-black block">
-                  2. 想重点提炼什么？（可选）
+                  {t('wall.extractStep2')}
                 </label>
                 <input
                   type="text"
                   value={extractFocusPrompt}
                   onChange={(e) => setExtractFocusPrompt(e.target.value)}
-                  placeholder="例如：把第 1 阶段哈希表与双指针拆成 3 张精读卡"
+                  placeholder={t('wall.extractFocusPlaceholder')}
                   className="w-full rounded-lg border-[1.5px] border-current fill-paper px-2.5 py-1.5 text-xs font-bold focus:outline-none"
                 />
               </div>
 
               <div className="flex items-center justify-between gap-2 text-[11px]">
                 <div className="flex items-center gap-1">
-                  <span className="font-black opacity-75">生成数量:</span>
+                  <span className="font-black opacity-75">
+                    {t('wall.extractCountLabel')}
+                  </span>
                   {[2, 3, 4].map((n) => (
                     <button
                       key={n}
@@ -1606,7 +1666,7 @@ export function BentoCardWall({
                         extractMaxCards === n ? 'fill-cream' : 'fill-paper opacity-70'
                       }`}
                     >
-                      {n} 张
+                      {t('wall.extractCountOption', { count: n })}
                     </button>
                   ))}
                 </div>
@@ -1623,7 +1683,9 @@ export function BentoCardWall({
                     }
                     className="text-[11px] font-black underline cursor-pointer"
                   >
-                    {selectedRefNames.length === references.length ? '清空勾选' : '全选资料'}
+                    {selectedRefNames.length === references.length
+                      ? t('wall.clearAll')
+                      : t('wall.selectAll')}
                   </button>
                 )}
               </div>
@@ -1640,7 +1702,7 @@ export function BentoCardWall({
                   onClick={() => setCreateOpen(false)}
                   className="ink-btn fill-paper px-2.5 py-1.5 text-xs font-bold cursor-pointer"
                 >
-                  取消
+                  {t('wall.cancel')}
                 </button>
                 <button
                   type="submit"
@@ -1650,12 +1712,12 @@ export function BentoCardWall({
                   {extracting ? (
                     <>
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      正在读取资料并提炼漫画卡…
+                      {t('wall.extracting')}
                     </>
                   ) : (
                     <>
                       <Sparkles className="w-3.5 h-3.5" />
-                      AI 提取原生漫画卡片
+                      {t('wall.extractSubmit')}
                     </>
                   )}
                 </button>
@@ -1671,10 +1733,10 @@ export function BentoCardWall({
                 <div className="flex items-center gap-1">
                   {(
                     [
-                      { id: 'markdown', label: '精读 MD' },
-                      { id: 'interactive-html', label: '互动卡 HTML' },
-                      { id: 'video-companion', label: '网课伴看' },
-                    ] as Array<{ id: CardRenderKind; label: string }>
+                      { id: 'markdown', labelKey: 'wall.kindMarkdown' },
+                      { id: 'interactive-html', labelKey: 'wall.kindHtml' },
+                      { id: 'video-companion', labelKey: 'wall.kindVideo' },
+                    ] as Array<{ id: CardRenderKind; labelKey: WorkbenchMessageKey }>
                   ).map((item) => (
                     <button
                       key={item.id}
@@ -1684,7 +1746,7 @@ export function BentoCardWall({
                         renderKind === item.id ? 'fill-sky' : 'fill-paper opacity-70'
                       }`}
                     >
-                      {item.label}
+                      {t(item.labelKey)}
                     </button>
                   ))}
                 </div>
@@ -1696,7 +1758,7 @@ export function BentoCardWall({
                     className="px-2 py-0.5 rounded-lg border-[1.5px] border-current fill-mint text-[10px] font-black inline-flex items-center gap-1 cursor-pointer"
                   >
                     <FileCode2 className="w-3 h-3" />
-                    导入 .html 文件
+                    {t('wall.importHtmlFileBtn')}
                   </button>
                 )}
               </div>
@@ -1707,14 +1769,14 @@ export function BentoCardWall({
                   required
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="卡片标题（必填）"
+                  placeholder={t('wall.titlePlaceholder')}
                   className="col-span-2 sm:col-span-1 rounded-lg border-[1.5px] border-current fill-paper px-2 py-1 text-xs font-bold focus:outline-none"
                 />
                 <input
                   type="text"
                   value={tag}
                   onChange={(e) => setTag(e.target.value)}
-                  placeholder="标签，如 核心概念"
+                  placeholder={t('wall.tagPlaceholder')}
                   className="col-span-2 sm:col-span-1 rounded-lg border-[1.5px] border-current fill-paper px-2 py-1 text-xs font-bold focus:outline-none"
                 />
               </div>
@@ -1723,19 +1785,19 @@ export function BentoCardWall({
                 type="text"
                 value={summary}
                 onChange={(e) => setSummary(e.target.value)}
-                placeholder="一句话摘要（显示在 Bento 卡片封面）"
+                placeholder={t('wall.summaryPlaceholder')}
                 className="w-full rounded-lg border-[1.5px] border-current fill-paper px-2 py-1 text-xs font-bold focus:outline-none"
               />
 
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                 <div className="flex items-center gap-1">
-                  <span className="font-black opacity-75">色卡:</span>
+                  <span className="font-black opacity-75">{t('wall.colorLabel')}</span>
                   {ACCENTS.map((a) => (
                     <button
                       key={a.id}
                       type="button"
                       onClick={() => setAccent(a.id)}
-                      title={a.label}
+                      title={t(a.labelKey)}
                       className={`w-5 h-5 rounded-full border-[1.5px] border-current fill-${a.id} cursor-pointer ${
                         accent === a.id ? 'ring-2 ring-current ring-offset-1' : 'opacity-75'
                       }`}
@@ -1746,12 +1808,12 @@ export function BentoCardWall({
                 <select
                   value={bentoSpan}
                   onChange={(e) => setBentoSpan(e.target.value as BentoSpan)}
-                  aria-label="卡片尺寸"
+                  aria-label={t('wall.sizeAria')}
                   className="rounded-lg border-[1.5px] border-current fill-paper px-1.5 py-0.5 text-[11px] font-black"
                 >
                   {SPANS.map((s) => (
                     <option key={s.id} value={s.id}>
-                      {s.label}
+                      {t(s.labelKey)}
                     </option>
                   ))}
                 </select>
@@ -1766,7 +1828,7 @@ export function BentoCardWall({
                     onChange={(e) => setEstimatedMinutes(Number(e.target.value))}
                     className="w-12 rounded-lg border-[1.5px] border-current fill-paper px-1.5 py-0.5 text-[11px] font-black"
                   />
-                  <span>分</span>
+                  <span>{t('wall.minUnit')}</span>
                 </label>
               </div>
 
@@ -1776,8 +1838,8 @@ export function BentoCardWall({
                 rows={renderKind === 'interactive-html' ? 5 : 4}
                 placeholder={
                   renderKind === 'interactive-html'
-                    ? '输入自包含 HTML+CSS+JS，支持 localStorage 自动持久化与 window.LearningBridge?.reportState({ ... })'
-                    : '输入 Markdown 精读正文（支持 ==荧光笔== 高亮、表格、代码块、重点列表）…'
+                    ? t('wall.htmlContentPlaceholder')
+                    : t('wall.mdContentPlaceholder')
                 }
                 className="w-full rounded-lg border-[1.5px] border-current fill-paper p-2 text-xs font-mono leading-relaxed resize-y focus:outline-none"
               />
@@ -1788,14 +1850,14 @@ export function BentoCardWall({
                   onClick={() => setCreateOpen(false)}
                   className="ink-btn fill-paper px-2.5 py-1 text-xs font-bold cursor-pointer"
                 >
-                  取消
+                  {t('wall.cancel')}
                 </button>
                 <button
                   type="submit"
                   disabled={submitting || !title.trim()}
                   className="ink-btn fill-mint px-3 py-1 text-xs font-black disabled:opacity-50 cursor-pointer"
                 >
-                  {submitting ? '保存中…' : '创建并精读'}
+                  {submitting ? t('wall.saving') : t('wall.createAndOpen')}
                 </button>
               </div>
             </form>
@@ -1810,7 +1872,7 @@ export function BentoCardWall({
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="text-[11px] font-black inline-flex items-center gap-1 shrink-0">
                 <FileText className="w-3.5 h-3.5 shrink-0" />
-                参考资料库
+                {t('wall.refLibTitle')}
               </span>
               {references.length > 0 && (
                 <span
@@ -1818,7 +1880,10 @@ export function BentoCardWall({
                     enabledRefCount > 0 ? 'fill-mint' : 'fill-paper opacity-70'
                   }`}
                 >
-                  已启用 {enabledRefCount}/{references.length} 份
+                  {t('wall.refLibActive', {
+                    enabled: enabledRefCount,
+                    total: references.length,
+                  })}
                 </span>
               )}
             </div>
@@ -1829,11 +1894,11 @@ export function BentoCardWall({
                   type="button"
                   disabled={reindexing}
                   onClick={() => void handleReindexLibrary()}
-                  title="重建跨资料全文检索索引（SQLite FTS5 / BM25）"
+                  title={t('wall.reindexTitle')}
                   className="px-1.5 py-0.5 rounded-md border border-current/70 fill-paper hover:bg-[var(--fill-sky)] text-[10px] font-black inline-flex items-center gap-1 cursor-pointer"
                 >
                   <RefreshCw className={`w-2.5 h-2.5 ${reindexing ? 'animate-spin' : ''}`} />
-                  {reindexing ? '索引中…' : '重建全库索引'}
+                  {reindexing ? t('wall.indexing') : t('wall.reindex')}
                 </button>
               )}
             </div>
@@ -1862,7 +1927,7 @@ export function BentoCardWall({
                     )}
                     <span className="font-black truncate">{link.label}</span>
                     <span className="px-1.5 py-0.5 rounded border border-current/60 fill-mint text-[9px] font-black leading-none shrink-0">
-                      [本地直连·零拷贝]
+                      {t('wall.localZeroCopyBadge')}
                     </span>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
@@ -1870,8 +1935,8 @@ export function BentoCardWall({
                       <button
                         type="button"
                         onClick={() => void revealDesktopPath(link.localPath)}
-                        title="在 Windows 资源管理器中定位此文件/目录"
-                        aria-label="在资源管理器中显示"
+                        title={t('wall.revealTitle')}
+                        aria-label={t('wall.revealAria')}
                         className="p-1 rounded-md border border-current/60 fill-paper hover:bg-[var(--fill-sky)] cursor-pointer"
                       >
                         <ExternalLink className="w-2.5 h-2.5" />
@@ -1881,11 +1946,13 @@ export function BentoCardWall({
                       type="button"
                       disabled={unlinkingId === link.id}
                       onClick={() => void handleUnlinkReference(link)}
-                      title="仅取消挂载记录，绝不会删除本地磁盘文件"
+                      title={t('wall.unlinkTitle')}
                       className="px-1.5 py-0.5 rounded-md border border-current/60 fill-paper hover:bg-[var(--fill-coral)] text-[10px] font-black inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
                     >
                       <Unlink className="w-2.5 h-2.5" />
-                      {unlinkingId === link.id ? '移除中…' : '取消挂载'}
+                      {unlinkingId === link.id
+                        ? t('wall.unlinking')
+                        : t('wall.unlink')}
                     </button>
                   </div>
                 </div>
@@ -1900,8 +1967,8 @@ export function BentoCardWall({
                 {references.slice(0, 12).map((ref) => {
                   const refName = ref.name || ref.filename;
                   const isEnabled = ref.enabled !== false;
-                  const webBadge = getWebSourceBadge(ref);
-                  const mediaBadge = getMediaSourceBadge(ref);
+                  const webBadge = getWebSourceBadge(ref, locale);
+                  const mediaBadge = getMediaSourceBadge(ref, locale);
                   return (
                     <label
                       key={ref.id}
@@ -1948,7 +2015,7 @@ export function BentoCardWall({
                           </span>
                         ) : ref.source === 'linked' ? (
                           <span className="px-1 py-0.5 rounded border border-current/45 fill-cream text-[9px] font-black leading-none">
-                            [本地]
+                            {t('wall.localBadge')}
                           </span>
                         ) : (
                           <span className="text-[9px] font-bold opacity-65">
@@ -1961,7 +2028,7 @@ export function BentoCardWall({
                 })}
                 {references.length > 12 && (
                   <div className="text-[10px] font-black opacity-70 px-1">
-                    +{references.length - 12} 份更多资料（均已纳入全库检索）
+                    {t('wall.moreRefs', { count: references.length - 12 })}
                   </div>
                 )}
               </div>
@@ -1973,17 +2040,19 @@ export function BentoCardWall({
                   className="ink-btn fill-lilac flex-1 py-1.5 px-2 text-xs font-black inline-flex items-center justify-center gap-1 cursor-pointer"
                 >
                   <Wand2 className="w-3.5 h-3.5 shrink-0" />
-                  AI 提取原生新卡
+                  {t('wall.extractBtn')}
                 </button>
                 <button
                   type="button"
                   disabled={streamingCardId !== null}
                   onClick={handleAskAgentToDigestRefs}
-                  title="让右侧 Agent 自主调用工具阅读资料并拆解"
+                  title={t('wall.askAgentRefsTitle')}
                   className="ink-btn fill-cream py-1.5 px-2.5 text-xs font-black inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer"
                 >
                   <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                  {streamingCardId !== null ? '研读中…' : '问 Agent'}
+                  {streamingCardId !== null
+                    ? t('wall.readingRefs')
+                    : t('wall.askAgent')}
                 </button>
               </div>
             </>
@@ -2004,13 +2073,13 @@ export function BentoCardWall({
       >
         {sortedCards.length === 0 ? (
           <div className="ink-box fill-paper p-6 text-center space-y-2">
-            <div className="text-sm font-black">还没有知识卡片</div>
+            <div className="text-sm font-black">{t('wall.emptyCards')}</div>
             <button
               type="button"
               onClick={() => openCreatorPanel(references.length > 0 ? 'ai-extract' : 'manual')}
               className="ink-btn fill-mint px-3 py-1.5 text-xs font-black cursor-pointer"
             >
-              ＋ 充实第一张知识卡
+              {t('wall.createFirstCard')}
             </button>
           </div>
         ) : (

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AgentChatRequest,
+  AppLocale,
   KnowledgeCard,
   KnowledgePluginWithCards,
   LearningSkillDefinition,
@@ -32,6 +33,11 @@ import {
 import { listPluginReferences, type ReferenceFileItem } from '../../lib/api';
 import { useOSStore } from '../../store/useOSStore';
 import { SketchMarkdown } from '../common/SketchMarkdown';
+import {
+  tWorkbench,
+  useWorkbenchI18n,
+  type WorkbenchMessageKey,
+} from './workbenchI18n';
 
 interface AgentPaneProps {
   plugin: KnowledgePluginWithCards;
@@ -43,57 +49,88 @@ interface AgentPaneProps {
 
 const REASONING_EFFORT_CYCLE: Array<{
   id: 'low' | 'medium' | 'high';
-  label: string;
-  hint: string;
+  labelKey: WorkbenchMessageKey;
+  hintKey: WorkbenchMessageKey;
   fill: string;
 }> = [
-  { id: 'low', label: '轻', hint: '轻度思考：响应更快、直接简明作答', fill: 'fill-paper' },
-  { id: 'medium', label: '中', hint: '中度思考：平衡速度与深度（默认）', fill: 'fill-cream' },
-  { id: 'high', label: '深', hint: '深度思考：充分推演边界条件与关键步骤', fill: 'fill-lilac' },
+  {
+    id: 'low',
+    labelKey: 'agent.effort.low.label',
+    hintKey: 'agent.effort.low.hint',
+    fill: 'fill-paper',
+  },
+  {
+    id: 'medium',
+    labelKey: 'agent.effort.medium.label',
+    hintKey: 'agent.effort.medium.hint',
+    fill: 'fill-cream',
+  },
+  {
+    id: 'high',
+    labelKey: 'agent.effort.high.label',
+    hintKey: 'agent.effort.high.hint',
+    fill: 'fill-lilac',
+  },
 ];
 
 const MODE_OPTIONS: Array<{
   id: 'explain' | 'socratic' | 'quiz';
-  label: string;
-  hint: string;
+  labelKey: WorkbenchMessageKey;
+  hintKey: WorkbenchMessageKey;
   activeClass: string;
 }> = [
-  { id: 'explain', label: '解释', hint: '直白拆解核心概念', activeClass: 'fill-sky' },
-  { id: 'socratic', label: '启发', hint: '苏格拉底追问引导', activeClass: 'fill-mint' },
-  { id: 'quiz', label: '出题', hint: '生成速测检验题', activeClass: 'fill-cream' },
+  {
+    id: 'explain',
+    labelKey: 'agent.mode.explain.label',
+    hintKey: 'agent.mode.explain.hint',
+    activeClass: 'fill-sky',
+  },
+  {
+    id: 'socratic',
+    labelKey: 'agent.mode.socratic.label',
+    hintKey: 'agent.mode.socratic.hint',
+    activeClass: 'fill-mint',
+  },
+  {
+    id: 'quiz',
+    labelKey: 'agent.mode.quiz.label',
+    hintKey: 'agent.mode.quiz.hint',
+    activeClass: 'fill-cream',
+  },
 ];
 
 const SKILL_CATEGORY_META: Record<
   LearningSkillDefinition['category'],
-  { label: string; fill: string }
+  { labelKey: WorkbenchMessageKey; fill: string }
 > = {
-  create: { label: '创作', fill: 'fill-mint' },
-  drill: { label: '演练', fill: 'fill-cream' },
-  analyze: { label: '深研', fill: 'fill-lilac' },
-  session: { label: '会话', fill: 'fill-paper' },
+  create: { labelKey: 'agent.skillCat.create', fill: 'fill-mint' },
+  drill: { labelKey: 'agent.skillCat.drill', fill: 'fill-cream' },
+  analyze: { labelKey: 'agent.skillCat.analyze', fill: 'fill-lilac' },
+  session: { labelKey: 'agent.skillCat.session', fill: 'fill-paper' },
 };
 
-const TOOL_LABEL_MAP: Record<string, string> = {
-  search_library: '跨库溯源检索',
-  propose_custom_tool: '提议自定义工具',
-  inspect_reference_file: '检索资料',
-  list_reference_files: '查看资料库',
-  create_card: '创建卡片',
-  update_card: '更新卡片',
-  patch_card_html: '热修互动卡片',
-  control_workspace_ui: '操控工作台',
-  update_ui_preferences: '调整阅读外观',
-  inspect_app_diagnostics: '读取诊断日志',
-  create_plan_item: '排入计划',
-  pin_sticky_note: '贴上手账便签',
-  read_card: '精读卡片',
-  list_plugin_cards: '浏览卡片墙',
-  append_video_note: '追加视频重点',
-  vision_bridge: '识图桥接',
+const TOOL_LABEL_KEY_MAP: Record<string, WorkbenchMessageKey> = {
+  search_library: 'agent.tool.search_library',
+  propose_custom_tool: 'agent.tool.propose_custom_tool',
+  inspect_reference_file: 'agent.tool.inspect_reference_file',
+  list_reference_files: 'agent.tool.list_reference_files',
+  create_card: 'agent.tool.create_card',
+  update_card: 'agent.tool.update_card',
+  patch_card_html: 'agent.tool.patch_card_html',
+  control_workspace_ui: 'agent.tool.control_workspace_ui',
+  update_ui_preferences: 'agent.tool.update_ui_preferences',
+  inspect_app_diagnostics: 'agent.tool.inspect_app_diagnostics',
+  create_plan_item: 'agent.tool.create_plan_item',
+  pin_sticky_note: 'agent.tool.pin_sticky_note',
+  read_card: 'agent.tool.read_card',
+  list_plugin_cards: 'agent.tool.list_plugin_cards',
+  append_video_note: 'agent.tool.append_video_note',
+  vision_bridge: 'agent.tool.vision_bridge',
 };
 
-function formatToolLabel(name: string): string {
-  if (TOOL_LABEL_MAP[name]) return TOOL_LABEL_MAP[name];
+function formatToolLabel(name: string, locale: AppLocale): string {
+  const mappedKey = TOOL_LABEL_KEY_MAP[name];
+  if (mappedKey) return tWorkbench(locale, mappedKey);
   if (name.startsWith('mcp__')) {
     const parts = name.split('__').filter(Boolean);
     const toolName =
@@ -165,6 +202,7 @@ export function AgentPane({
   isDropTarget = false,
   compactHeader = false,
 }: AgentPaneProps) {
+  const { locale, t } = useWorkbenchI18n();
   const [mode, setMode] = useState<AgentChatRequest['mode']>('explain');
   const defaultReasoningEffort = useOSStore(
     (s) => s.preferences.defaultReasoningEffort
@@ -312,8 +350,8 @@ export function AgentPane({
   );
 
   const activeModelLabel = useMemo(() => {
-    return settings?.primary?.model || '未配置模型';
-  }, [settings]);
+    return settings?.primary?.model || t('agent.modelUnconfigured');
+  }, [settings, t]);
 
   const handleFeedScroll = () => {
     const el = feedScrollRef.current;
@@ -412,7 +450,7 @@ export function AgentPane({
         kind: 'card',
         id: `card:${card.id}`,
         label: card.title,
-        sublabel: `#${card.tag || '卡片'}`,
+        sublabel: `#${card.tag || t('agent.defaultCardTag')}`,
         card,
       }));
 
@@ -428,7 +466,10 @@ export function AgentPane({
           kind: 'ref',
           id: `ref:${refName}`,
           label: refName,
-          sublabel: r.source === 'linked' ? '本地直连' : '已上传',
+          sublabel:
+            r.source === 'linked'
+              ? t('agent.refLinked')
+              : t('agent.refUploaded'),
           refName,
         };
       });
@@ -442,7 +483,7 @@ export function AgentPane({
       .map((st) => ({
         kind: 'sticky',
         id: `sticky:${st.id}`,
-        label: st.title || '无标题便签',
+        label: st.title || t('agent.untitledSticky'),
         sublabel: st.text.slice(0, 24),
         stickyId: st.id,
       }));
@@ -453,7 +494,7 @@ export function AgentPane({
       stickyOptions,
       flat: [...cardOptions, ...refOptions, ...stickyOptions],
     };
-  }, [plugin.cards, activeCard.id, pluginReferences, stickies, paletteQuery]);
+  }, [plugin.cards, activeCard.id, pluginReferences, stickies, paletteQuery, t]);
 
   const closePalette = () => {
     setManualMenu(null);
@@ -560,7 +601,10 @@ export function AgentPane({
     }
 
     if (!effectiveMessage && resolvedSkill) {
-      effectiveMessage = `${resolvedSkill.command} ${resolvedSkill.name}：请针对当前精读卡片执行该学习技能。`;
+      effectiveMessage = t('agent.skillFallbackMsg', {
+        command: resolvedSkill.command,
+        name: resolvedSkill.name,
+      });
     }
 
     if (!effectiveMessage) return;
@@ -660,15 +704,15 @@ export function AgentPane({
   const quickPrompts = useMemo(() => {
     if (compareCard) {
       return [
-        `对比《${activeCard.title}》与《${compareCard.title}》的核心差异`,
-        '这两张卡在实际场景里怎么组合使用？',
+        t('agent.quickPromptCompare1', {
+          active: activeCard.title,
+          compare: compareCard.title,
+        }),
+        t('agent.quickPromptCompare2'),
       ];
     }
-    return [
-      '用最通俗的例子讲透这张卡核心',
-      '针对这张卡出 2 道容易踩坑的检验题',
-    ];
-  }, [activeCard.title, compareCard]);
+    return [t('agent.quickPrompt1'), t('agent.quickPrompt2')];
+  }, [activeCard.title, compareCard, t]);
 
   const resolvedMentionedStickies = useMemo(
     () =>
@@ -695,7 +739,7 @@ export function AgentPane({
           : typeof res.runResult.stdout === 'string'
             ? res.runResult.stdout
             : JSON.stringify(res.runResult, null, 2)
-        : '工具已批准并加入本地工具库。';
+        : t('agent.proposalApprovedFallback');
       setProposalResults((prev) => [
         ...prev.slice(-3),
         {
@@ -721,7 +765,7 @@ export function AgentPane({
           id: `${proposalId}-${Date.now()}`,
           name: toolName,
           status: 'rejected',
-          output: '已拒绝此自定义工具提议，未执行且未保存。',
+          output: t('agent.proposalRejectedFallback'),
         },
       ]);
     } finally {
@@ -749,21 +793,23 @@ export function AgentPane({
         <button
           type="button"
           onClick={() => setXrayOpen(true)}
-          title="点击打开 X-Ray 面板查看完整工具调用参数与上下文预算"
+          title={t('agent.xrayTitle')}
           className="w-full text-left rounded-xl border-[1.5px] border-dashed border-current/65 bg-[var(--bg-muted)] hover:bg-[var(--fill-cream)] px-2 py-1.5 transition-colors cursor-pointer space-y-1"
         >
           <div className="flex items-center justify-between gap-1.5 text-[10px] font-black">
             <span className="inline-flex items-center gap-1">
               <Wrench className="w-3 h-3 shrink-0" />
               {live
-                ? `Agent 工具执行中 (${activeToolActivities.length})`
-                : `本轮已调用 ${activeToolActivities.length} 个工具`}
+                ? t('agent.toolsRunning', { count: activeToolActivities.length })
+                : t('agent.toolsUsed', { count: activeToolActivities.length })}
             </span>
-            <span className="underline opacity-75 shrink-0">查看 X-Ray</span>
+            <span className="underline opacity-75 shrink-0">
+              {t('agent.openXray')}
+            </span>
           </div>
           <div className="flex flex-wrap items-center gap-1">
             {activeToolActivities.map((act) => {
-              const label = formatToolLabel(act.name);
+              const label = formatToolLabel(act.name, locale);
               const pillFill =
                 act.status === 'running'
                   ? 'fill-cream'
@@ -817,18 +863,18 @@ export function AgentPane({
             {hasTelemetry && (
               <span
                 className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full border-[1.5px] border-current fill-mint text-[10px] font-black shrink-0"
-                title="AI 已同步左侧互动卡片的实时状态"
+                title={t('agent.telemetryTitle')}
               >
                 <Activity className="w-2.5 h-2.5" />
-                互动已连线
+                {t('agent.telemetryBadge')}
               </span>
             )}
             {messages.length > 0 && !isStreamingHere && (
               <button
                 type="button"
                 onClick={() => void clearCardChat(activeCard.id)}
-                title="清空本卡片对话记录 (/clear)"
-                aria-label="清空本卡片对话记录"
+                title={t('agent.clearChatTitle')}
+                aria-label={t('agent.clearChatAria')}
                 className="p-1 rounded-md border border-current/40 fill-paper hover:bg-[var(--fill-coral)] transition-colors cursor-pointer"
               >
                 <Trash2 className="w-3 h-3" />
@@ -847,14 +893,14 @@ export function AgentPane({
               key={opt.id}
               type="button"
               onClick={() => setMode(opt.id)}
-              title={opt.hint}
+              title={t(opt.hintKey)}
               className={`flex-1 py-1 px-1 rounded-lg border-[1.5px] text-[11px] font-black leading-none transition-all cursor-pointer ${
                 active
                   ? `border-current ${opt.activeClass} shadow-[2px_2px_0_var(--shadow-ink)] -translate-y-[1px]`
                   : 'border-current/30 fill-paper opacity-75 hover:opacity-100'
               }`}
             >
-              {opt.label}
+              {t(opt.labelKey)}
             </button>
           );
         })}
@@ -865,7 +911,7 @@ export function AgentPane({
         <button
           type="button"
           onClick={() => setStrictGrounding((v) => !v)}
-          title="严格溯源模式：仅基于已启用参考资料回答并附 [n: 来源 · 位置] 引用标记"
+          title={t('agent.strictGroundingTitle')}
           className={`px-2 py-0.5 rounded-full border-[1.5px] text-[10.5px] font-black inline-flex items-center gap-1 transition-all cursor-pointer ${
             strictGrounding
               ? 'border-current fill-mint shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
@@ -873,13 +919,16 @@ export function AgentPane({
           }`}
         >
           <ShieldCheck className="w-3 h-3 shrink-0" />
-          仅据资料库作答
+          {t('agent.strictGrounding')}
         </button>
 
         <span className="text-[10px] font-bold opacity-70 truncate">
           {pluginReferences.length > 0
-            ? `已启用资料 ${enabledRefNames.length}/${pluginReferences.length}`
-            : '可在右侧导入资料'}
+            ? t('agent.sourcesActiveCount', {
+                enabled: enabledRefNames.length,
+                total: pluginReferences.length,
+              })
+            : t('agent.importSourcesHint')}
         </span>
       </div>
 
@@ -893,11 +942,22 @@ export function AgentPane({
           <div className="space-y-2.5 min-w-0">
             <div className="bubble-agent p-2.5 text-xs leading-relaxed break-words">
               <div className="font-black mb-1">
-                你好！我是你的{plugin.tutorPersona}
+                {t('agent.welcomeTitle', { persona: plugin.tutorPersona })}
               </div>
               <p className="font-medium opacity-90">
-                当前正在精读 <span className="hl-yellow font-black px-0.5">《{activeCard.title}》</span>。
-                输入 <span className="font-mono font-black">/</span> 唤出学习技能（如 <span className="font-mono font-bold">/card</span>、<span className="font-mono font-bold">/feynman</span>），输入 <span className="font-mono font-black">@</span> 引用卡片、大书资料或便签！
+                {t('agent.welcomePrefix')}
+                <span className="hl-yellow font-black px-0.5">
+                  {t('agent.welcomeCardWrap', { title: activeCard.title })}
+                </span>
+                {t('agent.welcomeMid1')}
+                <span className="font-mono font-black">/</span>
+                {t('agent.welcomeMid2')}
+                <span className="font-mono font-bold">/card</span>
+                {t('agent.welcomeMid3')}
+                <span className="font-mono font-bold">/feynman</span>
+                {t('agent.welcomeMid4')}
+                <span className="font-mono font-black">@</span>
+                {t('agent.welcomeSuffix')}
               </p>
             </div>
 
@@ -928,7 +988,9 @@ export function AgentPane({
                   {msg.comparedCardTitle && (
                     <span className="mb-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-current/50 fill-lilac text-[10px] font-black max-w-full">
                       <Link2 className="w-2.5 h-2.5 shrink-0" />
-                      <span className="truncate">联动《{msg.comparedCardTitle}》</span>
+                      <span className="truncate">
+                        {t('agent.comparingCard', { title: msg.comparedCardTitle })}
+                      </span>
                     </span>
                   )}
                   <div
@@ -977,7 +1039,7 @@ export function AgentPane({
                     <div className="min-w-0">
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-current fill-coral text-[10px] font-black mb-1">
                         <ShieldAlert className="w-3 h-3 shrink-0" />
-                        需人工确认 · 自定义 Python 工具
+                        {t('agent.proposalBadge')}
                       </span>
                       <div className="font-mono text-xs font-black break-all">
                         {proposal.name}
@@ -991,7 +1053,9 @@ export function AgentPane({
 
                   {proposal.allowedPaths && proposal.allowedPaths.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1">
-                      <span className="text-[10px] font-black opacity-75">声明路径:</span>
+                      <span className="text-[10px] font-black opacity-75">
+                        {t('agent.proposalPaths')}
+                      </span>
                       {proposal.allowedPaths.map((p) => (
                         <span
                           key={p}
@@ -1006,7 +1070,7 @@ export function AgentPane({
 
                   {hasWarnings ? (
                     <div className="rounded-lg border-[1.5px] border-current fill-coral p-2 space-y-0.5 text-[10.5px] font-extrabold">
-                      <div className="font-black">安全检查提示：</div>
+                      <div className="font-black">{t('agent.proposalWarnings')}</div>
                       {proposal.safetyWarnings.map((w, idx) => (
                         <div key={idx} className="leading-snug">
                           • {w}
@@ -1016,7 +1080,7 @@ export function AgentPane({
                   ) : (
                     <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-current/60 fill-mint text-[10px] font-black">
                       <ShieldCheck className="w-3 h-3 shrink-0" />
-                      静态检查通过 · 隔离无密钥子进程运行（15 秒超时）
+                      {t('agent.proposalStaticOk')}
                     </div>
                   )}
 
@@ -1033,7 +1097,9 @@ export function AgentPane({
                     >
                       <span className="inline-flex items-center gap-1">
                         <Code2 className="w-3 h-3" />
-                        {codeOpen ? '收起 Python 源码' : '展开查看完整 Python 源码'}
+                        {codeOpen
+                          ? t('agent.proposalHideCode')
+                          : t('agent.proposalShowCode')}
                       </span>
                       {codeOpen ? (
                         <ChevronUp className="w-3 h-3" />
@@ -1057,7 +1123,7 @@ export function AgentPane({
                       }
                       className="ink-btn fill-paper px-2.5 py-1 text-[11px] font-black cursor-pointer"
                     >
-                      拒绝
+                      {t('agent.proposalReject')}
                     </button>
                     <button
                       type="button"
@@ -1070,12 +1136,12 @@ export function AgentPane({
                       {isActing ? (
                         <>
                           <Loader2 className="w-3 h-3 animate-spin" />
-                          执行中…
+                          {t('agent.proposalRunning')}
                         </>
                       ) : (
                         <>
                           <CheckCircle2 className="w-3 h-3" />
-                          批准运行并加入工具库
+                          {t('agent.proposalApprove')}
                         </>
                       )}
                     </button>
@@ -1098,7 +1164,9 @@ export function AgentPane({
               >
                 <div className="flex items-center justify-between gap-1.5 font-black">
                   <span className="truncate font-mono">
-                    {res.status === 'approved' ? '✓ 已批准运行：' : '已拒绝：'}
+                    {res.status === 'approved'
+                      ? t('agent.proposalApprovedPrefix')
+                      : t('agent.proposalRejectedPrefix')}
                     {res.name}
                   </span>
                   <button
@@ -1106,7 +1174,7 @@ export function AgentPane({
                     onClick={() =>
                       setProposalResults((prev) => prev.filter((item) => item.id !== res.id))
                     }
-                    aria-label="关闭结果提示"
+                    aria-label={t('agent.proposalDismissAria')}
                     className="p-0.5 rounded hover:bg-black/10 cursor-pointer shrink-0"
                   >
                     <X className="w-3 h-3" />
@@ -1135,7 +1203,7 @@ export function AgentPane({
                   <span className="w-1.5 h-1.5 rounded-full bg-current animate-bounce" />
                   <span className="w-1.5 h-1.5 rounded-full bg-current animate-bounce [animation-delay:120ms]" />
                   <span className="w-1.5 h-1.5 rounded-full bg-current animate-bounce [animation-delay:240ms]" />
-                  <span className="ml-1">思考中…</span>
+                  <span className="ml-1">{t('agent.thinking')}</span>
                 </span>
               )}
             </div>
@@ -1153,13 +1221,13 @@ export function AgentPane({
             <div className="px-2.5 py-1.5 border-b-[1.5px] border-current/25 fill-cream flex items-center justify-between text-[10px] font-black">
               <span className="inline-flex items-center gap-1">
                 <Slash className="w-3 h-3" />
-                学习技能指令（↑↓ 选择 · Enter/Tab 确认 · Esc 关闭）
+                {t('agent.slashHeader')}
               </span>
               <button
                 type="button"
                 onClick={closePalette}
                 className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
-                aria-label="关闭技能面板"
+                aria-label={t('agent.closeSlashAria')}
               >
                 <X className="w-3 h-3" />
               </button>
@@ -1167,7 +1235,7 @@ export function AgentPane({
             <div className="max-h-[220px] overflow-y-auto ink-scroll p-1 space-y-0.5">
               {filteredSkills.length === 0 ? (
                 <div className="px-2.5 py-3 text-center text-[11px] font-bold opacity-70">
-                  没有匹配的学习技能
+                  {t('agent.slashEmpty')}
                 </div>
               ) : (
                 filteredSkills.map((skill, idx) => {
@@ -1202,7 +1270,7 @@ export function AgentPane({
                       <span
                         className={`px-1.5 py-0.5 rounded border border-current/50 text-[9px] font-black shrink-0 ${cat.fill}`}
                       >
-                        {cat.label}
+                        {t(cat.labelKey)}
                       </span>
                     </button>
                   );
@@ -1218,13 +1286,13 @@ export function AgentPane({
             <div className="px-2.5 py-1.5 border-b-[1.5px] border-current/25 fill-sky flex items-center justify-between text-[10px] font-black">
               <span className="inline-flex items-center gap-1">
                 <AtSign className="w-3 h-3" />
-                引用上下文（卡片 / 参考资料 / 便签）
+                {t('agent.mentionHeader')}
               </span>
               <button
                 type="button"
                 onClick={closePalette}
                 className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
-                aria-label="关闭引用面板"
+                aria-label={t('agent.closeMentionAria')}
               >
                 <X className="w-3 h-3" />
               </button>
@@ -1232,7 +1300,7 @@ export function AgentPane({
             <div className="max-h-[240px] overflow-y-auto ink-scroll p-1 space-y-1.5">
               {mentionSections.flat.length === 0 ? (
                 <div className="px-2.5 py-3 text-center text-[11px] font-bold opacity-70">
-                  暂无可引用的匹配项
+                  {t('agent.mentionEmpty')}
                 </div>
               ) : (
                 <>
@@ -1240,7 +1308,7 @@ export function AgentPane({
                     <div className="space-y-0.5">
                       <div className="px-2 py-0.5 text-[10px] font-black opacity-65 inline-flex items-center gap-1">
                         <BookOpen className="w-3 h-3" />
-                        本学科卡片
+                        {t('agent.sectionCards')}
                       </div>
                       {mentionSections.cardOptions.map((opt) => {
                         const flatIdx = mentionSections.flat.indexOf(opt);
@@ -1274,7 +1342,7 @@ export function AgentPane({
                     <div className="space-y-0.5">
                       <div className="px-2 py-0.5 text-[10px] font-black opacity-65 inline-flex items-center gap-1">
                         <FileText className="w-3 h-3" />
-                        参考资料
+                        {t('agent.sectionRefs')}
                       </div>
                       {mentionSections.refOptions.map((opt) => {
                         const flatIdx = mentionSections.flat.indexOf(opt);
@@ -1308,7 +1376,7 @@ export function AgentPane({
                     <div className="space-y-0.5">
                       <div className="px-2 py-0.5 text-[10px] font-black opacity-65 inline-flex items-center gap-1">
                         <StickyNoteIcon className="w-3 h-3" />
-                        手账便签
+                        {t('agent.sectionStickies')}
                       </div>
                       {mentionSections.stickyOptions.map((opt) => {
                         const flatIdx = mentionSections.flat.indexOf(opt);
@@ -1353,7 +1421,7 @@ export function AgentPane({
                 <button
                   type="button"
                   onClick={() => setActiveSkill(null)}
-                  aria-label="移除技能"
+                  aria-label={t('agent.removeSkillAria')}
                   className="hover:opacity-100 opacity-75 cursor-pointer shrink-0"
                 >
                   <X className="w-2.5 h-2.5" />
@@ -1364,11 +1432,13 @@ export function AgentPane({
             {compareCard && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border-[1.5px] border-current fill-sky text-[10.5px] font-black max-w-[210px]">
                 <Link2 className="w-2.5 h-2.5 shrink-0" />
-                <span className="truncate">@卡片: {compareCard.title}</span>
+                <span className="truncate">
+                  {t('agent.chipCard', { title: compareCard.title })}
+                </span>
                 <button
                   type="button"
                   onClick={() => setCompareCard(null)}
-                  aria-label="移除对比卡片"
+                  aria-label={t('agent.removeCompareAria')}
                   className="hover:opacity-100 opacity-75 cursor-pointer shrink-0"
                 >
                   <X className="w-2.5 h-2.5" />
@@ -1382,13 +1452,15 @@ export function AgentPane({
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border-[1.5px] border-current fill-cream text-[10.5px] font-black max-w-[210px]"
               >
                 <FileText className="w-2.5 h-2.5 shrink-0" />
-                <span className="truncate">@资料: {refName}</span>
+                <span className="truncate">
+                  {t('agent.chipRef', { name: refName })}
+                </span>
                 <button
                   type="button"
                   onClick={() =>
                     setMentionedRefNames((prev) => prev.filter((n) => n !== refName))
                   }
-                  aria-label="移除引用资料"
+                  aria-label={t('agent.removeRefAria')}
                   className="hover:opacity-100 opacity-75 cursor-pointer shrink-0"
                 >
                   <X className="w-2.5 h-2.5" />
@@ -1402,13 +1474,15 @@ export function AgentPane({
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border-[1.5px] border-current fill-mint text-[10.5px] font-black max-w-[190px]"
               >
                 <StickyNoteIcon className="w-2.5 h-2.5 shrink-0" />
-                <span className="truncate">@便签: {st.title}</span>
+                <span className="truncate">
+                  {t('agent.chipSticky', { title: st.title })}
+                </span>
                 <button
                   type="button"
                   onClick={() =>
                     setMentionedStickyIds((prev) => prev.filter((id) => id !== st.id))
                   }
-                  aria-label="移除引用便签"
+                  aria-label={t('agent.removeStickyAria')}
                   className="hover:opacity-100 opacity-75 cursor-pointer shrink-0"
                 >
                   <X className="w-2.5 h-2.5" />
@@ -1426,8 +1500,8 @@ export function AgentPane({
             </span>
             <span className="text-[10px] font-bold opacity-65 truncate">
               {isStreamingHere
-                ? 'Esc 停止 · Enter 插话改向'
-                : 'Enter 发送 · Shift+Enter 换行'}
+                ? t('agent.dockHintStreaming')
+                : t('agent.dockHintIdle')}
             </span>
           </div>
 
@@ -1451,10 +1525,10 @@ export function AgentPane({
               rows={2}
               placeholder={
                 isStreamingHere
-                  ? '生成中可直接插话，按 Enter 立即打断并改向…'
+                  ? t('agent.placeholderStreaming')
                   : activeSkill
-                    ? `补充「${activeSkill.name}」要求，或直接按 Enter 执行…`
-                    : '输入提问，/ 唤出技能，@ 引用卡片/资料/便签…'
+                    ? t('agent.placeholderSkill', { name: activeSkill.name })
+                    : t('agent.placeholderDefault')
               }
               className="w-full min-w-0 bg-transparent text-xs font-bold leading-snug resize-none focus:outline-none max-h-28"
             />
@@ -1469,13 +1543,13 @@ export function AgentPane({
                   setManualMenu((curr) => (curr === 'slash' ? null : 'slash'));
                   textareaRef.current?.focus();
                 }}
-                title="打开学习技能菜单 (/)"
+                title={t('agent.skillsBtnTitle')}
                 className={`px-2 py-1 rounded-lg border-[1.5px] border-current text-[11px] font-black inline-flex items-center gap-0.5 cursor-pointer ${
                   activePaletteKind === 'slash' ? 'fill-cream' : 'fill-paper hover:bg-[var(--fill-cream)]'
                 }`}
               >
                 <Slash className="w-3 h-3" />
-                技能
+                {t('agent.skillsBtn')}
               </button>
               <button
                 type="button"
@@ -1483,21 +1557,23 @@ export function AgentPane({
                   setManualMenu((curr) => (curr === 'mention' ? null : 'mention'));
                   textareaRef.current?.focus();
                 }}
-                title="引用本学科卡片、参考资料或手账便签 (@)"
+                title={t('agent.mentionBtnTitle')}
                 className={`px-2 py-1 rounded-lg border-[1.5px] border-current text-[11px] font-black inline-flex items-center gap-0.5 cursor-pointer ${
                   activePaletteKind === 'mention' ? 'fill-sky' : 'fill-paper hover:bg-[var(--fill-sky)]'
                 }`}
               >
                 <AtSign className="w-3 h-3" />
-                引用
+                {t('agent.mentionBtn')}
               </button>
               <button
                 type="button"
                 onClick={cycleReasoningEffort}
-                title={`${currentEffortMeta.hint}（点击在 轻 / 中 / 深 之间切换）`}
+                title={t('agent.effortTooltip', {
+                  hint: t(currentEffortMeta.hintKey),
+                })}
                 className={`px-2 py-1 rounded-lg border-[1.5px] border-current text-[11px] font-black inline-flex items-center gap-0.5 cursor-pointer ${currentEffortMeta.fill}`}
               >
-                思考: {currentEffortMeta.label}
+                {t('agent.effortPill', { label: t(currentEffortMeta.labelKey) })}
               </button>
             </div>
 
@@ -1507,21 +1583,21 @@ export function AgentPane({
                   <button
                     type="button"
                     onClick={() => abortAgentStream('stop')}
-                    title="立即停止当前生成 (Esc)"
+                    title={t('agent.stopTitle')}
                     className="px-2 py-1 rounded-lg border-2 border-[#1E1D1B] bg-[#C82829] text-white text-[11px] font-black inline-flex items-center gap-1 shadow-[2px_2px_0_var(--shadow-ink)] hover:brightness-110 cursor-pointer"
                   >
                     <Square className="w-2.5 h-2.5 fill-current" />
-                    停止 (Esc)
+                    {t('agent.stopBtn')}
                   </button>
                   {hasDraftToSend && (
                     <button
                       type="button"
                       onClick={() => handleSend()}
-                      title="打断当前生成并按新方向继续 (Enter)"
+                      title={t('agent.steerTitle')}
                       className="ink-btn fill-coral px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
                     >
                       <CornerDownLeft className="w-3 h-3" />
-                      插话改向
+                      {t('agent.steerBtn')}
                     </button>
                   )}
                 </>
@@ -1530,11 +1606,11 @@ export function AgentPane({
                   type="button"
                   onClick={() => handleSend()}
                   disabled={!hasDraftToSend}
-                  aria-label="发送给 Agent"
+                  aria-label={t('agent.sendAria')}
                   className="ink-btn fill-sky px-2.5 py-1 text-[11px] font-black inline-flex items-center gap-1 disabled:opacity-45 cursor-pointer"
                 >
                   <Send className="w-3 h-3" />
-                  发送
+                  {t('agent.sendBtn')}
                 </button>
               )}
             </div>
@@ -1552,9 +1628,9 @@ export function AgentPane({
         >
           <div className="ink-card fill-paper px-3 py-2 flex flex-col items-center gap-1">
             <Link2 className="w-5 h-5" />
-            <span className="text-xs font-black">松手拖入 Agent</span>
+            <span className="text-xs font-black">{t('agent.dropTitle')}</span>
             <span className="text-[11px] font-bold opacity-80">
-              立即与当前卡片跨卡联动对比！
+              {t('agent.dropDesc')}
             </span>
           </div>
         </div>

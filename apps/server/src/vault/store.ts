@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createEmptyCard, fsrs, Rating, State, type Card, type Grade } from 'ts-fsrs';
 import type {
+  AppLocale,
   AppSettings,
   CardRevision,
   ChatMessage,
@@ -25,7 +26,7 @@ import type {
   TranscriptionConfig,
   UIPreferences,
 } from '@learning-os/shared';
-import { createSeedData } from '../data/seed.js';
+import { createStarterSeed } from '../data/seed.js';
 
 export interface VaultStoreOptions {
   vaultDir?: string;
@@ -220,12 +221,17 @@ const MAX_DIAGNOSTIC_ERRORS = 50;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
 const DEFAULT_UI_PREFERENCES: UIPreferences = {
+  locale: 'zh-CN',
   fontScale: 1,
   lineHeight: 1.7,
   paperTint: 'warm',
   highlightYellow: '#FDE68A',
   defaultReasoningEffort: 'medium',
 };
+
+function isAppLocale(value: unknown): value is AppLocale {
+  return value === 'zh-CN' || value === 'en';
+}
 
 function isPaperTint(value: unknown): value is UIPreferences['paperTint'] {
   return value === 'warm' || value === 'ivory' || value === 'sage' || value === 'cool';
@@ -243,6 +249,11 @@ function normalizeUiPreferences(
   raw: Partial<UIPreferences> | null | undefined,
   base: UIPreferences = DEFAULT_UI_PREFERENCES,
 ): UIPreferences {
+  const locale: AppLocale = isAppLocale(raw?.locale)
+    ? raw.locale
+    : isAppLocale(base.locale)
+      ? base.locale
+      : 'zh-CN';
   const fontScale =
     typeof raw?.fontScale === 'number' && Number.isFinite(raw.fontScale)
       ? clampRounded(raw.fontScale, 0.85, 1.35)
@@ -261,6 +272,7 @@ function normalizeUiPreferences(
     : base.defaultReasoningEffort;
 
   return {
+    locale,
     fontScale,
     lineHeight,
     paperTint,
@@ -755,7 +767,7 @@ export class VaultStore {
     this.initialized = true;
   }
 
-  seedDemoWorkspace(): {
+  seedDemoWorkspace(locale: AppLocale = 'zh-CN'): {
     plugins: KnowledgePluginWithCards[];
     plans: StudyPlanItem[];
     stickies: StickyNote[];
@@ -765,7 +777,7 @@ export class VaultStore {
       this.initSqlite();
     }
 
-    const seed = createSeedData();
+    const seed = createStarterSeed(isAppLocale(locale) ? locale : 'zh-CN');
     for (const plugin of seed.plugins) {
       const { cards, ...manifest } = plugin;
       const manifestPath = this.pluginManifestPath(manifest.id);

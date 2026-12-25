@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type {
   AccentToken,
   AgentChatRequest,
+  AppLocale,
   AppSettings,
   BentoSpan,
   ChatMessage,
@@ -288,12 +289,15 @@ export async function runAgentLoop(
     throw new Error(`Card not found: ${req.cardId} in plugin ${req.pluginId}`);
   }
 
+  const effectiveLocale: AppLocale =
+    req.locale ?? store.getPreferences().locale ?? 'zh-CN';
+
   const compareCard = req.compareCardId
     ? findCardAcrossPlugins(store, req.pluginId, req.compareCardId)
     : null;
 
   const activeSkill = req.skillCommand
-    ? skillRegistry.resolveSkill(req.skillCommand, store.getVaultDir())
+    ? skillRegistry.resolveSkill(req.skillCommand, store.getVaultDir(), effectiveLocale)
     : null;
   const effectiveMode: AgentChatRequest['mode'] = activeSkill?.preferredMode ?? req.mode;
 
@@ -418,6 +422,7 @@ export async function runAgentLoop(
     history: priorHistory,
     userMessage: req.message,
     mode: effectiveMode,
+    locale: effectiveLocale,
     reasoningEffort: req.reasoningEffort,
     widgetTelemetry: req.widgetTelemetry,
     videoTimestampSec: req.videoTimestampSec,
@@ -657,6 +662,7 @@ function buildOSWorkspaceSnapshot(
   store: VaultStore,
   req: OSCommandRequest,
   activeSkill: LearningSkillDefinition | null,
+  locale: AppLocale = 'zh-CN',
 ): { snapshot: string; sourceSticky: StickyNote | null } {
   const plugins = store.listPlugins();
   const plans = store.listPlans();
@@ -664,6 +670,12 @@ function buildOSWorkspaceSnapshot(
   const sourceSticky = req.stickyId ? stickies.find((s) => s.id === req.stickyId) ?? null : null;
 
   const parts: string[] = [];
+
+  if (locale === 'en') {
+    parts.push(
+      '[Response Language] The workspace UI is set to English. Reply concisely in clear English unless the user explicitly writes in another language.',
+    );
+  }
 
   if (req.mode === 'reasoner' || activeSkill?.preferredMode === 'reasoner') {
     parts.push(
@@ -797,8 +809,10 @@ export async function runOSHarnessLoop(
   };
 
   const settings = store.getSettings();
+  const effectiveLocale: AppLocale =
+    req.locale ?? store.getPreferences().locale ?? 'zh-CN';
   const activeSkill = req.skillCommand
-    ? skillRegistry.resolveSkill(req.skillCommand, store.getVaultDir())
+    ? skillRegistry.resolveSkill(req.skillCommand, store.getVaultDir(), effectiveLocale)
     : null;
   const wantReasoner = req.mode === 'reasoner' || activeSkill?.preferredMode === 'reasoner';
   const sessionId = req.stickyId || req.pluginId || 'os-home';
@@ -814,7 +828,12 @@ export async function runOSHarnessLoop(
   const modelUsed = resolved ? `${resolved.provider}/${resolved.modelName}` : 'offline-demo-simulator';
 
   const systemPrefix = buildStableOSHarnessSystemPrefix();
-  const { snapshot, sourceSticky } = buildOSWorkspaceSnapshot(store, req, activeSkill);
+  const { snapshot, sourceSticky } = buildOSWorkspaceSnapshot(
+    store,
+    req,
+    activeSkill,
+    effectiveLocale,
+  );
 
   await emitTrace({
     type: 'loop_start',
@@ -1120,9 +1139,115 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function buildInteractiveStarterHtml(topic: string, goal: string): string {
+function buildInteractiveStarterHtml(
+  topic: string,
+  goal: string,
+  locale: AppLocale = 'zh-CN',
+): string {
   const safeTopic = escapeHtml(topic);
   const safeGoal = escapeHtml(goal);
+  if (locale === 'en') {
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 14px; background: #FAF6EC; color: #1E1D1B;
+    font-family: Inter, "Segoe UI", system-ui, sans-serif;
+  }
+  .panel {
+    background: #FFFDF7; border: 2px solid #1E1D1B; border-radius: 12px;
+    padding: 14px; box-shadow: 3px 3px 0 #1E1D1B;
+  }
+  h2 { margin: 0 0 6px; font-size: 16px; font-weight: 900; }
+  .sub { font-size: 13px; color: #4A4741; margin: 0 0 12px; }
+  .row { display: grid; gap: 10px; margin-bottom: 12px; }
+  label { display: flex; justify-content: space-between; font-size: 13px; font-weight: 800; }
+  input[type=range] { width: 100%; accent-color: #1E1D1B; cursor: pointer; }
+  .meter {
+    display: flex; align-items: center; justify-content: space-between;
+    background: #D4ECFD; border: 2px solid #1E1D1B; border-radius: 10px;
+    padding: 10px 12px; box-shadow: 2px 2px 0 #1E1D1B;
+  }
+  .score { font-size: 22px; font-weight: 900; }
+  .badge {
+    display: inline-block; padding: 3px 8px; border: 2px solid #1E1D1B;
+    border-radius: 999px; font-size: 12px; font-weight: 800; background: #FDF0C4;
+  }
+  .btns { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  button {
+    border: 2px solid #1E1D1B; border-radius: 8px; background: #D4F3E4;
+    padding: 6px 10px; font-size: 13px; font-weight: 800; cursor: pointer;
+    box-shadow: 2px 2px 0 #1E1D1B;
+  }
+  button:active { transform: translate(1px,1px); box-shadow: 1px 1px 0 #1E1D1B; }
+</style>
+</head>
+<body>
+  <div class="panel">
+    <h2>${safeTopic} · Mastery Check</h2>
+    <p class="sub">Goal: ${safeGoal} — adjust sliders to share your current level with the AI tutor.</p>
+    <div class="row">
+      <div>
+        <label><span>Conceptual Intuition</span><span id="v1">60%</span></label>
+        <input id="s1" type="range" min="0" max="100" value="60" />
+      </div>
+      <div>
+        <label><span>Hands-on Practice</span><span id="v2">45%</span></label>
+        <input id="s2" type="range" min="0" max="100" value="45" />
+      </div>
+      <div>
+        <label><span>Transfer & Edge Cases</span><span id="v3">35%</span></label>
+        <input id="s3" type="range" min="0" max="100" value="35" />
+      </div>
+    </div>
+    <div class="meter">
+      <div>
+        <div style="font-size:12px;font-weight:800;">Mastery Index</div>
+        <div id="stage" class="badge">Building Foundations</div>
+      </div>
+      <div id="score" class="score">47 / 100</div>
+    </div>
+    <div class="btns">
+      <button type="button" onclick="preset(30,25,20)">Starter</button>
+      <button type="button" onclick="preset(75,65,55)">Practicing</button>
+      <button type="button" onclick="preset(92,88,85)">Ready to Teach</button>
+    </div>
+  </div>
+  <script>
+    const s1 = document.getElementById('s1');
+    const s2 = document.getElementById('s2');
+    const s3 = document.getElementById('s3');
+    function update() {
+      const a = Number(s1.value), b = Number(s2.value), c = Number(s3.value);
+      document.getElementById('v1').textContent = a + '%';
+      document.getElementById('v2').textContent = b + '%';
+      document.getElementById('v3').textContent = c + '%';
+      const total = Math.round(a * 0.35 + b * 0.4 + c * 0.25);
+      document.getElementById('score').textContent = total + ' / 100';
+      const stage = total < 45 ? 'Early Exploration' : total < 75 ? 'Building Foundations' : 'Fluent Mastery';
+      document.getElementById('stage').textContent = stage;
+      const bottleneck = a <= b && a <= c ? 'Conceptual Intuition' : b <= a && b <= c ? 'Hands-on Practice' : 'Transfer & Edge Cases';
+      window.LearningBridge?.reportState({
+        topic: ${JSON.stringify(topic)},
+        intuitionPct: a,
+        practicePct: b,
+        transferPct: c,
+        masteryScore: total,
+        stage,
+        bottleneck
+      });
+    }
+    function preset(a, b, c) { s1.value = a; s2.value = b; s3.value = c; update(); }
+    [s1, s2, s3].forEach((el) => el.addEventListener('input', update));
+    update();
+  </script>
+</body>
+</html>`;
+  }
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -1225,11 +1350,137 @@ function buildInteractiveStarterHtml(topic: string, goal: string): string {
 </html>`;
 }
 
-function buildFallbackForgedPlugin(req: ForgePluginRequest): z.infer<typeof forgedPluginSchema> {
+function buildFallbackForgedPlugin(
+  req: ForgePluginRequest,
+  locale: AppLocale = 'zh-CN',
+): z.infer<typeof forgedPluginSchema> {
   const topic = req.topic.trim();
-  const goal = req.goal?.trim() || `建立 ${topic} 的系统框架并能独立解决实战问题`;
   const dailyMin = Math.max(10, Math.min(120, req.dailyMinutes || 20));
   const { icon, accent } = inferIconAndAccent(topic, req.icon);
+
+  if (locale === 'en') {
+    const goal =
+      req.goal?.trim() ||
+      `Build a clear mental model of ${topic} and apply it independently`;
+    const shortName = topic.length <= 12 ? topic : topic.slice(0, 12).trim();
+    return {
+      name: topic,
+      shortName,
+      tagline: goal,
+      icon,
+      accent,
+      tutorPersona: `${topic} Study Tutor`,
+      systemPrompt: `You are a clear, practical tutor for "${topic}". Goal: ${goal}. Explain with intuitive analogies, concrete mechanics, edge cases, and brief drills.`,
+      cards: [
+        {
+          title: `${topic} Overview Map`,
+          tag: 'Overview',
+          bentoSpan: 'feature',
+          accent,
+          estimatedMinutes: 6,
+          summary: `Connect the core concepts, key variables, and practical boundaries of ${topic}.`,
+          renderKind: 'markdown',
+          content: [
+            `# ${topic} Overview Map`,
+            '',
+            `> **Goal**: ${goal}`,
+            '',
+            '## 1. Core Pillars',
+            `- ==Core vocabulary & invariants== so you can read primary materials quickly.`,
+            `- ==Causal levers & trade-offs== so you can predict what breaks when constraints shift.`,
+            `- ==Real-world boundary cases== so theory translates cleanly into practice.`,
+            '',
+            '## 2. Suggested Flow',
+            `- Open **${topic} Mastery Check** to calibrate your current baseline.`,
+            `- Drag **Common Pitfalls** onto the AI tutor pane to compare concepts side by side.`,
+          ].join('\n'),
+        },
+        {
+          title: `${topic} Mastery Check`,
+          tag: 'Interactive',
+          bentoSpan: 'wide',
+          accent: 'mint',
+          estimatedMinutes: 5,
+          summary: `Interactive slider widget to gauge intuition, practice, and transfer and share state with the AI tutor.`,
+          renderKind: 'interactive-html',
+          content: buildInteractiveStarterHtml(topic, goal, 'en'),
+        },
+        {
+          title: `${topic} Common Pitfalls`,
+          tag: 'Pitfalls',
+          bentoSpan: 'tall',
+          accent: 'coral',
+          estimatedMinutes: 7,
+          summary: `Three recurring traps beginners hit when learning ${topic} and how to avoid them.`,
+          renderKind: 'markdown',
+          content: [
+            `# ${topic} Common Pitfalls`,
+            '',
+            '## Trap 1: Memorizing definitions without failure modes',
+            '- Always pair every concept with ==one counterexample where it breaks==.',
+            '',
+            '## Trap 2: Optimizing locally while missing system trade-offs',
+            '- Drag two related cards into the AI chat to map their trade-offs explicitly.',
+            '',
+            '## Trap 3: Passive reading without retrieval',
+            '- Close the card, explain the mechanism in 3 plain sentences, and highlight any gap.',
+          ].join('\n'),
+        },
+        {
+          title: `${topic} Practice Checklist`,
+          tag: 'Practice',
+          bentoSpan: 'square',
+          accent: 'cream',
+          estimatedMinutes: 6,
+          summary: `A 4-step workflow to apply ${topic} on a concrete problem from start to finish.`,
+          renderKind: 'markdown',
+          content: [
+            `# ${topic} Practice Checklist`,
+            '',
+            '1. **Define constraints**: state the goal, inputs, and evaluation criteria.',
+            '2. **Start minimal**: pick the simplest working model first.',
+            '3. **Stress-test**: vary one key parameter and observe the shift.',
+            '4. **Capture takeaways**: turn surprises into a sticky note or study card.',
+          ].join('\n'),
+        },
+        {
+          title: `${topic} 3-Minute Check`,
+          tag: 'Quiz',
+          bentoSpan: 'square',
+          accent: 'lilac',
+          estimatedMinutes: 4,
+          summary: `Three short diagnostic questions to check your grasp of ${topic}.`,
+          renderKind: 'quiz',
+          content: [
+            `# ${topic} 3-Minute Check`,
+            '',
+            `1. **Concept**: In one plain sentence, what core problem does **${topic}** solve?`,
+            `2. **Mechanism**: Which single variable creates the biggest ripple effect, and why?`,
+            `3. **Action**: Given your goal (${goal}), what is one 15-minute drill you can run tomorrow?`,
+          ].join('\n'),
+        },
+      ],
+      plans: [
+        {
+          text: `Read "${topic} Overview Map" and highlight 2 core takeaways`,
+          estimatedMinutes: Math.max(10, Math.round(dailyMin * 0.5)),
+          cardIndex: 0,
+        },
+        {
+          text: `Calibrate "${topic} Mastery Check" sliders and ask AI for weak spots`,
+          estimatedMinutes: Math.max(5, Math.round(dailyMin * 0.25)),
+          cardIndex: 1,
+        },
+        {
+          text: `Complete "${topic} 3-Minute Check" and log an FSRS review rating`,
+          estimatedMinutes: Math.max(5, Math.round(dailyMin * 0.25)),
+          cardIndex: 4,
+        },
+      ],
+    };
+  }
+
+  const goal = req.goal?.trim() || `建立 ${topic} 的系统框架并能独立解决实战问题`;
   const shortName = topic.length <= 6 ? topic : topic.slice(0, 6);
 
   return {
@@ -1576,6 +1827,7 @@ function buildReferenceGroundedFallbackSpec(
   topic: string,
   req: ForgePluginRequest,
   digests: ReferenceDigest[],
+  locale: AppLocale = 'zh-CN',
 ): z.infer<typeof forgedPluginSchema> {
   const firstDigest = digests[0];
   const titledDigest = digests.find((d) => Boolean(d.title?.trim()));
@@ -1583,9 +1835,92 @@ function buildReferenceGroundedFallbackSpec(
     req.topic?.trim() ||
     titledDigest?.title?.trim() ||
     topic;
-  const goal = req.goal?.trim() || `从已导入的 ${digests.length} 份参考资料中提炼可执行知识体系`;
   const dailyMin = Math.max(10, Math.min(120, req.dailyMinutes || 20));
   const { icon, accent } = inferIconAndAccent(displayTitle, req.icon);
+
+  if (locale === 'en') {
+    const goal =
+      req.goal?.trim() ||
+      `Distill an actionable study map from ${digests.length} attached source(s)`;
+    const shortName = displayTitle.length <= 12 ? displayTitle : displayTitle.slice(0, 12).trim();
+    const outlineBullets = digests
+      .flatMap((d) => d.outline.slice(0, 8).map((h) => `- ==${h}== (\`${d.refName}\`)`))
+      .slice(0, 12);
+    const cards: Array<z.infer<typeof forgedCardSchema>> = [
+      {
+        title: `${displayTitle} · Source Map`,
+        tag: 'Source Map',
+        bentoSpan: 'feature',
+        accent,
+        estimatedMinutes: 6,
+        summary: `Parsed table of contents and structure from ${digests.map((d) => d.refName).join(', ')}.`,
+        renderKind: 'markdown',
+        content: [
+          `# ${displayTitle} · Source Map`,
+          '',
+          `> **Goal**: ${goal}`,
+          `> **Sources**: ${digests.map((d) => `\`${d.refName}\``).join(' · ')}`,
+          '',
+          '## Key Sections',
+          ...(outlineBullets.length > 0
+            ? outlineBullets
+            : ['- ==Sources ready==: ask the AI tutor to read any section on demand.']),
+        ].join('\n'),
+      },
+    ];
+    const spans: BentoSpan[] = ['feature', 'wide', 'tall', 'square'];
+    const accents: AccentToken[] = [accent, 'cream', 'mint', 'lilac'];
+    for (let i = 0; i < Math.min(3, digests.length); i++) {
+      const d = digests[i];
+      const cleanLines = d.excerpt
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.length >= 6)
+        .slice(0, 14);
+      const cardTitle = `${(d.title || deriveTopicFromFilename(d.refName)).slice(0, 22)} · Notes`;
+      cards.push({
+        title: cardTitle,
+        tag: 'Reading',
+        bentoSpan: spans[(i + 1) % spans.length],
+        accent: accents[(i + 1) % accents.length],
+        estimatedMinutes: 7,
+        summary: `Key takeaways extracted from "${d.refName}".`,
+        renderKind: 'markdown',
+        content: [
+          `# ${cardTitle}`,
+          '',
+          `> Source: \`${d.refName}\``,
+          '',
+          '## Key Excerpts',
+          ...cleanLines.map((ln) => (ln.startsWith('#') || ln.startsWith('-') ? ln : `- ${ln}`)),
+        ].join('\n'),
+      });
+    }
+    return {
+      name: displayTitle.length <= 28 ? displayTitle : `${displayTitle.slice(0, 28)}…`,
+      shortName,
+      tagline: goal,
+      icon,
+      accent,
+      tutorPersona: `${shortName} Study Tutor`,
+      systemPrompt: `You are a study tutor for "${displayTitle}". Ground answers in the attached sources (${digests.map((d) => d.refName).join(', ')}) and call inspect_reference_file when needed.`,
+      cards,
+      plans: [
+        {
+          text: `Read "${cards[0].title}" and highlight 3 key concepts`,
+          estimatedMinutes: Math.max(10, Math.round(dailyMin * 0.5)),
+          cardIndex: 0,
+        },
+        {
+          text: `Review "${cards[1]?.title ?? cards[0].title}" and run a quick quiz with AI`,
+          estimatedMinutes: Math.max(10, Math.round(dailyMin * 0.5)),
+          cardIndex: cards.length > 1 ? 1 : 0,
+        },
+      ],
+    };
+  }
+
+  const goal = req.goal?.trim() || `从已导入的 ${digests.length} 份参考资料中提炼可执行知识体系`;
   const shortName = displayTitle.length <= 6 ? displayTitle : displayTitle.slice(0, 6);
 
   const cards: Array<z.infer<typeof forgedCardSchema>> = [];
@@ -1728,6 +2063,8 @@ export async function forgePluginWithHarness(
   extractor: ExtractorRegistry = defaultExtractorRegistry,
 ): Promise<ForgePluginResult> {
   const rawTopic = (req.topic ?? '').trim();
+  const effectiveLocale: AppLocale =
+    req.locale ?? store.getPreferences().locale ?? 'zh-CN';
   const localPaths = (req.localPaths ?? []).map((p) => p.trim()).filter(Boolean);
   const uploadedFiles = req.uploadedFiles ?? [];
   const webUrls = (req.webUrls ?? []).filter((w) => w.url?.trim());
@@ -1788,8 +2125,19 @@ export async function forgePluginWithHarness(
   // 2. Fast blank mode: create plugin + single welcome card while keeping all attached references mounted
   if (mode === 'blank') {
     const { icon, accent } = inferIconAndAccent(derivedTopic, req.icon);
-    const shortName = derivedTopic.length <= 6 ? derivedTopic : derivedTopic.slice(0, 6);
-    const goal = req.goal?.trim() || `${derivedTopic} 的专属手账学习空间`;
+    const shortName =
+      effectiveLocale === 'en'
+        ? derivedTopic.length <= 12
+          ? derivedTopic
+          : derivedTopic.slice(0, 12).trim()
+        : derivedTopic.length <= 6
+          ? derivedTopic
+          : derivedTopic.slice(0, 6);
+    const goal =
+      req.goal?.trim() ||
+      (effectiveLocale === 'en'
+        ? `Personal study workspace for ${derivedTopic}`
+        : `${derivedTopic} 的专属手账学习空间`);
 
     const manifest = store.createPlugin({
       id: pluginId,
@@ -1798,38 +2146,68 @@ export async function forgePluginWithHarness(
       tagline: goal,
       icon: req.icon ?? icon,
       accent,
-      tutorPersona: `${shortName} 学习助手`,
-      systemPrompt: `你是专注「${derivedTopic}」的漫画手账风学习导师。目标：${goal}。`,
+      tutorPersona:
+        effectiveLocale === 'en' ? `${shortName} Study Tutor` : `${shortName} 学习助手`,
+      systemPrompt:
+        effectiveLocale === 'en'
+          ? `You are a clear, practical study tutor for "${derivedTopic}". Goal: ${goal}.`
+          : `你是专注「${derivedTopic}」的漫画手账风学习导师。目标：${goal}。`,
     });
 
     const refSummaryLines =
-      attachedRefs.length > 0
-        ? [
-            '## 已挂载的参考资料',
-            ...attachedRefs.slice(0, 12).map(
-              (r) => `- \`${r.name}\`（${r.source === 'linked' ? '本地直连·零拷贝' : '已上传'}）`,
-            ),
-            '',
-            '👉 点击右侧 **`＋ 充实新卡 → AI 从参考资料提取新卡`**，即可按任意主题自动拆出漫画精读卡！',
-          ]
-        : [
-            '## 下一步怎么开始？',
-            '- 在右侧 **参考资料库** 挂载本地大书/文件夹（零拷贝）或上传 PDF/Word/HTML 笔记。',
-            '- 点击 **`＋ 充实新卡`** 让 AI 自动拆卡片，或直接手动记下第一张手账卡片！',
-          ];
+      effectiveLocale === 'en'
+        ? attachedRefs.length > 0
+          ? [
+              '## Attached Sources',
+              ...attachedRefs.slice(0, 12).map(
+                (r) => `- \`${r.name}\` (${r.source === 'linked' ? 'linked locally' : 'uploaded'})`,
+              ),
+              '',
+              'Use **+ Add Card → Extract from Sources** on the right panel to turn these files into study cards.',
+            ]
+          : [
+              '## Getting Started',
+              '- Link a local book/folder or upload PDF, Word, Excel, HTML, or Markdown notes on the right.',
+              '- Click **+ Add Card** to create your first note or generate cards with AI.',
+            ]
+        : attachedRefs.length > 0
+          ? [
+              '## 已挂载的参考资料',
+              ...attachedRefs.slice(0, 12).map(
+                (r) => `- \`${r.name}\`（${r.source === 'linked' ? '本地直连·零拷贝' : '已上传'}）`,
+              ),
+              '',
+              '👉 点击右侧 **`＋ 充实新卡 → AI 从参考资料提取新卡`**，即可按任意主题自动拆出漫画精读卡！',
+            ]
+          : [
+              '## 下一步怎么开始？',
+              '- 在右侧 **参考资料库** 挂载本地大书/文件夹（零拷贝）或上传 PDF/Word/HTML 笔记。',
+              '- 点击 **`＋ 充实新卡`** 让 AI 自动拆卡片，或直接手动记下第一张手账卡片！',
+            ];
 
     const welcomeCard = store.createCard(manifest.id, {
-      title: `${derivedTopic} · 启程手账`,
-      tag: '欢迎卡',
+      title:
+        effectiveLocale === 'en' ? `${derivedTopic} · Welcome` : `${derivedTopic} · 启程手账`,
+      tag: effectiveLocale === 'en' ? 'Welcome' : '欢迎卡',
       bentoSpan: 'feature',
       accent,
       estimatedMinutes: 3,
       summary:
-        attachedRefs.length > 0
-          ? `已准备好 ${attachedRefs.length} 份参考资料，随时可以定向提取原生卡片。`
-          : `空白知识库已建好，随时导入参考资料或开始记录笔记。`,
+        effectiveLocale === 'en'
+          ? attachedRefs.length > 0
+            ? `${attachedRefs.length} source(s) ready for card extraction.`
+            : `Blank workspace ready. Add sources or start taking notes anytime.`
+          : attachedRefs.length > 0
+            ? `已准备好 ${attachedRefs.length} 份参考资料，随时可以定向提取原生卡片。`
+            : `空白知识库已建好，随时导入参考资料或开始记录笔记。`,
       renderKind: 'markdown',
-      content: [`# ${derivedTopic} · 启程手账`, '', `> **目标**：${goal}`, '', ...refSummaryLines].join('\n'),
+      content: [
+        effectiveLocale === 'en' ? `# ${derivedTopic} · Welcome` : `# ${derivedTopic} · 启程手账`,
+        '',
+        effectiveLocale === 'en' ? `> **Goal**: ${goal}` : `> **目标**：${goal}`,
+        '',
+        ...refSummaryLines,
+      ].join('\n'),
     });
 
     const pluginWithCards: KnowledgePluginWithCards = store.getPlugin(manifest.id) ?? {
@@ -1866,12 +2244,15 @@ export async function forgePluginWithHarness(
     );
     extractedFrom = digests.map((d) => d.refName);
 
-    spec = buildReferenceGroundedFallbackSpec(derivedTopic, req, digests);
+    spec = buildReferenceGroundedFallbackSpec(derivedTopic, req, digests, effectiveLocale);
 
     if (resolved && digests.length > 0) {
       try {
         const digestPromptText = formatDigestsForPrompt(digests);
         const prompt = [
+          effectiveLocale === 'en'
+            ? 'Write ALL output fields (name, shortName, tagline, tutorPersona, systemPrompt, cards, plans) in clear, natural English.'
+            : '',
           '请根据下方用户导入参考资料的真实目录与原文，直接输出一个合法的纯 JSON 对象（不要使用 ```json 代码块，也不要输出任何额外说明）。',
           rawTopic ? `用户指定主题：${rawTopic}` : '用户未填写主题：请根据资料真实标题与核心内容自动起一个精准中文插件名称。',
           req.goal ? `学习目标：${req.goal}` : '',
@@ -1917,11 +2298,14 @@ export async function forgePluginWithHarness(
     }
   } else {
     // Pure topic forging (no attached references)
-    spec = buildFallbackForgedPlugin({ ...req, topic: derivedTopic });
+    spec = buildFallbackForgedPlugin({ ...req, topic: derivedTopic }, effectiveLocale);
 
     if (resolved) {
       try {
         const prompt = [
+          effectiveLocale === 'en'
+            ? 'Write ALL output fields (name, shortName, tagline, tutorPersona, systemPrompt, cards, interactive HTML labels, and plans) in clear, natural English.'
+            : '',
           `请为学习主题「${derivedTopic}」直接输出一个完整的学习插件纯 JSON 对象（不要使用 \`\`\`json 代码块，也不要输出多余解释）。`,
           req.goal ? `学习目标：${req.goal}` : '',
           req.dailyMinutes ? `每日学习时长预算：${req.dailyMinutes} 分钟` : '',
@@ -1957,7 +2341,11 @@ export async function forgePluginWithHarness(
               ...spec.cards[1],
               renderKind: 'interactive-html',
               bentoSpan: 'wide',
-              content: buildInteractiveStarterHtml(derivedTopic, req.goal || spec.tagline),
+              content: buildInteractiveStarterHtml(
+                derivedTopic,
+                req.goal || spec.tagline,
+                effectiveLocale,
+              ),
             };
           }
           offlineMode = false;

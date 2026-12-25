@@ -9,6 +9,7 @@ import {
   Gauge,
   Globe,
   KeyRound,
+  Languages,
   Loader2,
   Lock,
   Mic,
@@ -39,6 +40,7 @@ import type {
 } from '@learning-os/shared';
 import * as api from '../../lib/api';
 import { isDesktopApp } from '../../lib/desktop';
+import { useOsI18n, type OsMessageKey } from '../../lib/i18n';
 import { useOSStore } from '../../store/useOSStore';
 
 type RoleKey = 'primary' | 'vision';
@@ -123,28 +125,28 @@ function formatTokenCompact(tokens?: number): string {
 
 const PAPER_TINT_OPTIONS: Array<{
   value: UIPreferences['paperTint'];
-  label: string;
+  labelKey: OsMessageKey;
   swatch: string;
 }> = [
-  { value: 'warm', label: '暖米纸', swatch: '#FAF6EC' },
-  { value: 'ivory', label: '象牙白', swatch: '#FDFCF8' },
-  { value: 'sage', label: '护眼绿', swatch: '#EEF5EC' },
-  { value: 'cool', label: '冷雾蓝', swatch: '#EEF3FA' },
+  { value: 'warm', labelKey: 'settings.appearance.tint.warm', swatch: '#FAF6EC' },
+  { value: 'ivory', labelKey: 'settings.appearance.tint.ivory', swatch: '#FDFCF8' },
+  { value: 'sage', labelKey: 'settings.appearance.tint.sage', swatch: '#EEF5EC' },
+  { value: 'cool', labelKey: 'settings.appearance.tint.cool', swatch: '#EEF3FA' },
 ];
 
-const HIGHLIGHT_PRESETS: Array<{ hex: string; label: string }> = [
-  { hex: '#FFE77A', label: '经典暖黄' },
-  { hex: '#FFF199', label: '浅柠檬黄' },
-  { hex: '#FFD966', label: '柔和琥珀' },
+const HIGHLIGHT_PRESETS: Array<{ hex: string; labelKey: OsMessageKey }> = [
+  { hex: '#FFE77A', labelKey: 'settings.appearance.hlWarm' },
+  { hex: '#FFF199', labelKey: 'settings.appearance.hlLemon' },
+  { hex: '#FFD966', labelKey: 'settings.appearance.hlAmber' },
 ];
 
 const DEFAULT_EFFORT_OPTIONS: Array<{
   value: UIPreferences['defaultReasoningEffort'];
-  label: string;
+  labelKey: OsMessageKey;
 }> = [
-  { value: 'low', label: '轻' },
-  { value: 'medium', label: '中' },
-  { value: 'high', label: '深' },
+  { value: 'low', labelKey: 'settings.appearance.effortLow' },
+  { value: 'medium', labelKey: 'settings.appearance.effortMed' },
+  { value: 'high', labelKey: 'settings.appearance.effortHigh' },
 ];
 
 function parseCliArgs(input: string): string[] {
@@ -175,6 +177,7 @@ function parseHeadersText(input: string): Record<string, string> | undefined {
 }
 
 export function SettingsModal() {
+  const { locale, setLocale, t } = useOsI18n();
   const settingsOpen = useOSStore((s) => s.settingsOpen);
   const settingsTab = useOSStore((s) => s.settingsTab);
   const settings = useOSStore((s) => s.settings);
@@ -384,7 +387,7 @@ export function SettingsModal() {
       const info = await api.fetchNetworkInfo();
       setNetworkInfo(info);
     } catch (err) {
-      setNetworkError(err instanceof Error ? err.message : '获取网络地址失败');
+      setNetworkError(err instanceof Error ? err.message : t('settings.mobile.errLoad'));
     } finally {
       setLoadingNetwork(false);
     }
@@ -402,7 +405,7 @@ export function SettingsModal() {
       }
       setMcpStatuses(map);
     } catch (err) {
-      setMcpError(err instanceof Error ? err.message : '加载 MCP 服务列表失败');
+      setMcpError(err instanceof Error ? err.message : t('settings.mcp.errLoad'));
     } finally {
       setMcpLoading(false);
     }
@@ -437,7 +440,7 @@ export function SettingsModal() {
 
   const handleResetPreferences = async () => {
     await resetPreferences();
-    setPrefNotice('已恢复默认阅读外观');
+    setPrefNotice(t('settings.appearance.resetNotice'));
     window.setTimeout(() => setPrefNotice(null), 1800);
   };
 
@@ -446,11 +449,11 @@ export function SettingsModal() {
     const name = mcpName.trim();
     if (!name || mcpSubmitting) return;
     if (mcpTransport === 'http' && !mcpUrl.trim()) {
-      setMcpError('请填写 HTTP MCP 服务地址');
+      setMcpError(t('settings.mcp.errUrlRequired'));
       return;
     }
     if (mcpTransport === 'stdio' && !mcpCommand.trim()) {
-      setMcpError('请填写本地 Stdio 启动命令');
+      setMcpError(t('settings.mcp.errCmdRequired'));
       return;
     }
     setMcpSubmitting(true);
@@ -473,7 +476,7 @@ export function SettingsModal() {
       setMcpFormOpen(false);
       await loadMcpServers();
     } catch (err) {
-      setMcpError(err instanceof Error ? err.message : '添加 MCP 服务失败');
+      setMcpError(err instanceof Error ? err.message : t('settings.mcp.errAdd'));
     } finally {
       setMcpSubmitting(false);
     }
@@ -485,7 +488,7 @@ export function SettingsModal() {
       await api.updateMcpServer(server.id, { enabled: !server.enabled });
       await loadMcpServers();
     } catch (err) {
-      setMcpError(err instanceof Error ? err.message : '更新 MCP 服务状态失败');
+      setMcpError(err instanceof Error ? err.message : t('settings.mcp.errUpdate'));
     }
   };
 
@@ -496,7 +499,7 @@ export function SettingsModal() {
       const status = await api.refreshMcpServer(id);
       setMcpStatuses((prev) => ({ ...prev, [id]: status }));
     } catch (err) {
-      setMcpError(err instanceof Error ? err.message : '刷新 MCP 工具失败');
+      setMcpError(err instanceof Error ? err.message : t('settings.mcp.errRefresh'));
     } finally {
       setMcpRefreshingId(null);
     }
@@ -513,7 +516,7 @@ export function SettingsModal() {
         return next;
       });
     } catch (err) {
-      setMcpError(err instanceof Error ? err.message : '删除 MCP 服务失败');
+      setMcpError(err instanceof Error ? err.message : t('settings.mcp.errDelete'));
     }
   };
 
@@ -526,12 +529,16 @@ export function SettingsModal() {
       const serialized = JSON.stringify(bundle, null, 2);
       try {
         await navigator.clipboard.writeText(serialized);
-        setDiagNotice('已复制脱敏诊断信息到剪贴板');
+        setDiagNotice(t('settings.diag.copied'));
       } catch {
-        setDiagNotice('已获取诊断信息（当前页面受限，无法自动写入剪贴板）');
+        setDiagNotice(t('settings.diag.clipboardBlocked'));
       }
     } catch (err) {
-      setDiagNotice(err instanceof Error ? `获取诊断信息失败：${err.message}` : '获取诊断信息失败');
+      setDiagNotice(
+        err instanceof Error
+          ? t('settings.diag.errFetch', { msg: err.message })
+          : t('settings.diag.errFetchFallback'),
+      );
     } finally {
       setDiagLoading(false);
     }
@@ -541,8 +548,7 @@ export function SettingsModal() {
     setSettingsOpen(false);
     goHome();
     void runOSCommand({
-      message:
-        '请调用 inspect_app_diagnostics 读取应用诊断信息，排查最近报错与启动日志，用简明中文总结运行状态和处理建议。',
+      message: t('settings.diag.aiPrompt'),
       mode: 'auto',
     });
   };
@@ -645,10 +651,14 @@ export function SettingsModal() {
       await saveSettings(buildPayload());
       setPrimary((p) => ({ ...p, apiKey: '' }));
       setVision((v) => ({ ...v, apiKey: '' }));
-      setTranscription((t) => ({ ...t, apiKey: '' }));
-      setSaveNotice('配置已保存到本地！');
+      setTranscription((tDraft) => ({ ...tDraft, apiKey: '' }));
+      setSaveNotice(t('settings.saveSuccess'));
     } catch (err) {
-      setSaveNotice(err instanceof Error ? `保存失败：${err.message}` : '保存失败');
+      setSaveNotice(
+        err instanceof Error
+          ? t('settings.saveFailed', { msg: err.message })
+          : t('settings.saveFailedFallback'),
+      );
     } finally {
       setSaving(false);
     }
@@ -668,10 +678,14 @@ export function SettingsModal() {
       }
       await saveSettings({ remoteAccess: payload });
       setRemoteAccess((r) => ({ ...r, accessToken: '' }));
-      setRemoteNotice('远程访问配置已保存！');
+      setRemoteNotice(t('settings.mobile.savedNotice'));
       await loadNetwork();
     } catch (err) {
-      setRemoteNotice(err instanceof Error ? `保存失败：${err.message}` : '保存失败');
+      setRemoteNotice(
+        err instanceof Error
+          ? t('settings.saveFailed', { msg: err.message })
+          : t('settings.saveFailedFallback'),
+      );
     } finally {
       setSaving(false);
     }
@@ -686,13 +700,16 @@ export function SettingsModal() {
         setFreshGeneratedToken(res.token);
         setRemoteAccess((prev) => ({ ...prev, enabled: true, accessToken: '' }));
       }
-      // Refresh settings & network QR cleanly
       const updated = await api.fetchSettings();
       useOSStore.setState({ settings: updated });
       await loadNetwork();
-      setRemoteNotice('已生成新密码并开启保护，请及时复制保存。');
+      setRemoteNotice(t('settings.mobile.genPwdSuccess'));
     } catch (err) {
-      setRemoteNotice(err instanceof Error ? `生成密码失败：${err.message}` : '生成密码失败');
+      setRemoteNotice(
+        err instanceof Error
+          ? t('settings.mobile.genPwdFail', { msg: err.message })
+          : t('settings.mobile.genPwdFailFallback'),
+      );
     } finally {
       setGeneratingToken(false);
     }
@@ -704,7 +721,7 @@ export function SettingsModal() {
       await saveSettings(buildPayload());
       setPrimary((p) => ({ ...p, apiKey: '' }));
       setVision((v) => ({ ...v, apiKey: '' }));
-      setTranscription((t) => ({ ...t, apiKey: '' }));
+      setTranscription((tDraft) => ({ ...tDraft, apiKey: '' }));
       const result = await api.testSettings(role);
       setTestResults((prev) => ({ ...prev, [role]: result }));
     } catch (err) {
@@ -712,7 +729,7 @@ export function SettingsModal() {
         ...prev,
         [role]: {
           ok: false,
-          message: err instanceof Error ? err.message : '连通性测试失败',
+          message: err instanceof Error ? err.message : t('settings.testFailedFallback'),
         },
       }));
     } finally {
@@ -726,7 +743,7 @@ export function SettingsModal() {
       await saveSettings(buildPayload());
       setPrimary((p) => ({ ...p, apiKey: '' }));
       setVision((v) => ({ ...v, apiKey: '' }));
-      setTranscription((t) => ({ ...t, apiKey: '' }));
+      setTranscription((tDraft) => ({ ...tDraft, apiKey: '' }));
       const res = await api.fetchAvailableModels(role);
       setAvailableModels((prev) => ({
         ...prev,
@@ -734,7 +751,7 @@ export function SettingsModal() {
           models: res.models,
           modelDetails: res.modelDetails ?? [],
           activeCapability: res.activeCapability,
-          error: res.ok ? undefined : (res.error ?? '未能拉取到模型列表'),
+          error: res.ok ? undefined : (res.error ?? t('settings.fetchModelsEmpty')),
         },
       }));
     } catch (err) {
@@ -743,7 +760,7 @@ export function SettingsModal() {
         [role]: {
           models: [],
           modelDetails: [],
-          error: err instanceof Error ? err.message : '拉取可用模型失败',
+          error: err instanceof Error ? err.message : t('settings.fetchModelsFailed'),
         },
       }));
     } finally {
@@ -778,7 +795,7 @@ export function SettingsModal() {
         baseUrl: 'https://api.deepseek.com/v1',
         model: 'deepseek-chat',
       }));
-      setSaveNotice('已填充 DeepSeek 默认预设，点击「保存 API 配置」或「拉取可用模型」即可生效');
+      setSaveNotice(t('settings.presetDeepSeekNotice'));
     } else {
       setPrimary((p) => ({
         ...p,
@@ -786,9 +803,7 @@ export function SettingsModal() {
         baseUrl: 'https://opencode.ai/zen/go/v1',
         model: 'deepseek-v4.1-flash',
       }));
-      setSaveNotice(
-        '已填充 OpenCode Go (oc_api) 预设（deepseek-v4.1-flash 1M 原生看图）！',
-      );
+      setSaveNotice(t('settings.presetOpenCodeNotice'));
     }
   };
 
@@ -826,7 +841,7 @@ export function SettingsModal() {
           res.ok ? 'fill-mint' : 'fill-coral'
         }`}
       >
-        {res.ok ? '✓ 连通' : '✕ 失败'}
+        {res.ok ? t('settings.testOk') : t('settings.testFail')}
         {typeof res.latencyMs === 'number' && res.ok ? ` ${res.latencyMs}ms` : ''}
         {res.message || res.error ? ` · ${res.message ?? res.error}` : ''}
       </span>
@@ -875,7 +890,7 @@ export function SettingsModal() {
                   }`}
                 >
                   <KeyRound className="w-3.5 h-3.5" />
-                  <span>模型与语音 API</span>
+                  <span>{t('settings.tabApi')}</span>
                 </button>
                 <button
                   type="button"
@@ -885,7 +900,7 @@ export function SettingsModal() {
                   }`}
                 >
                   <QrCode className="w-3.5 h-3.5" />
-                  <span>手机与外出连接</span>
+                  <span>{t('settings.tabMobile')}</span>
                 </button>
                 <button
                   type="button"
@@ -895,13 +910,13 @@ export function SettingsModal() {
                   }`}
                 >
                   <Wrench className="w-3.5 h-3.5" />
-                  <span>本地工具库 ({customTools.length})</span>
+                  <span>{t('settings.tabTools', { count: customTools.length })}</span>
                 </button>
               </div>
               <button
                 type="button"
                 onClick={() => setSettingsOpen(false)}
-                aria-label="关闭设置"
+                aria-label={t('settings.closeAria')}
                 className="ink-btn p-1.5"
               >
                 <X className="w-4 h-4" />
@@ -914,21 +929,21 @@ export function SettingsModal() {
                 <form onSubmit={handleSave} className="space-y-3.5">
                   {/* 1-Click Engine Presets */}
                   <div className="rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-muted)] p-2.5 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-black">一键通道预设：</span>
+                    <span className="text-xs font-black">{t('settings.presetsLabel')}</span>
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={() => applyQuickPreset('deepseek')}
                         className="ink-btn fill-cream px-2.5 py-1 text-xs"
                       >
-                        <span>DeepSeek 默认基地</span>
+                        <span>{t('settings.presetDeepSeek')}</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => applyQuickPreset('opencode-go')}
                         className="ink-btn fill-sky px-2.5 py-1 text-xs"
                       >
-                        <span>OpenCode Go (oc_api)</span>
+                        <span>OpenCode Go</span>
                       </button>
                       <button
                         type="button"
@@ -941,7 +956,7 @@ export function SettingsModal() {
                         ) : (
                           <RefreshCw className="w-3.5 h-3.5" />
                         )}
-                        <span>拉取可用模型</span>
+                        <span>{t('settings.fetchModels')}</span>
                       </button>
                     </div>
                   </div>
@@ -951,10 +966,12 @@ export function SettingsModal() {
                     <div className="rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-surface)] p-2.5 space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] font-black">
-                          已发现可用模型（点击切换对话主模型）：
+                          {t('settings.discoveredTitle')}
                         </span>
                         <span className="text-[11px] font-bold text-[var(--ink-muted)]">
-                          {availableModels.primary.models.length} 个
+                          {t('settings.discoveredCount', {
+                            count: availableModels.primary.models.length,
+                          })}
                         </span>
                       </div>
                       {availableModels.primary.error ? (
@@ -991,7 +1008,7 @@ export function SettingsModal() {
                         </div>
                       ) : (
                         <p className="text-xs font-bold text-[var(--ink-soft)]">
-                          接口未返回模型列表，请手动填写 Model 名称。
+                          {t('settings.noModelsReturned')}
                         </p>
                       )}
                     </div>
@@ -1001,11 +1018,9 @@ export function SettingsModal() {
                   <div className="rounded-xl border-2 border-[var(--ink)] fill-cream p-3 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <h3 className="text-sm font-black">
-                          1. 对话主模型
-                        </h3>
+                        <h3 className="text-sm font-black">{t('settings.primaryTitle')}</h3>
                         <p className="text-[11px] font-bold text-[var(--ink-soft)]">
-                          负责日常精讲、工具调用、全库检索与深度推理，配置一次全局生效
+                          {t('settings.primaryDesc')}
                         </p>
                       </div>
                       <button
@@ -1019,7 +1034,7 @@ export function SettingsModal() {
                         ) : (
                           <Zap className="w-3.5 h-3.5" />
                         )}
-                        <span>一键连通测试</span>
+                        <span>{t('settings.testConnection')}</span>
                       </button>
                     </div>
 
@@ -1029,7 +1044,8 @@ export function SettingsModal() {
                           <span className="inline-flex items-center gap-1 rounded-lg border-[1.5px] border-[var(--ink)] fill-sky px-2 py-0.5 text-[11px] font-black">
                             <Gauge className="w-3 h-3" />
                             <span>
-                              物理窗口 {detectedContextLimit.toLocaleString()} tok (
+                              {t('settings.contextWindowLabel')}{' '}
+                              {detectedContextLimit.toLocaleString()} tok (
                               {formatTokenCompact(detectedContextLimit)})
                             </span>
                           </span>
@@ -1038,14 +1054,15 @@ export function SettingsModal() {
                           <span className="inline-flex items-center gap-1 rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-black">
                             <Sparkles className="w-3 h-3" />
                             <span>
-                              输出上限 {formatTokenCompact(activePrimaryCapability.maxOutputTokens)}
+                              {t('settings.maxOutputLabel')}{' '}
+                              {formatTokenCompact(activePrimaryCapability.maxOutputTokens)}
                             </span>
                           </span>
                         )}
                         {detectedSupportsVision && (
                           <span className="inline-flex items-center gap-1 rounded-lg border-[1.5px] border-[var(--ink)] fill-mint px-2 py-0.5 text-[11px] font-black">
                             <Eye className="w-3 h-3" />
-                            <span>原生支持看图（无需另配视觉槽）</span>
+                            <span>{t('settings.nativeVisionBadge')}</span>
                           </span>
                         )}
                       </div>
@@ -1061,12 +1078,14 @@ export function SettingsModal() {
                           }
                           className="ink-input w-full px-2 py-1.5 text-xs font-extrabold"
                         >
-                          <option value="deepseek">DeepSeek（默认推荐）</option>
+                          <option value="deepseek">{t('settings.providerDeepSeek')}</option>
                           <option value="openai">OpenAI</option>
                           <option value="anthropic">Anthropic Claude</option>
                           <option value="google">Google Gemini</option>
-                          <option value="openai-compatible">OpenAI 兼容网关</option>
-                          <option value="ollama">Ollama 本地模型</option>
+                          <option value="openai-compatible">
+                            {t('settings.providerOpenAICompat')}
+                          </option>
+                          <option value="ollama">{t('settings.providerOllama')}</option>
                         </select>
                       </div>
                       <div>
@@ -1096,8 +1115,10 @@ export function SettingsModal() {
                         onChange={(e) => setPrimary({ ...primary, apiKey: e.target.value })}
                         placeholder={
                           settings?.primary.hasApiKey
-                            ? `已配置 (${settings.primary.apiKeyMasked})，留空保持不变`
-                            : '粘贴 DeepSeek / API Key（如 sk-...）'
+                            ? t('settings.apiKeyConfigured', {
+                                masked: settings.primary.apiKeyMasked,
+                              })
+                            : t('settings.apiKeyPlaceholder')
                         }
                         className="ink-input flex-1 min-w-[200px] px-2.5 py-1.5 text-xs"
                       />
@@ -1105,31 +1126,58 @@ export function SettingsModal() {
                     </div>
                   </div>
 
-                  {/* Compact Reading Appearance Preferences Panel */}
+                  {/* Compact Reading Appearance & Language Preferences Panel */}
                   <div className="rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-surface)] p-3 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5">
                         <Palette className="w-4 h-4 stroke-[2.5]" />
-                        <h3 className="text-sm font-black">阅读外观</h3>
+                        <h3 className="text-sm font-black">{t('settings.appearance.title')}</h3>
                         <span className="text-[11px] font-bold text-[var(--ink-muted)]">
-                          即时生效，也可在对话中让 AI 帮你调整
+                          {t('settings.appearance.hint')}
                         </span>
                       </div>
                       <button
                         type="button"
                         onClick={() => void handleResetPreferences()}
                         className="ink-btn px-2 py-0.5 text-[11px]"
-                        title="恢复默认字号、行距、纸色与高亮颜色"
+                        title={t('settings.appearance.resetTitle')}
                       >
                         <RotateCcw className="w-3 h-3" />
-                        <span>恢复默认</span>
+                        <span>{t('settings.appearance.resetBtn')}</span>
                       </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] px-2.5 py-1.5">
+                      <span className="inline-flex items-center gap-1.5 text-[11.5px] font-black">
+                        <Languages className="w-3.5 h-3.5" />
+                        <span>{t('settings.appearance.language')}</span>
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void setLocale('zh-CN')}
+                          className={`rounded-md border-[1.5px] border-[var(--ink)] px-2.5 py-0.5 text-[11px] font-black ${
+                            locale === 'zh-CN' ? 'fill-cream' : 'bg-[var(--bg-surface)]'
+                          }`}
+                        >
+                          中文
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void setLocale('en')}
+                          className={`rounded-md border-[1.5px] border-[var(--ink)] px-2.5 py-0.5 text-[11px] font-black ${
+                            locale === 'en' ? 'fill-sky' : 'bg-[var(--bg-surface)]'
+                          }`}
+                        >
+                          English
+                        </button>
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-[11px] font-black">
-                          <span>正文字号缩放</span>
+                          <span>{t('settings.appearance.fontScale')}</span>
                           <span className="rounded border border-[var(--ink)] fill-cream px-1.5 py-0 text-[10.5px] font-mono">
                             {Math.round(fontScaleDraft * 100)}%
                           </span>
@@ -1145,14 +1193,14 @@ export function SettingsModal() {
                             setFontScaleDraft(val);
                             schedulePreferencePatch({ fontScale: val });
                           }}
-                          aria-label="正文字号缩放"
+                          aria-label={t('settings.appearance.fontScale')}
                           className="w-full accent-[#1E1D1B]"
                         />
                       </div>
 
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-[11px] font-black">
-                          <span>正文行距</span>
+                          <span>{t('settings.appearance.lineHeight')}</span>
                           <span className="rounded border border-[var(--ink)] fill-sky px-1.5 py-0 text-[10.5px] font-mono">
                             {lineHeightDraft.toFixed(2)}
                           </span>
@@ -1168,7 +1216,7 @@ export function SettingsModal() {
                             setLineHeightDraft(val);
                             schedulePreferencePatch({ lineHeight: val });
                           }}
-                          aria-label="正文行距"
+                          aria-label={t('settings.appearance.lineHeight')}
                           className="w-full accent-[#1E1D1B]"
                         />
                       </div>
@@ -1176,7 +1224,9 @@ export function SettingsModal() {
 
                     <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[11px] font-black mr-0.5">护眼纸色：</span>
+                        <span className="text-[11px] font-black mr-0.5">
+                          {t('settings.appearance.paperTint')}
+                        </span>
                         {PAPER_TINT_OPTIONS.map((opt) => {
                           const active = preferences.paperTint === opt.value;
                           return (
@@ -1194,7 +1244,7 @@ export function SettingsModal() {
                                 className="h-3 w-3 rounded-full border border-[#1E1D1B]"
                                 style={{ backgroundColor: opt.swatch }}
                               />
-                              <span>{opt.label}</span>
+                              <span>{t(opt.labelKey)}</span>
                             </button>
                           );
                         })}
@@ -1202,12 +1252,14 @@ export function SettingsModal() {
 
                       <div className="flex flex-wrap items-center gap-2">
                         <div className="flex items-center gap-1">
-                          <span className="text-[11px] font-black">荧光黄：</span>
+                          <span className="text-[11px] font-black">
+                            {t('settings.appearance.highlight')}
+                          </span>
                           {HIGHLIGHT_PRESETS.map((preset) => (
                             <button
                               key={preset.hex}
                               type="button"
-                              title={preset.label}
+                              title={t(preset.labelKey)}
                               onClick={() =>
                                 void updatePreferences({ highlightYellow: preset.hex })
                               }
@@ -1228,13 +1280,15 @@ export function SettingsModal() {
                                 highlightYellow: e.target.value.toUpperCase(),
                               })
                             }
-                            aria-label="自定义荧光黄色"
+                            aria-label={t('settings.appearance.hlCustomAria')}
                             className="h-5 w-6 cursor-pointer rounded border-[1.5px] border-[var(--ink)] bg-transparent p-0"
                           />
                         </div>
 
                         <div className="flex items-center gap-1">
-                          <span className="text-[11px] font-black">默认思考：</span>
+                          <span className="text-[11px] font-black">
+                            {t('settings.appearance.defaultEffort')}
+                          </span>
                           {DEFAULT_EFFORT_OPTIONS.map((opt) => (
                             <button
                               key={opt.value}
@@ -1248,7 +1302,7 @@ export function SettingsModal() {
                                   : 'bg-[var(--bg-muted)]'
                               }`}
                             >
-                              {opt.label}
+                              {t(opt.labelKey)}
                             </button>
                           ))}
                         </div>
@@ -1265,7 +1319,7 @@ export function SettingsModal() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5">
                         <Gauge className="w-4 h-4 stroke-[2.5]" />
-                        <h3 className="text-sm font-black">单次对话记忆容量（全局生效）</h3>
+                        <h3 className="text-sm font-black">{t('settings.budget.title')}</h3>
                       </div>
                       <span className="rounded-md border-[1.5px] border-[var(--ink)] fill-cream px-2 py-0.5 text-xs font-black">
                         {clampedMaxTokens.toLocaleString()} tok (
@@ -1282,9 +1336,9 @@ export function SettingsModal() {
                           budgetMode === 'agile' ? 'fill-cream' : 'bg-[var(--bg-surface)]'
                         }`}
                       >
-                        <span>敏捷 (128K)</span>
+                        <span>{t('settings.budget.agile')}</span>
                         <span className="text-[10px] font-bold text-[var(--ink-soft)]">
-                          响应最快 · 省 Token
+                          {t('settings.budget.agileSub')}
                         </span>
                       </button>
                       <button
@@ -1294,9 +1348,11 @@ export function SettingsModal() {
                           budgetMode === 'deep' ? 'fill-sky' : 'bg-[var(--bg-surface)]'
                         }`}
                       >
-                        <span>长文 (50%)</span>
+                        <span>{t('settings.budget.deep')}</span>
                         <span className="text-[10px] font-bold text-[var(--ink-soft)]">
-                          {formatTokenCompact(Math.round(effectiveCeiling * 0.5))} · 整书精读
+                          {t('settings.budget.deepSub', {
+                            tokens: formatTokenCompact(Math.round(effectiveCeiling * 0.5)),
+                          })}
                         </span>
                       </button>
                       <button
@@ -1306,9 +1362,11 @@ export function SettingsModal() {
                           budgetMode === 'max' ? 'fill-mint' : 'bg-[var(--bg-surface)]'
                         }`}
                       >
-                        <span>模型上限 (100%)</span>
+                        <span>{t('settings.budget.max')}</span>
                         <span className="text-[10px] font-bold text-[var(--ink-soft)]">
-                          {formatTokenCompact(effectiveCeiling)} · 最大上下文
+                          {t('settings.budget.maxSub', {
+                            tokens: formatTokenCompact(effectiveCeiling),
+                          })}
                         </span>
                       </button>
                     </div>
@@ -1324,7 +1382,7 @@ export function SettingsModal() {
                           setMaxTokens(Number(e.target.value));
                           setBudgetMode('custom');
                         }}
-                        aria-label="上下文 Token 上限滑块"
+                        aria-label={t('settings.budget.sliderAria')}
                         className="flex-1 min-w-[160px] accent-[#1E1D1B]"
                       />
                       <input
@@ -1337,7 +1395,7 @@ export function SettingsModal() {
                           setMaxTokens(Number(e.target.value));
                           setBudgetMode('custom');
                         }}
-                        aria-label="上下文 Token 上限数值"
+                        aria-label={t('settings.budget.inputAria')}
                         className="ink-input w-28 px-2 py-1 text-xs text-center font-black"
                       />
                     </div>
@@ -1345,7 +1403,7 @@ export function SettingsModal() {
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                       <div className="flex flex-wrap items-center gap-3">
                         <label className="flex items-center gap-1.5 text-xs font-black">
-                          <span>长对话自动精简</span>
+                          <span>{t('settings.budget.compaction')}</span>
                           <input
                             type="number"
                             min={40}
@@ -1364,7 +1422,7 @@ export function SettingsModal() {
                             className="h-3.5 w-3.5 accent-[#1E1D1B]"
                           />
                           <Unlock className="w-3 h-3" />
-                          <span>解锁自定义上限 (最高 2M)</span>
+                          <span>{t('settings.budget.unlockCap')}</span>
                         </label>
                       </div>
                       <label className="flex items-center gap-1.5 text-xs font-black cursor-pointer">
@@ -1375,7 +1433,7 @@ export function SettingsModal() {
                           className="h-4 w-4 accent-[#1E1D1B]"
                         />
                         <ShieldCheck className="w-3.5 h-3.5" />
-                        <span>AI 改动留痕检查</span>
+                        <span>{t('settings.budget.auditGate')}</span>
                       </label>
                     </div>
                   </div>
@@ -1392,7 +1450,7 @@ export function SettingsModal() {
                         />
                         <span className="text-sm font-black flex items-center gap-1">
                           <Eye className="w-4 h-4" />
-                          2. 可选独立看图模型
+                          {t('settings.vision.title')}
                         </span>
                       </label>
                       {vision.enabled && (
@@ -1407,14 +1465,14 @@ export function SettingsModal() {
                           ) : (
                             <Zap className="w-3.5 h-3.5" />
                           )}
-                          <span>测试看图模型</span>
+                          <span>{t('settings.vision.testBtn')}</span>
                         </button>
                       )}
                     </div>
                     <p className="text-[11px] font-bold text-[var(--ink-soft)]">
                       {detectedSupportsVision
-                        ? '当前主模型已原生支持看图，网课截帧会自动直连主模型；只有想改用其他专用看图模型时才需勾选。'
-                        : '当主模型为纯文本模型时，勾选此处可让网课截帧先经看图模型解析板书/PPT 再交给主模型精讲。'}
+                        ? t('settings.vision.descNative')
+                        : t('settings.vision.descTextOnly')}
                     </p>
 
                     {vision.enabled && (
@@ -1433,11 +1491,13 @@ export function SettingsModal() {
                               }
                               className="ink-input w-full px-2 py-1.5 text-xs font-extrabold"
                             >
-                              <option value="openai-compatible">Qwen-VL / OpenAI 兼容</option>
+                              <option value="openai-compatible">
+                                {t('settings.vision.providerCompat')}
+                              </option>
                               <option value="openai">OpenAI (gpt-4o-mini)</option>
                               <option value="google">Google Gemini Vision</option>
                               <option value="anthropic">Anthropic Claude Vision</option>
-                              <option value="ollama">Ollama 本地视觉模型</option>
+                              <option value="ollama">{t('settings.vision.providerOllama')}</option>
                             </select>
                           </div>
                           <div>
@@ -1467,8 +1527,10 @@ export function SettingsModal() {
                             onChange={(e) => setVision({ ...vision, apiKey: e.target.value })}
                             placeholder={
                               settings?.vision.hasApiKey
-                                ? `已配置 (${settings.vision.apiKeyMasked})，留空保持不变`
-                                : '看图模型 API Key（Qwen-VL / OpenAI / Gemini）'
+                                ? t('settings.apiKeyConfigured', {
+                                    masked: settings.vision.apiKeyMasked,
+                                  })
+                                : t('settings.vision.apiKeyPlaceholder')
                             }
                             className="ink-input flex-1 min-w-[200px] px-2.5 py-1.5 text-xs"
                           />
@@ -1491,18 +1553,20 @@ export function SettingsModal() {
                       />
                       <span className="text-sm font-black flex items-center gap-1">
                         <Mic className="w-4 h-4" />
-                        3. 可选语音转写（无字幕网课与音频资料）
+                        {t('settings.transcription.title')}
                       </span>
                     </label>
                     <p className="text-[11px] font-bold text-[var(--ink-soft)]">
-                      启用后，网课窗口捕获可同步录音转字幕，也可以直接把本地音频/视频转成带时间戳的文本。
+                      {t('settings.transcription.desc')}
                     </p>
 
                     {transcription.enabled && (
                       <>
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                           <div>
-                            <label className="block text-[11px] font-black mb-1">转写方式</label>
+                            <label className="block text-[11px] font-black mb-1">
+                              {t('settings.transcription.backendLabel')}
+                            </label>
                             <select
                               value={transcription.provider}
                               onChange={(e) => {
@@ -1519,9 +1583,11 @@ export function SettingsModal() {
                               className="ink-input w-full px-2 py-1.5 text-xs font-extrabold"
                             >
                               <option value="openai-compatible">
-                                OpenAI 兼容接口 (Whisper API)
+                                {t('settings.transcription.backendApi')}
                               </option>
-                              <option value="local-whisper">本机 Whisper CLI（离线）</option>
+                              <option value="local-whisper">
+                                {t('settings.transcription.backendLocal')}
+                              </option>
                             </select>
                           </div>
                           <div>
@@ -1560,8 +1626,10 @@ export function SettingsModal() {
                             }
                             placeholder={
                               settings?.transcription?.hasApiKey
-                                ? `已配置 (${settings.transcription.apiKeyMasked})，留空保持不变`
-                                : '语音转写 API Key（OpenAI / Groq / 兼容服务）'
+                                ? t('settings.apiKeyConfigured', {
+                                    masked: settings.transcription.apiKeyMasked,
+                                  })
+                                : t('settings.transcription.apiKeyPlaceholder')
                             }
                             className="ink-input w-full px-2.5 py-1.5 text-xs"
                           />
@@ -1580,7 +1648,7 @@ export function SettingsModal() {
                         onClick={() => setSettingsOpen(false)}
                         className="ink-btn px-3.5 py-2 text-xs"
                       >
-                        关闭
+                        {t('common.close')}
                       </button>
                       <button
                         type="submit"
@@ -1590,10 +1658,10 @@ export function SettingsModal() {
                         {saving ? (
                           <>
                             <Loader2 className="w-4 h-4 animate-spin" />
-                            <span>保存中...</span>
+                            <span>{t('common.saving')}</span>
                           </>
                         ) : (
-                          <span>保存 API 配置</span>
+                          <span>{t('settings.saveApiBtn')}</span>
                         )}
                       </button>
                     </div>
@@ -1609,16 +1677,16 @@ export function SettingsModal() {
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-base font-black tracking-tight flex items-center gap-1.5">
                           <Smartphone className="w-4 h-4" />
-                          手机与外出连接
+                          {t('settings.mobile.title')}
                         </h3>
                         {isDesktopApp() && (
                           <span className="rounded-md border-[1.5px] border-[var(--ink)] fill-sky px-2 py-0.5 text-[11px] font-black">
-                            桌面程序模式
+                            {t('settings.mobile.desktopBadge')}
                           </span>
                         )}
                       </div>
                       <p className="text-xs font-bold text-[var(--ink-soft)] mt-0.5">
-                        同 Wi-Fi 直接扫码使用；外出时可填写自己的远程访问地址并开启访问密码。
+                        {t('settings.mobile.desc')}
                       </p>
                     </div>
                     <button
@@ -1630,7 +1698,7 @@ export function SettingsModal() {
                       <RefreshCw
                         className={`w-3.5 h-3.5 ${loadingNetwork ? 'animate-spin' : ''}`}
                       />
-                      <span>刷新地址</span>
+                      <span>{t('settings.mobile.refreshBtn')}</span>
                     </button>
                   </div>
 
@@ -1655,11 +1723,13 @@ export function SettingsModal() {
                       ) : (
                         <div className="w-40 h-40 flex flex-col items-center justify-center text-center text-xs font-extrabold text-[#1E1D1B] p-3">
                           <Wifi className="w-7 h-7 mb-2" />
-                          未检测到局域网地址
+                          {t('settings.mobile.noLan')}
                         </div>
                       )}
                       <span className="mt-2 rounded-md border-[1.5px] border-[#1E1D1B] bg-[#FDF0C4] px-2 py-0.5 text-[11px] font-black text-[#1E1D1B]">
-                        {networkInfo?.publicUrl ? '外网地址二维码' : '局域网扫码连接'}
+                        {networkInfo?.publicUrl
+                          ? t('settings.mobile.qrPublic')
+                          : t('settings.mobile.qrLan')}
                       </span>
                     </div>
 
@@ -1669,7 +1739,7 @@ export function SettingsModal() {
                           <div>
                             <p className="text-xs font-black mb-1 flex items-center gap-1">
                               <Globe className="w-3.5 h-3.5" />
-                              <span>外网访问地址：</span>
+                              <span>{t('settings.mobile.publicUrlLabel')}</span>
                             </p>
                             <div className="flex items-center justify-between gap-2 rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-2.5 py-1.5">
                               <code className="text-xs font-black truncate">
@@ -1683,12 +1753,12 @@ export function SettingsModal() {
                                 {copiedText === networkInfo.publicUrl ? (
                                   <>
                                     <Check className="w-3 h-3" />
-                                    <span>已复制</span>
+                                    <span>{t('common.copied')}</span>
                                   </>
                                 ) : (
                                   <>
                                     <Copy className="w-3 h-3" />
-                                    <span>复制</span>
+                                    <span>{t('common.copy')}</span>
                                   </>
                                 )}
                               </button>
@@ -1697,7 +1767,9 @@ export function SettingsModal() {
                         )}
 
                         <div>
-                          <p className="text-xs font-black mb-1">同 Wi-Fi 访问地址：</p>
+                          <p className="text-xs font-black mb-1">
+                            {t('settings.mobile.lanUrlsLabel')}
+                          </p>
                           {networkInfo && networkInfo.lanUrls.length > 0 ? (
                             <div className="space-y-1.5">
                               {networkInfo.lanUrls.map((url) => (
@@ -1714,12 +1786,12 @@ export function SettingsModal() {
                                     {copiedText === url ? (
                                       <>
                                         <Check className="w-3 h-3" />
-                                        <span>已复制</span>
+                                        <span>{t('common.copied')}</span>
                                       </>
                                     ) : (
                                       <>
                                         <Copy className="w-3 h-3" />
-                                        <span>复制</span>
+                                        <span>{t('common.copy')}</span>
                                       </>
                                     )}
                                   </button>
@@ -1728,7 +1800,9 @@ export function SettingsModal() {
                             </div>
                           ) : (
                             <p className="text-xs font-bold text-[var(--ink-soft)]">
-                              当前仅本机可用（http://127.0.0.1:{networkInfo?.webPort ?? 5173}）
+                              {t('settings.mobile.localhostOnly', {
+                                port: networkInfo?.webPort ?? 5173,
+                              })}
                             </p>
                           )}
                         </div>
@@ -1736,8 +1810,11 @@ export function SettingsModal() {
                         {networkInfo && (
                           <p className="text-[11px] font-bold text-[var(--ink-muted)]">
                             {networkInfo.webPort === networkInfo.port
-                              ? `当前服务端口 :${networkInfo.port}`
-                              : `页面端口 :${networkInfo.webPort} · 当前服务端口 :${networkInfo.port}`}
+                              ? t('settings.mobile.portSingle', { port: networkInfo.port })
+                              : t('settings.mobile.portSplit', {
+                                  webPort: networkInfo.webPort,
+                                  port: networkInfo.port,
+                                })}
                           </p>
                         )}
                       </div>
@@ -1761,7 +1838,7 @@ export function SettingsModal() {
                         />
                         <span className="text-sm font-black flex items-center gap-1.5">
                           <Lock className="w-4 h-4" />
-                          开启外出访问密码
+                          {t('settings.mobile.requirePwd')}
                         </span>
                       </label>
 
@@ -1776,18 +1853,18 @@ export function SettingsModal() {
                         ) : (
                           <KeyRound className="w-3.5 h-3.5" />
                         )}
-                        <span>生成密码</span>
+                        <span>{t('settings.mobile.genPwdBtn')}</span>
                       </button>
                     </div>
 
                     <p className="text-[11px] font-bold text-[var(--ink-soft)]">
-                      开启后，在当前电脑直接用无需密码；从手机或外网访问时需输入此密码。
+                      {t('settings.mobile.pwdDesc')}
                     </p>
 
                     {freshGeneratedToken && (
                       <div className="rounded-lg border-2 border-[var(--ink)] fill-cream p-2.5 space-y-1">
                         <p className="text-[11px] font-black">
-                          新生成的访问密码（仅展示这一次，请复制保存）：
+                          {t('settings.mobile.freshPwdNotice')}
                         </p>
                         <div className="flex items-center justify-between gap-2">
                           <code className="text-xs font-black break-all select-all">
@@ -1798,7 +1875,9 @@ export function SettingsModal() {
                             onClick={() => void handleCopy(freshGeneratedToken)}
                             className="ink-btn fill-mint px-2 py-0.5 text-[11px] shrink-0"
                           >
-                            {copiedText === freshGeneratedToken ? '已复制' : '复制密码'}
+                            {copiedText === freshGeneratedToken
+                              ? t('common.copied')
+                              : t('settings.mobile.copyPwd')}
                           </button>
                         </div>
                       </div>
@@ -1807,7 +1886,7 @@ export function SettingsModal() {
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <div>
                         <label className="block text-[11px] font-black mb-1">
-                          外网访问地址（可选）
+                          {t('settings.mobile.publicUrlInputLabel')}
                         </label>
                         <input
                           type="text"
@@ -1821,7 +1900,7 @@ export function SettingsModal() {
                       </div>
                       <div>
                         <label className="block text-[11px] font-black mb-1">
-                          访问密码（留空保持不变）
+                          {t('settings.mobile.pwdInputLabel')}
                         </label>
                         <input
                           type="password"
@@ -1831,8 +1910,10 @@ export function SettingsModal() {
                           }
                           placeholder={
                             settings?.remoteAccess?.hasAccessToken
-                              ? `已设置 (${settings.remoteAccess.accessTokenMasked})`
-                              : '点击上方「生成密码」或自行输入'
+                              ? t('settings.mobile.pwdConfigured', {
+                                  masked: settings.remoteAccess.accessTokenMasked,
+                                })
+                              : t('settings.mobile.pwdPlaceholder')
                           }
                           className="ink-input w-full px-2.5 py-1.5 text-xs"
                         />
@@ -1841,14 +1922,14 @@ export function SettingsModal() {
 
                     <details className="rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-2.5 py-2">
                       <summary className="cursor-pointer text-[11.5px] font-black text-[var(--ink)]">
-                        外出不在同一 Wi-Fi 怎么连？
+                        {t('settings.mobile.awayHelpTitle')}
                       </summary>
                       <p className="mt-1.5 text-[11px] font-bold leading-relaxed text-[var(--ink-soft)]">
-                        可以使用常见远程工具（如 Tailscale 私人组网、Cloudflare Tunnel、cpolar 或个人反向代理），把本机{' '}
+                        {t('settings.mobile.awayHelpPrefix')}
                         <code className="rounded border border-[var(--ink)] bg-[var(--bg-muted)] px-1 py-0.5">
                           http://127.0.0.1:{activePort}
-                        </code>{' '}
-                        映射为外部访问地址后填到上方，并开启访问密码即可安全连接。
+                        </code>
+                        {t('settings.mobile.awayHelpSuffix')}
                       </p>
                     </details>
 
@@ -1861,7 +1942,7 @@ export function SettingsModal() {
                         disabled={saving}
                         className="ink-btn fill-cream px-3.5 py-1.5 text-xs"
                       >
-                        {saving ? '保存中...' : '保存连接设置'}
+                        {saving ? t('common.saving') : t('settings.mobile.saveBtn')}
                       </button>
                     </div>
                   </form>
@@ -1869,16 +1950,16 @@ export function SettingsModal() {
               )}
 
               {settingsTab === 'tools' && (
-                /* TAB 3: Local Custom Tool Library (vault/tools/) */
+                /* TAB 3: Local Custom Tool Library, MCP Servers & Diagnostics */
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-base font-black tracking-tight flex items-center gap-1.5">
                         <Wrench className="w-4 h-4" />
-                        本地自定义工具库
+                        {t('settings.tools.title')}
                       </h3>
                       <p className="text-xs font-bold text-[var(--ink-soft)] mt-0.5">
-                        经你批准保存的 Python 工具存放在 vault/tools/，运行时自动隔离环境变量，不传递任何 API 密钥。
+                        {t('settings.tools.desc')}
                       </p>
                     </div>
                     <button
@@ -1887,15 +1968,15 @@ export function SettingsModal() {
                       className="ink-btn fill-sky px-2.5 py-1 text-xs"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
-                      <span>刷新列表</span>
+                      <span>{t('settings.tools.refreshBtn')}</span>
                     </button>
                   </div>
 
                   {customTools.length === 0 ? (
                     <div className="rounded-xl border-2 border-dashed border-[var(--ink-muted)] p-6 text-center space-y-1.5">
-                      <p className="text-sm font-black">当前还没有已保存的自定义工具</p>
+                      <p className="text-sm font-black">{t('settings.tools.emptyTitle')}</p>
                       <p className="text-xs font-semibold text-[var(--ink-soft)]">
-                        当 AI 遇到特殊文件格式或需要定制本地脚本时，会在对话区提交工具提议卡片，经你审查并批准后才会出现在这里。
+                        {t('settings.tools.emptyDesc')}
                       </p>
                     </div>
                   ) : (
@@ -1920,7 +2001,7 @@ export function SettingsModal() {
                                       tool.enabled ? 'fill-mint' : 'bg-[var(--bg-muted)]'
                                     }`}
                                   >
-                                    {tool.enabled ? '已启用' : '已停用'}
+                                    {tool.enabled ? t('common.enabled') : t('common.disabled')}
                                   </span>
                                 </div>
                                 <p className="mt-1 text-xs font-bold text-[var(--ink-soft)]">
@@ -1936,7 +2017,7 @@ export function SettingsModal() {
                                     tool.enabled ? 'bg-[var(--bg-surface)]' : 'fill-mint'
                                   }`}
                                 >
-                                  {tool.enabled ? '停用' : '启用'}
+                                  {tool.enabled ? t('common.disable') : t('common.enable')}
                                 </button>
                                 <button
                                   type="button"
@@ -1951,17 +2032,19 @@ export function SettingsModal() {
                                   className={`ink-btn px-2 py-1 text-[11px] ${
                                     isConfirming ? 'fill-coral' : 'bg-[var(--bg-surface)]'
                                   }`}
-                                  title="删除此自定义工具"
+                                  title={t('settings.tools.deleteTitle')}
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
-                                  {isConfirming && <span>确认删?</span>}
+                                  {isConfirming && <span>{t('common.confirmDelete')}</span>}
                                 </button>
                               </div>
                             </div>
 
                             {tool.allowedPaths && tool.allowedPaths.length > 0 && (
                               <div className="flex flex-wrap items-center gap-1 text-[10.5px] font-bold">
-                                <span className="text-[var(--ink-muted)]">声明访问路径：</span>
+                                <span className="text-[var(--ink-muted)]">
+                                  {t('settings.tools.declaredPaths')}
+                                </span>
                                 {tool.allowedPaths.map((p) => (
                                   <code
                                     key={p}
@@ -1976,7 +2059,7 @@ export function SettingsModal() {
                             <details className="pt-0.5">
                               <summary className="cursor-pointer inline-flex items-center gap-1 text-[11px] font-black text-[var(--ink-soft)] hover:text-[var(--ink)]">
                                 <Code2 className="w-3.5 h-3.5" />
-                                <span>查看 Python 源码</span>
+                                <span>{t('settings.tools.viewSource')}</span>
                               </summary>
                               <pre className="mt-1.5 max-h-56 overflow-auto rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] p-2.5 text-[11px] font-mono leading-relaxed ink-scroll">
                                 {tool.scriptCode}
@@ -1994,10 +2077,10 @@ export function SettingsModal() {
                       <div>
                         <h3 className="text-base font-black tracking-tight flex items-center gap-1.5">
                           <Plug className="w-4 h-4" />
-                          MCP 外部工具 ({mcpServers.length})
+                          {t('settings.mcp.title', { count: mcpServers.length })}
                         </h3>
                         <p className="text-xs font-bold text-[var(--ink-soft)] mt-0.5">
-                          连接外部 HTTP 或本地 Stdio MCP 服务，已发现的工具会自动挂载给 AI 使用。
+                          {t('settings.mcp.desc')}
                         </p>
                       </div>
                       <div className="flex items-center gap-1.5">
@@ -2008,7 +2091,7 @@ export function SettingsModal() {
                           className="ink-btn fill-sky px-2.5 py-1 text-xs"
                         >
                           <RefreshCw className={`w-3.5 h-3.5 ${mcpLoading ? 'animate-spin' : ''}`} />
-                          <span>刷新</span>
+                          <span>{t('common.refresh')}</span>
                         </button>
                         <button
                           type="button"
@@ -2019,7 +2102,11 @@ export function SettingsModal() {
                           className="ink-btn fill-cream px-2.5 py-1 text-xs"
                         >
                           <Plus className="w-3.5 h-3.5" />
-                          <span>{mcpFormOpen ? '收起表单' : '添加服务'}</span>
+                          <span>
+                            {mcpFormOpen
+                              ? t('settings.mcp.hideForm')
+                              : t('settings.mcp.addServer')}
+                          </span>
                         </button>
                       </div>
                     </div>
@@ -2037,17 +2124,21 @@ export function SettingsModal() {
                       >
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           <div>
-                            <label className="block text-[11px] font-black mb-1">服务名称</label>
+                            <label className="block text-[11px] font-black mb-1">
+                              {t('settings.mcp.serverName')}
+                            </label>
                             <input
                               type="text"
                               value={mcpName}
                               onChange={(e) => setMcpName(e.target.value)}
-                              placeholder="例如：本地文档检索 / GitHub MCP"
+                              placeholder={t('settings.mcp.serverNamePlaceholder')}
                               className="ink-input w-full px-2.5 py-1.5 text-xs"
                             />
                           </div>
                           <div>
-                            <label className="block text-[11px] font-black mb-1">连接方式</label>
+                            <label className="block text-[11px] font-black mb-1">
+                              {t('settings.mcp.transport')}
+                            </label>
                             <div className="flex items-center gap-1.5">
                               <button
                                 type="button"
@@ -2069,7 +2160,7 @@ export function SettingsModal() {
                                     : 'bg-[var(--bg-surface)]'
                                 }`}
                               >
-                                Stdio 本地命令
+                                {t('settings.mcp.stdioLabel')}
                               </button>
                             </div>
                           </div>
@@ -2079,7 +2170,7 @@ export function SettingsModal() {
                           <div className="space-y-2">
                             <div>
                               <label className="block text-[11px] font-black mb-1">
-                                HTTP 服务地址 (JSON-RPC 2.0)
+                                {t('settings.mcp.httpUrlLabel')}
                               </label>
                               <input
                                 type="url"
@@ -2091,7 +2182,7 @@ export function SettingsModal() {
                             </div>
                             <div>
                               <label className="block text-[11px] font-black mb-1">
-                                请求头（可选，每行一条 Key: Value，保存后不回显明文）
+                                {t('settings.mcp.headersLabel')}
                               </label>
                               <textarea
                                 rows={2}
@@ -2106,7 +2197,9 @@ export function SettingsModal() {
                           <div className="space-y-2">
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                               <div>
-                                <label className="block text-[11px] font-black mb-1">启动命令</label>
+                                <label className="block text-[11px] font-black mb-1">
+                                  {t('settings.mcp.commandLabel')}
+                                </label>
                                 <input
                                   type="text"
                                   value={mcpCommand}
@@ -2117,7 +2210,7 @@ export function SettingsModal() {
                               </div>
                               <div className="sm:col-span-2">
                                 <label className="block text-[11px] font-black mb-1">
-                                  参数（空格分隔，含空格路径请加引号）
+                                  {t('settings.mcp.argsLabel')}
                                 </label>
                                 <input
                                   type="text"
@@ -2129,7 +2222,7 @@ export function SettingsModal() {
                               </div>
                             </div>
                             <p className="text-[11px] font-bold text-[var(--ink-soft)]">
-                              本地子进程会自动移除所有 API 密钥与口令环境变量。
+                              {t('settings.mcp.stdioSecurityNote')}
                             </p>
                           </div>
                         )}
@@ -2140,7 +2233,7 @@ export function SettingsModal() {
                             onClick={() => setMcpFormOpen(false)}
                             className="ink-btn px-3 py-1 text-xs"
                           >
-                            取消
+                            {t('common.cancel')}
                           </button>
                           <button
                             type="submit"
@@ -2150,10 +2243,10 @@ export function SettingsModal() {
                             {mcpSubmitting ? (
                               <>
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                <span>添加中...</span>
+                                <span>{t('settings.mcp.adding')}</span>
                               </>
                             ) : (
-                              <span>保存并连接</span>
+                              <span>{t('settings.mcp.saveConnect')}</span>
                             )}
                           </button>
                         </div>
@@ -2162,9 +2255,9 @@ export function SettingsModal() {
 
                     {mcpServers.length === 0 ? (
                       <div className="rounded-xl border-2 border-dashed border-[var(--ink-muted)] p-4 text-center space-y-1">
-                        <p className="text-xs font-black">尚未添加外部 MCP 服务</p>
+                        <p className="text-xs font-black">{t('settings.mcp.emptyTitle')}</p>
                         <p className="text-[11px] font-semibold text-[var(--ink-soft)]">
-                          点击右上角「添加服务」，可接入兼容标准 MCP 协议的外部工具服务。
+                          {t('settings.mcp.emptyDesc')}
                         </p>
                       </div>
                     ) : (
@@ -2201,10 +2294,10 @@ export function SettingsModal() {
                                       }`}
                                     >
                                       {!server.enabled
-                                        ? '已停用'
+                                        ? t('common.disabled')
                                         : status?.connected
-                                          ? `已连接 · ${toolCount} 个工具`
-                                          : '未连接'}
+                                          ? t('settings.mcp.connectedCount', { count: toolCount })
+                                          : t('settings.mcp.disconnected')}
                                     </span>
                                   </div>
                                   <p className="text-[11px] font-mono text-[var(--ink-soft)] truncate">
@@ -2214,10 +2307,12 @@ export function SettingsModal() {
                                   </p>
                                   {server.hasHeaders && (
                                     <p className="text-[10.5px] font-bold text-[var(--ink-muted)]">
-                                      已配置请求头：
-                                      {server.headerKeys && server.headerKeys.length > 0
-                                        ? server.headerKeys.join(', ')
-                                        : '已加密保存'}
+                                      {t('settings.mcp.configuredHeaders', {
+                                        keys:
+                                          server.headerKeys && server.headerKeys.length > 0
+                                            ? server.headerKeys.join(', ')
+                                            : t('settings.mcp.savedSecurely'),
+                                      })}
                                     </p>
                                   )}
                                 </div>
@@ -2227,13 +2322,13 @@ export function SettingsModal() {
                                     type="button"
                                     onClick={() => void handleRefreshMcpServer(server.id)}
                                     disabled={!server.enabled || isRefreshing}
-                                    title="重新连接并拉取工具列表"
+                                    title={t('settings.mcp.refreshToolsTitle')}
                                     className="ink-btn fill-sky px-2 py-1 text-[11px]"
                                   >
                                     <RefreshCw
                                       className={`w-3 h-3 ${isRefreshing ? 'animate-spin' : ''}`}
                                     />
-                                    <span>刷新工具</span>
+                                    <span>{t('settings.mcp.refreshToolsBtn')}</span>
                                   </button>
                                   <button
                                     type="button"
@@ -2242,7 +2337,7 @@ export function SettingsModal() {
                                       server.enabled ? 'bg-[var(--bg-surface)]' : 'fill-mint'
                                     }`}
                                   >
-                                    {server.enabled ? '停用' : '启用'}
+                                    {server.enabled ? t('common.disable') : t('common.enable')}
                                   </button>
                                   <button
                                     type="button"
@@ -2257,35 +2352,35 @@ export function SettingsModal() {
                                     className={`ink-btn px-2 py-1 text-[11px] ${
                                       isConfirming ? 'fill-coral' : 'bg-[var(--bg-surface)]'
                                     }`}
-                                    title="删除此 MCP 服务"
+                                    title={t('settings.mcp.deleteTitle')}
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
-                                    {isConfirming && <span>确认删?</span>}
+                                    {isConfirming && <span>{t('common.confirmDelete')}</span>}
                                   </button>
                                 </div>
                               </div>
 
                               {status?.lastError && (
                                 <div className="rounded-lg border-[1.5px] border-[var(--ink)] fill-coral px-2.5 py-1.5 text-[11px] font-bold">
-                                  连接提示：{status.lastError}
+                                  {t('settings.mcp.connectionNote', { msg: status.lastError })}
                                 </div>
                               )}
 
                               {status?.tools && status.tools.length > 0 && (
                                 <details className="pt-0.5">
                                   <summary className="cursor-pointer text-[11px] font-black text-[var(--ink-soft)] hover:text-[var(--ink)]">
-                                    查看已挂载工具 ({status.tools.length})
+                                    {t('settings.mcp.mountedTools', { count: status.tools.length })}
                                   </summary>
                                   <div className="mt-1.5 space-y-1 max-h-40 overflow-y-auto ink-scroll">
-                                    {status.tools.map((t) => (
+                                    {status.tools.map((toolItem) => (
                                       <div
-                                        key={t.name}
+                                        key={toolItem.name}
                                         className="rounded-lg border border-[var(--ink)]/40 bg-[var(--bg-muted)] px-2 py-1 text-[11px]"
                                       >
-                                        <code className="font-mono font-black">{t.name}</code>
-                                        {t.description && (
+                                        <code className="font-mono font-black">{toolItem.name}</code>
+                                        {toolItem.description && (
                                           <p className="text-[10.5px] font-semibold text-[var(--ink-soft)] mt-0.5">
-                                            {t.description}
+                                            {toolItem.description}
                                           </p>
                                         )}
                                       </div>
@@ -2307,10 +2402,10 @@ export function SettingsModal() {
                         <div>
                           <h3 className="text-sm font-black tracking-tight flex items-center gap-1.5">
                             <Activity className="w-4 h-4" />
-                            应用诊断
+                            {t('settings.diag.title')}
                           </h3>
                           <p className="text-[11px] font-bold text-[var(--ink-soft)] mt-0.5">
-                            汇集脱敏后的启动日志、最近报错与运行记录，不会包含 API 密钥或访问密码。
+                            {t('settings.diag.desc')}
                           </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -2325,7 +2420,7 @@ export function SettingsModal() {
                             ) : (
                               <Copy className="w-3.5 h-3.5" />
                             )}
-                            <span>复制诊断信息</span>
+                            <span>{t('settings.diag.copyBtn')}</span>
                           </button>
                           <button
                             type="button"
@@ -2333,7 +2428,7 @@ export function SettingsModal() {
                             className="ink-btn fill-cream px-2.5 py-1 text-xs"
                           >
                             <Sparkles className="w-3.5 h-3.5" />
-                            <span>让 AI 诊断最近异常</span>
+                            <span>{t('settings.diag.askAiBtn')}</span>
                           </button>
                         </div>
                       </div>
@@ -2341,13 +2436,15 @@ export function SettingsModal() {
                       {diagBundle && (
                         <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-[var(--ink-soft)]">
                           <span className="rounded-md border border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5">
-                            版本 v{diagBundle.appVersion}
+                            {t('settings.diag.version', { version: diagBundle.appVersion })}
                           </span>
                           <span className="rounded-md border border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5">
-                            最近报错 {diagBundle.recentErrors.length} 条
+                            {t('settings.diag.errorCount', {
+                              count: diagBundle.recentErrors.length,
+                            })}
                           </span>
                           <span className="rounded-md border border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5">
-                            启动日志 {diagBundle.bootLogTail.length} 行
+                            {t('settings.diag.bootLines', { count: diagBundle.bootLogTail.length })}
                           </span>
                         </div>
                       )}

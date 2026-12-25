@@ -1,4 +1,10 @@
-import type { AccentToken, DesktopBridge, DesktopCaptureSource } from '@learning-os/shared';
+import type {
+  AccentToken,
+  AppLocale,
+  DesktopBridge,
+  DesktopCaptureSource,
+} from '@learning-os/shared';
+import { getStoredLocale, tOs } from './i18n';
 
 interface DocumentPictureInPictureApi {
   requestWindow: (options?: { width?: number; height?: number }) => Promise<Window>;
@@ -27,13 +33,14 @@ function renderMangaStickyIntoWindow(
   targetWin: Window,
   sticky: { id: string; title: string; text: string; accent: AccentToken },
   badgeLabel: string,
+  locale: AppLocale,
 ): void {
   const doc = targetWin.document;
   const bg = ACCENT_BG_MAP[sticky.accent] ?? ACCENT_BG_MAP.cream;
-  const titleText = sticky.title?.trim() || '手账便签';
-  const bodyText = sticky.text?.trim() || '（空白便签）';
+  const titleText = sticky.title?.trim() || tOs(locale, 'sticky.windowFallbackTitle');
+  const bodyText = sticky.text?.trim() || tOs(locale, 'sticky.emptyBody');
 
-  doc.title = `${titleText} · 圈圈划划`;
+  doc.title = tOs(locale, 'sticky.windowTitle', { title: titleText });
 
   // Clear existing body/head safely
   if (doc.head) {
@@ -141,7 +148,7 @@ function renderMangaStickyIntoWindow(
   const closeBtn = doc.createElement('button');
   closeBtn.type = 'button';
   closeBtn.className = 'close-btn';
-  closeBtn.textContent = '关闭';
+  closeBtn.textContent = tOs(locale, 'common.close');
   closeBtn.addEventListener('click', () => {
     targetWin.close();
   });
@@ -178,12 +185,13 @@ export function getDesktopPlatform(): string | null {
   return getDesktopBridge()?.platform ?? null;
 }
 
-export function getFloatStickyLabel(): string {
-  if (isDesktopApp()) return '钉在桌面';
+export function getFloatStickyLabel(locale?: AppLocale): string {
+  const activeLocale = locale ?? getStoredLocale();
+  if (isDesktopApp()) return tOs(activeLocale, 'sticky.floatLabelDesktop');
   if (typeof window !== 'undefined' && 'documentPictureInPicture' in window) {
-    return '钉在桌面';
+    return tOs(activeLocale, 'sticky.floatLabelDesktop');
   }
-  return '悬浮置顶';
+  return tOs(activeLocale, 'sticky.floatLabelPopup');
 }
 
 export async function pickDesktopFiles(): Promise<string[]> {
@@ -260,6 +268,8 @@ export async function floatDesktopSticky(sticky: {
 
   if (typeof window === 'undefined') return false;
 
+  const activeLocale = getStoredLocale();
+
   // 2. Chrome / Edge 116+ Document Picture-in-Picture (true OS-level always-on-top floating window!)
   if (window.documentPictureInPicture && typeof window.documentPictureInPicture.requestWindow === 'function') {
     try {
@@ -267,7 +277,12 @@ export async function floatDesktopSticky(sticky: {
         width: 320,
         height: 250,
       });
-      renderMangaStickyIntoWindow(pipWin, sticky, '置顶便签 · Always on Top');
+      renderMangaStickyIntoWindow(
+        pipWin,
+        sticky,
+        tOs(activeLocale, 'sticky.floatBadgePip'),
+        activeLocale,
+      );
       return true;
     } catch {
       // Fall through to popup window fallback
@@ -278,7 +293,12 @@ export async function floatDesktopSticky(sticky: {
   try {
     const existing = openPopupWindows.get(sticky.id);
     if (existing && !existing.closed) {
-      renderMangaStickyIntoWindow(existing, sticky, '悬浮便签');
+      renderMangaStickyIntoWindow(
+        existing,
+        sticky,
+        tOs(activeLocale, 'sticky.floatBadgePopup'),
+        activeLocale,
+      );
       existing.focus();
       return true;
     }
@@ -295,7 +315,12 @@ export async function floatDesktopSticky(sticky: {
       },
       { once: true },
     );
-    renderMangaStickyIntoWindow(popup, sticky, '悬浮便签');
+    renderMangaStickyIntoWindow(
+      popup,
+      sticky,
+      tOs(activeLocale, 'sticky.floatBadgePopup'),
+      activeLocale,
+    );
     popup.focus();
     return true;
   } catch {

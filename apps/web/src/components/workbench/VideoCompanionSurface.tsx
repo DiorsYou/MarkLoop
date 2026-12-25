@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  AppLocale,
   DesktopCaptureSource,
   KnowledgeCard,
   VideoHighlightNote,
@@ -33,20 +34,12 @@ import {
   selectDesktopCaptureSource,
 } from '../../lib/desktop';
 import { useOSStore } from '../../store/useOSStore';
+import { tWorkbench, useWorkbenchI18n } from './workbenchI18n';
 
 interface VideoCompanionSurfaceProps {
   card: KnowledgeCard;
   onOpenAgentMobile?: () => void;
 }
-
-const SAMPLE_SRT_TEMPLATE = `00:00:12,000 --> 00:00:45,000
-本节课首先讲清楚为什么长上下文并不是越大越好，KV Cache 显存和注意力稀释才是核心瓶颈。
-
-00:01:30,000 --> 00:02:18,000
-重点看白板上的三段式 Context Budget：固定前缀保持 Prompt Cache 命中，中间放当前精读卡片，底部做自动压缩摘要。
-
-00:03:05,000 --> 00:03:55,000
-最后一步是 Permission Gate：当 Agent 要改写用户知识库或触发外部动作前，必须有可审计的权限闸门与快照回滚。`;
 
 const DIFF_WIDTH = 64;
 const DIFF_HEIGHT = 36;
@@ -119,7 +112,7 @@ function computeNormalizedFrameDelta(a: Uint8Array, b: Uint8Array): number {
   return sum / (len * 255);
 }
 
-function blobToBase64(blob: Blob): Promise<string> {
+function blobToBase64(blob: Blob, errorMsg = 'Failed to read audio slice'): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -127,7 +120,7 @@ function blobToBase64(blob: Blob): Promise<string> {
       const commaIdx = result.indexOf(',');
       resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
     };
-    reader.onerror = () => reject(new Error('音频分片读取失败'));
+    reader.onerror = () => reject(new Error(errorMsg));
     reader.readAsDataURL(blob);
   });
 }
@@ -135,7 +128,8 @@ function blobToBase64(blob: Blob): Promise<string> {
 function buildDemoTimelineFrame(
   cardTitle: string,
   timeLabel: string,
-  note: VideoHighlightNote | null
+  note: VideoHighlightNote | null,
+  locale: AppLocale = 'zh-CN'
 ): string | undefined {
   try {
     const canvas = document.createElement('canvas');
@@ -166,15 +160,13 @@ function buildDemoTimelineFrame(
 
     ctx.font = 'bold 20px sans-serif';
     ctx.fillStyle = '#1D4ED8';
-    const heading = note ? note.title : '示例课程时间轴画面';
-    ctx.fillText(heading.slice(0, 30), 28, 152);
+    const heading = note ? note.title : tWorkbench(locale, 'video.demoHeading');
+    ctx.fillText(heading.slice(0, 34), 28, 152);
 
     ctx.font = '16px sans-serif';
     ctx.fillStyle = '#1E1D1B';
-    const body = note
-      ? note.summary
-      : '请载入本地视频文件或捕获网课窗口以截取真实视频帧，当前为时间轴讲义预览帧。';
-    const maxPerLine = 32;
+    const body = note ? note.summary : tWorkbench(locale, 'video.demoBody');
+    const maxPerLine = locale === 'en' ? 48 : 32;
     for (let i = 0; i < 4; i++) {
       const chunk = body.slice(i * maxPerLine, (i + 1) * maxPerLine);
       if (!chunk) break;
@@ -191,6 +183,7 @@ export function VideoCompanionSurface({
   card,
   onOpenAgentMobile,
 }: VideoCompanionSurfaceProps) {
+  const { locale, t } = useWorkbenchI18n();
   const desktopMode = useMemo(() => isDesktopApp(), []);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -410,10 +403,10 @@ export function VideoCompanionSurface({
 
       setAutoCapturedCount((c) => c + 1);
       setLastCapture({ dataUrl: frameDataUrl, timeLabel, isDemo: false });
-      setCaptureFeedback(`画面变化已稳定，自动抓取 @ ${timeLabel} 并交由 AI 记笔记`);
+      setCaptureFeedback(t('video.autoCapturedFeedback', { time: timeLabel }));
 
       void sendAgentMessage({
-        message: `检测到网课画面在 ${timeLabel} 发生翻页或板书变化。请提炼这一帧的核心要点，并调用 append_video_note 在 ${timeSec} 秒处追加一条精炼的时间轴重点笔记。`,
+        message: t('video.autoCapturedPrompt', { time: timeLabel, sec: timeSec }),
         mode: 'explain',
         frameDataUrl,
         videoTimestampSec: timeSec,
@@ -422,7 +415,7 @@ export function VideoCompanionSurface({
 
     const intervalId = window.setInterval(tick, 3000);
     return () => window.clearInterval(intervalId);
-  }, [isCapturing, autoCaptureEnabled, card.id, sendAgentMessage]);
+  }, [isCapturing, autoCaptureEnabled, card.id, sendAgentMessage, t]);
 
   // Optional Live Audio Transcription (45s MediaRecorder slices -> /api/media/transcribe)
   useEffect(() => {
@@ -434,7 +427,7 @@ export function VideoCompanionSurface({
     const stream = captureStreamRef.current;
     const audioTracks = stream?.getAudioTracks() ?? [];
     if (audioTracks.length === 0 || typeof MediaRecorder === 'undefined') {
-      setCaptureFeedback('当前捕获流未包含可用音频轨，无法进行同步语音转写');
+      setCaptureFeedback(t('video.noAudioTrack'));
       setAutoTranscribeEnabled(false);
       return;
     }
@@ -458,7 +451,7 @@ export function VideoCompanionSurface({
           ? new MediaRecorder(audioStream, { mimeType: preferredMime })
           : new MediaRecorder(audioStream);
       } catch {
-        setCaptureFeedback('当前环境不支持浏览器录音分片');
+        setCaptureFeedback(t('video.noRecorderSupport'));
         setAutoTranscribeEnabled(false);
         return;
       }
@@ -477,7 +470,7 @@ export function VideoCompanionSurface({
         if (chunks.length > 0) {
           const blob = new Blob(chunks, { type: mimeType });
           setTranscribingSlice(true);
-          void blobToBase64(blob)
+          void blobToBase64(blob, t('video.audioReadError'))
             .then((audioBase64) =>
               transcribeMedia({
                 audioBase64,
@@ -488,7 +481,7 @@ export function VideoCompanionSurface({
             .then((res) => {
               if (cancelled) return;
               if (!res.ok) {
-                setCaptureFeedback(res.error || '语音转写失败，请在设置中检查 Whisper 配置');
+                setCaptureFeedback(res.error || t('video.transcribeFailedCheck'));
                 return;
               }
               const newSegments =
@@ -513,14 +506,19 @@ export function VideoCompanionSurface({
                   },
                 });
                 setCaptureFeedback(
-                  `已转写 @ ${formatSeconds(sliceOffsetSec)}：${newSegments[0].text.slice(0, 28)}…`
+                  t('video.transcribedFeedback', {
+                    time: formatSeconds(sliceOffsetSec),
+                    text: newSegments[0].text.slice(0, 30),
+                  })
                 );
               }
             })
             .catch((err) => {
               if (!cancelled) {
                 setCaptureFeedback(
-                  err instanceof Error ? `语音转写失败：${err.message}` : '语音转写失败'
+                  err instanceof Error
+                    ? t('video.transcribeFailedReason', { error: err.message })
+                    : t('video.transcribeFailed')
                 );
               }
             })
@@ -564,6 +562,7 @@ export function VideoCompanionSurface({
     card.videoMeta,
     updateCard,
     stopAudioTranscriptionLoop,
+    t,
   ]);
 
   const activeNote = useMemo(() => {
@@ -585,7 +584,7 @@ export function VideoCompanionSurface({
         const sources = await listDesktopCaptureSources();
         setCaptureSources(sources);
         if (sources.length === 0) {
-          setCaptureFeedback('未检测到可捕获的窗口或屏幕，请确认应用权限');
+          setCaptureFeedback(t('video.noSourcesFound'));
         }
       } finally {
         setLoadingSources(false);
@@ -594,7 +593,7 @@ export function VideoCompanionSurface({
     }
 
     // Browser mode: invoke standard getDisplayMedia directly
-    await startDisplayMediaCapture('浏览器窗口 / 屏幕');
+    await startDisplayMediaCapture(t('video.browserCaptureLabel'));
   };
 
   const startDisplayMediaCapture = async (label: string, desktopSourceId?: string) => {
@@ -605,7 +604,7 @@ export function VideoCompanionSurface({
         await selectDesktopCaptureSource(desktopSourceId);
       }
       if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
-        setCaptureFeedback('当前浏览器环境不支持窗口/屏幕捕获');
+        setCaptureFeedback(t('video.noDisplayMedia'));
         return;
       }
 
@@ -637,7 +636,7 @@ export function VideoCompanionSurface({
       if (videoTrack) {
         videoTrack.addEventListener('ended', () => {
           stopWindowCapture();
-          setCaptureFeedback('窗口捕获已结束');
+          setCaptureFeedback(t('video.captureEnded'));
         });
       }
 
@@ -648,15 +647,17 @@ export function VideoCompanionSurface({
 
       setCaptureFeedback(
         stream.getAudioTracks().length > 0
-          ? `已开始捕获「${label}」（含画面与音频，可开启自动记笔记与语音转写）`
-          : `已开始捕获「${label}」（仅画面，可开启画面变化自动记笔记）`
+          ? t('video.captureStartedWithAudio', { label })
+          : t('video.captureStartedVideoOnly', { label })
       );
     } catch (err) {
       if (desktopSourceId) {
         await selectDesktopCaptureSource(null);
       }
       setCaptureFeedback(
-        err instanceof Error ? `未能启动窗口捕获：${err.message}` : '用户取消了窗口捕获'
+        err instanceof Error
+          ? t('video.captureFailedReason', { error: err.message })
+          : t('video.captureCancelled')
       );
     }
   };
@@ -672,7 +673,7 @@ export function VideoCompanionSurface({
     setLocalVideoUrl(nextUrl);
     setLocalFileName(file.name);
     setSourceMode('local');
-    setCaptureFeedback(`已加载本地视频「${file.name}」（零上传直读）`);
+    setCaptureFeedback(t('video.loadedLocalVideo', { name: file.name }));
     e.target.value = '';
   };
 
@@ -707,23 +708,24 @@ export function VideoCompanionSurface({
       frameDataUrl = captureVideoElementJpeg(activeVideoEl);
     } else {
       isDemo = true;
-      frameDataUrl = buildDemoTimelineFrame(card.title, timeLabel, activeNote);
+      frameDataUrl = buildDemoTimelineFrame(card.title, timeLabel, activeNote, locale);
     }
 
     const customQ = frameQuestion.trim();
+    const section =
+      activeNote && sourceMode === 'local'
+        ? t('video.framePromptSection', { title: activeNote.title })
+        : '';
     const prompt =
-      customQ ||
-      `请解析视频 ${timeLabel} 这一帧里的板书、图表或核心概念${
-        activeNote && sourceMode === 'local' ? `（当前时间点对应重点：${activeNote.title}）` : ''
-      }，用直白简洁的方式告诉我重点是什么、容易踩什么坑。`;
+      customQ || t('video.framePrompt', { time: timeLabel, section });
 
     setLastCapture({ dataUrl: frameDataUrl, timeLabel, isDemo });
     setCaptureFeedback(
       isDemo
-        ? `已发送时间轴预览帧 @ ${timeLabel}（载入本地视频或捕获窗口可截真实画面）`
+        ? t('video.sentDemoFrame', { time: timeLabel })
         : frameDataUrl
-          ? `已截取真实画面 @ ${timeLabel} 并交由 Agent 解析`
-          : `已附带时间戳 @ ${timeLabel} 提问 Agent`
+          ? t('video.sentLiveFrame', { time: timeLabel })
+          : t('video.sentTimestampOnly', { time: timeLabel })
     );
     setFrameQuestion('');
 
@@ -745,7 +747,7 @@ export function VideoCompanionSurface({
       await chunkVideoIntoNotes(card.pluginId, card.id, trimmed);
       setTranscriptText('');
       setTranscriptOpen(false);
-      setCaptureFeedback('已分块生成可跳转重点笔记');
+      setCaptureFeedback(t('video.chunkedNotesDone'));
     } finally {
       setChunking(false);
     }
@@ -759,7 +761,7 @@ export function VideoCompanionSurface({
     setChunking(true);
     try {
       await chunkVideoIntoNotes(card.pluginId, card.id, formatted);
-      setCaptureFeedback('已将实时语音转写整理为时间轴重点笔记');
+      setCaptureFeedback(t('video.chunkedLiveTranscriptDone'));
     } finally {
       setChunking(false);
     }
@@ -768,7 +770,11 @@ export function VideoCompanionSurface({
   const handleAskNote = (note: VideoHighlightNote) => {
     handleSeekToNote(note);
     void sendAgentMessage({
-      message: `请展开精讲视频 ${note.timeLabel}《${note.title}》这一段：${note.summary}`,
+      message: t('video.askNotePrompt', {
+        time: note.timeLabel,
+        title: note.title,
+        summary: note.summary,
+      }),
       mode: 'explain',
       videoTimestampSec: note.timestampSec,
     });
@@ -809,7 +815,7 @@ export function VideoCompanionSurface({
             }`}
           >
             <FileVideo className="w-3.5 h-3.5" />
-            本地视频
+            {t('video.modeLocal')}
           </button>
           <button
             type="button"
@@ -821,7 +827,7 @@ export function VideoCompanionSurface({
             }`}
           >
             <Monitor className="w-3.5 h-3.5" />
-            捕获网课窗口 / 屏幕
+            {t('video.modeCapture')}
             {isCapturing && (
               <span className="w-2 h-2 rounded-full bg-[#C82829] animate-pulse" />
             )}
@@ -840,10 +846,12 @@ export function VideoCompanionSurface({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="ink-btn fill-cream px-2.5 py-1.5 text-xs font-black inline-flex items-center gap-1.5"
+              className="ink-btn fill-cream px-2.5 py-1.5 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Upload className="w-3.5 h-3.5" />
-              {localFileName ? '更换本地视频' : '选择本地视频 (免上传)'}
+              {localFileName
+                ? t('video.changeLocalVideo')
+                : t('video.openLocalVideo')}
             </button>
           ) : (
             <>
@@ -851,23 +859,23 @@ export function VideoCompanionSurface({
                 type="button"
                 onClick={() => void handleOpenWindowPicker()}
                 disabled={loadingSources}
-                className="ink-btn fill-mint px-2.5 py-1.5 text-xs font-black inline-flex items-center gap-1.5"
+                className="ink-btn fill-mint px-2.5 py-1.5 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
               >
                 {loadingSources ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
                   <Monitor className="w-3.5 h-3.5" />
                 )}
-                {isCapturing ? '切换网课窗口' : '选择网课窗口'}
+                {isCapturing ? t('video.switchWindow') : t('video.chooseWindow')}
               </button>
               {isCapturing && (
                 <button
                   type="button"
                   onClick={stopWindowCapture}
-                  className="ink-btn fill-coral px-2.5 py-1.5 text-xs font-black inline-flex items-center gap-1"
+                  className="ink-btn fill-coral px-2.5 py-1.5 text-xs font-black inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Square className="w-3 h-3 fill-current" />
-                  停止捕获
+                  {t('video.stopCapture')}
                 </button>
               )}
             </>
@@ -876,12 +884,12 @@ export function VideoCompanionSurface({
           <button
             type="button"
             onClick={() => setTranscriptOpen((v) => !v)}
-            className={`ink-btn px-2.5 py-1.5 text-xs font-black inline-flex items-center gap-1.5 ${
+            className={`ink-btn px-2.5 py-1.5 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer ${
               transcriptOpen ? 'fill-lilac' : 'fill-paper'
             }`}
           >
             <Zap className="w-3.5 h-3.5" />
-            粘贴字幕 / 逐字稿分块
+            {t('video.chunkTranscriptBtn')}
           </button>
         </div>
       </div>
@@ -892,35 +900,35 @@ export function VideoCompanionSurface({
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-black inline-flex items-center gap-1">
               <Monitor className="w-3.5 h-3.5" />
-              选择要伴看的网课窗口或屏幕（支持网盘播放器、浏览器课程等）
+              {t('video.pickerTitle')}
             </span>
             <div className="flex items-center gap-1">
               <button
                 type="button"
                 onClick={() => void handleOpenWindowPicker()}
                 disabled={loadingSources}
-                className="ink-btn fill-paper px-2 py-0.5 text-[11px] font-black inline-flex items-center gap-1"
+                className="ink-btn fill-paper px-2 py-0.5 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
               >
                 <RefreshCw className={`w-3 h-3 ${loadingSources ? 'animate-spin' : ''}`} />
-                刷新
+                {t('video.refresh')}
               </button>
               <button
                 type="button"
                 onClick={() => setCapturePickerOpen(false)}
-                className="ink-btn fill-paper px-2 py-0.5 text-[11px] font-bold"
+                className="ink-btn fill-paper px-2 py-0.5 text-[11px] font-bold cursor-pointer"
               >
-                收起
+                {t('video.close')}
               </button>
             </div>
           </div>
 
           {loadingSources ? (
             <div className="py-5 text-center text-xs font-bold opacity-75">
-              正在获取当前打开的窗口缩略图…
+              {t('video.loadingThumbnails')}
             </div>
           ) : captureSources.length === 0 ? (
             <div className="py-4 text-center text-xs font-bold opacity-75">
-              未获取到可用窗口，请先打开网课页面后再点刷新。
+              {t('video.noOpenWindows')}
             </div>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-[220px] overflow-y-auto ink-scroll pr-0.5">
@@ -943,7 +951,9 @@ export function VideoCompanionSurface({
                   <div className="flex items-center justify-between gap-1">
                     <span className="text-[11px] font-black truncate">{src.name}</span>
                     <span className="text-[9px] font-black px-1 py-0.5 rounded border border-current/40 fill-sky shrink-0">
-                      {src.kind === 'screen' ? '屏幕' : '窗口'}
+                      {src.kind === 'screen'
+                        ? t('video.sourceScreen')
+                        : t('video.sourceWindow')}
                     </span>
                   </div>
                 </button>
@@ -958,39 +968,39 @@ export function VideoCompanionSurface({
         <div className="rounded-xl border-2 border-current fill-lilac p-2.5 flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-black">
-              粘贴 `.srt` 字幕或课程逐字稿，自动切分为可跳转时间戳重点卡：
+              {t('video.transcriptDrawerHint')}
             </span>
             <button
               type="button"
-              onClick={() => setTranscriptText(SAMPLE_SRT_TEMPLATE)}
-              className="ink-btn fill-paper px-2 py-0.5 text-[11px] font-extrabold shrink-0"
+              onClick={() => setTranscriptText(t('video.sampleSrt'))}
+              className="ink-btn fill-paper px-2 py-0.5 text-[11px] font-extrabold shrink-0 cursor-pointer"
             >
-              填入示例字幕
+              {t('video.insertSampleSrt')}
             </button>
           </div>
           <textarea
             value={transcriptText}
             onChange={(e) => setTranscriptText(e.target.value)}
             rows={4}
-            placeholder="支持 SRT 时间轴或纯文本逐字稿，例如：\n00:01:20 重点讲解 Attention 缩放因子..."
+            placeholder={t('video.transcriptPlaceholder')}
             className="w-full rounded-lg border-2 border-current fill-paper p-2 text-xs font-medium resize-y focus:outline-none"
           />
           <div className="flex items-center justify-end gap-2">
             <button
               type="button"
               onClick={() => setTranscriptOpen(false)}
-              className="ink-btn fill-paper px-2.5 py-1 text-xs font-bold"
+              className="ink-btn fill-paper px-2.5 py-1 text-xs font-bold cursor-pointer"
             >
-              取消
+              {t('video.cancel')}
             </button>
             <button
               type="button"
               onClick={handleChunkTranscript}
               disabled={chunking || !transcriptText.trim()}
-              className="ink-btn fill-mint px-3 py-1 text-xs font-black inline-flex items-center gap-1.5 disabled:opacity-50"
+              className="ink-btn fill-mint px-3 py-1 text-xs font-black inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              {chunking ? '分块提取中…' : '立即生成重点时间轴'}
+              {chunking ? t('video.chunking') : t('video.generateTimeline')}
             </button>
           </div>
         </div>
@@ -1013,7 +1023,9 @@ export function VideoCompanionSurface({
                 <div className="absolute top-2 left-2 right-2 flex items-center justify-between gap-1.5 pointer-events-none">
                   <span className="px-2 py-0.5 rounded-full border border-current fill-paper text-[10px] font-black inline-flex items-center gap-1 max-w-[68%]">
                     <span className="w-2 h-2 rounded-full bg-[#C82829] animate-pulse shrink-0" />
-                    <span className="truncate">{captureLabel || '实时捕获中'}</span>
+                    <span className="truncate">
+                      {captureLabel || t('video.capturingFallback')}
+                    </span>
                   </span>
                   <span className="font-mono px-2 py-0.5 rounded-full border border-current fill-cream text-[10px] font-black shrink-0">
                     {formatSeconds(captureElapsedSec)}
@@ -1023,17 +1035,19 @@ export function VideoCompanionSurface({
             ) : (
               <div className="rounded-xl border-2 border-dashed border-current fill-paper p-4 flex flex-col items-center justify-center text-center gap-2 min-h-[205px]">
                 <Monitor className="w-8 h-8 opacity-75" />
-                <div className="text-sm font-black">捕获网课窗口 / 屏幕（无字幕也能记笔记）</div>
+                <div className="text-sm font-black">
+                  {t('video.captureEmptyTitle')}
+                </div>
                 <p className="text-xs font-medium opacity-80 max-w-[340px] leading-relaxed">
-                  支持直接捕获网盘播放器或在线网课窗口，自动检测 PPT / 板书翻页并抓帧记重点，也支持可选同步语音转写。
+                  {t('video.captureEmptyDesc')}
                 </p>
                 <button
                   type="button"
                   onClick={() => void handleOpenWindowPicker()}
-                  className="ink-btn fill-mint px-3.5 py-1.5 text-xs font-black inline-flex items-center gap-1.5"
+                  className="ink-btn fill-mint px-3.5 py-1.5 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Monitor className="w-3.5 h-3.5" />
-                  选择网课窗口开始伴看
+                  {t('video.chooseWindowStart')}
                 </button>
               </div>
             )
@@ -1060,7 +1074,7 @@ export function VideoCompanionSurface({
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border-[1.5px] border-current fill-lilac text-[11px] font-black">
                   <Play className="w-3 h-3" />
-                  示例时间轴演示模式
+                  {t('video.demoModeBadge')}
                 </span>
                 <span className="font-mono text-xs font-black px-2 py-0.5 rounded-md border border-current/40 fill-cream">
                   {formatSeconds(currentTimeSec)} / {formatSeconds(timelineTotal)}
@@ -1069,15 +1083,15 @@ export function VideoCompanionSurface({
 
               <div className="rounded-lg border-2 border-dashed border-current/50 fill-cream p-3 flex flex-col gap-1">
                 <div className="text-[11px] font-extrabold opacity-70">
-                  {activeNote ? `当前定位节点 · ${activeNote.timeLabel}` : '尚未加载本地视频'}
+                  {activeNote
+                    ? t('video.activeSectionLabel', { time: activeNote.timeLabel })
+                    : t('video.noVideoLoaded')}
                 </div>
                 <div className="text-sm font-black leading-snug">
-                  {activeNote ? activeNote.title : '点击上方「选择本地视频」即刻零上传伴看'}
+                  {activeNote ? activeNote.title : t('video.openVideoTitleHint')}
                 </div>
                 <p className="text-xs font-medium opacity-85 leading-relaxed line-clamp-3">
-                  {activeNote
-                    ? activeNote.summary
-                    : '无需等待服务器上传大视频，直接读取本地 MP4/WebM，或切换到「捕获网课窗口」伴看在线课程。'}
+                  {activeNote ? activeNote.summary : t('video.openVideoDescHint')}
                 </p>
               </div>
 
@@ -1089,17 +1103,17 @@ export function VideoCompanionSurface({
                   max={timelineTotal}
                   value={Math.min(currentTimeSec, timelineTotal)}
                   onChange={(e) => setCurrentTimeSec(Number(e.target.value))}
-                  aria-label="演示时间轴进度"
+                  aria-label={t('video.scrubberAria')}
                   className="w-full accent-current cursor-pointer"
                 />
                 <div className="flex items-center justify-between text-[10px] font-bold opacity-70">
-                  <span>拖动进度条或点击右侧时间戳卡片跳转</span>
+                  <span>{t('video.scrubberHint')}</span>
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="underline font-black opacity-100"
+                    className="underline font-black opacity-100 cursor-pointer"
                   >
-                    载入真实视频
+                    {t('video.loadRealVideo')}
                   </button>
                 </div>
               </div>
@@ -1121,7 +1135,7 @@ export function VideoCompanionSurface({
                     }`}
                   >
                     <Activity className="w-3 h-3 shrink-0" />
-                    画面变化自动记笔记
+                    {t('video.autoNoteToggle')}
                   </button>
 
                   <button
@@ -1130,10 +1144,10 @@ export function VideoCompanionSurface({
                     onClick={() => setAutoTranscribeEnabled((v) => !v)}
                     title={
                       !hasCaptureAudio
-                        ? '当前捕获流未包含音频轨'
+                        ? t('video.liveAudioNoTrack')
                         : transcriptionConfigured
-                          ? '每 45 秒分片调用语音转写接口记录讲师口述'
-                          : '请先在设置中启用并配置语音转写 (Whisper)'
+                          ? t('video.liveAudioWhisperTitle')
+                          : t('video.liveAudioConfigureTitle')
                     }
                     className={`px-2 py-1 rounded-lg border-[1.5px] border-current text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
                       autoTranscribeEnabled
@@ -1142,13 +1156,13 @@ export function VideoCompanionSurface({
                     }`}
                   >
                     <Mic className="w-3 h-3 shrink-0" />
-                    同步语音转写
+                    {t('video.liveAudioToggle')}
                   </button>
                 </div>
 
                 {autoCaptureEnabled && (
                   <span className="px-2 py-0.5 rounded-full border border-current fill-paper text-[10px] font-black">
-                    监测中 · 已抓帧 {autoCapturedCount} 次
+                    {t('video.watchingCount', { count: autoCapturedCount })}
                   </span>
                 )}
               </div>
@@ -1158,7 +1172,9 @@ export function VideoCompanionSurface({
                   <div className="flex items-center justify-between gap-1.5 text-[10px] font-black">
                     <span className="inline-flex items-center gap-1">
                       <Mic className="w-3 h-3" />
-                      实时语音转写 ({liveTranscripts.length} 段)
+                      {t('video.liveTranscriptCount', {
+                        count: liveTranscripts.length,
+                      })}
                       {transcribingSlice && (
                         <Loader2 className="w-3 h-3 animate-spin ml-0.5" />
                       )}
@@ -1170,7 +1186,9 @@ export function VideoCompanionSurface({
                         onClick={() => void handleChunkLiveTranscripts()}
                         className="px-1.5 py-0.5 rounded border border-current fill-mint text-[10px] font-black cursor-pointer"
                       >
-                        {chunking ? '整理中…' : '整理为重点笔记'}
+                        {chunking
+                          ? t('video.organizing')
+                          : t('video.summarizeToNotes')}
                       </button>
                     )}
                   </div>
@@ -1194,30 +1212,30 @@ export function VideoCompanionSurface({
             <div className="flex flex-wrap items-center justify-between gap-1.5">
               <span className="text-[11px] font-black inline-flex items-center gap-1">
                 <Camera className="w-3 h-3 shrink-0" />
-                单帧画面解析
+                {t('video.frameAnalysisTitle')}
               </span>
               {primaryNativeVision ? (
                 <span
-                  title="当前主模型原生支持图像输入，截帧无需另配视觉槽位"
+                  title={t('video.nativeVisionTitle')}
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border-[1.5px] border-current fill-mint text-[10px] font-black"
                 >
                   <Eye className="w-3 h-3 shrink-0" />
-                  主模型原生支持看图
+                  {t('video.nativeVisionBadge')}
                 </span>
               ) : dedicatedVisionEnabled ? (
                 <span
-                  title="已启用独立视觉模型槽位解析截帧"
+                  title={t('video.visionSlotTitle')}
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border-[1.5px] border-current fill-cream text-[10px] font-black"
                 >
                   <Eye className="w-3 h-3 shrink-0" />
-                  视觉槽位已就绪
+                  {t('video.visionSlotBadge')}
                 </span>
               ) : (
                 <span
-                  title="可在右上角「API 设置」开启主模型原生看图或配置独立视觉槽位"
+                  title={t('video.timestampOnlyTitle')}
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-current/55 fill-paper text-[10px] font-bold opacity-85"
                 >
-                  时间戳上下文提问
+                  {t('video.timestampOnlyBadge')}
                 </span>
               )}
             </div>
@@ -1233,17 +1251,17 @@ export function VideoCompanionSurface({
                     handleCaptureFrame();
                   }
                 }}
-                placeholder="可选追问：这一帧的公式 / 架构图是什么意思？"
+                placeholder={t('video.frameQuestionPlaceholder')}
                 className="flex-1 min-w-0 rounded-lg border-[1.5px] border-current fill-paper px-2 py-1 text-xs font-bold focus:outline-none"
               />
               <button
                 type="button"
                 onClick={handleCaptureFrame}
                 disabled={streamingCardId === card.id}
-                className="ink-btn fill-coral px-2.5 py-1.5 text-xs font-black inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
+                className="ink-btn fill-coral px-2.5 py-1.5 text-xs font-black inline-flex items-center gap-1 shrink-0 disabled:opacity-50 cursor-pointer"
               >
                 <Camera className="w-3.5 h-3.5" />
-                截当前帧问 Agent
+                {t('video.captureAndAsk')}
               </button>
             </div>
 
@@ -1252,7 +1270,9 @@ export function VideoCompanionSurface({
                 {lastCapture?.dataUrl && (
                   <img
                     src={lastCapture.dataUrl}
-                    alt={`视频截帧 ${lastCapture.timeLabel}`}
+                    alt={t('video.capturedFrameAlt', {
+                      time: lastCapture.timeLabel,
+                    })}
                     className="w-14 h-9 object-cover rounded border-[1.5px] border-current shrink-0"
                   />
                 )}
@@ -1269,17 +1289,17 @@ export function VideoCompanionSurface({
           <div className="px-2.5 py-1.5 border-b-2 border-current fill-lilac flex items-center justify-between gap-2">
             <span className="text-xs font-black inline-flex items-center gap-1">
               <Clock className="w-3.5 h-3.5" />
-              时间戳重点笔记
+              {t('video.notesHeader')}
             </span>
             <span className="text-[11px] font-black px-1.5 py-0.5 rounded-md border border-current/50 fill-paper">
-              {notes.length} 节
+              {t('video.notesCount', { count: notes.length })}
             </span>
           </div>
 
           <div className="flex-1 overflow-y-auto ink-scroll p-2 flex flex-col gap-1.5 max-h-[340px]">
             {notes.length === 0 ? (
               <div className="text-center py-6 px-3 text-xs font-bold opacity-75">
-                暂无时间轴重点。开启「画面变化自动记笔记」或点击上方「粘贴字幕 / 逐字稿分块」生成重点笔记。
+                {t('video.notesEmpty')}
               </div>
             ) : (
               notes.map((note) => {
@@ -1314,11 +1334,11 @@ export function VideoCompanionSurface({
                             e.stopPropagation();
                             handleAskNote(note);
                           }}
-                          className="px-1.5 py-0.5 rounded border border-current/60 fill-paper hover:bg-[var(--fill-mint)] text-[10px] font-black inline-flex items-center gap-0.5"
-                          title="让 Agent 精讲这一段"
+                          className="px-1.5 py-0.5 rounded border border-current/60 fill-paper hover:bg-[var(--fill-mint)] text-[10px] font-black inline-flex items-center gap-0.5 cursor-pointer"
+                          title={t('video.askNoteTitle')}
                         >
                           <MessageSquare className="w-2.5 h-2.5" />
-                          问
+                          {t('video.askNoteBtn')}
                         </button>
                         <button
                           type="button"
@@ -1326,11 +1346,13 @@ export function VideoCompanionSurface({
                             e.stopPropagation();
                             handlePinNote(note);
                           }}
-                          className="px-1.5 py-0.5 rounded border border-current/60 fill-paper hover:bg-[var(--fill-cream)] text-[10px] font-black inline-flex items-center gap-0.5"
-                          title="贴到桌面便签"
+                          className="px-1.5 py-0.5 rounded border border-current/60 fill-paper hover:bg-[var(--fill-cream)] text-[10px] font-black inline-flex items-center gap-0.5 cursor-pointer"
+                          title={t('video.pinNoteTitle')}
                         >
                           <StickyNote className="w-2.5 h-2.5" />
-                          {pinnedNoteId === note.id ? '已贴' : '便签'}
+                          {pinnedNoteId === note.id
+                            ? t('video.pinnedBtn')
+                            : t('video.pinBtn')}
                         </button>
                       </div>
                     </div>
@@ -1352,9 +1374,9 @@ export function VideoCompanionSurface({
           <button
             type="button"
             onClick={() => setNotesMarkdownOpen((v) => !v)}
-            className="w-full px-2.5 py-1.5 flex items-center justify-between text-xs font-black hover:bg-[var(--bg-muted)]"
+            className="w-full px-2.5 py-1.5 flex items-center justify-between text-xs font-black hover:bg-[var(--bg-muted)] cursor-pointer"
           >
-            <span>课程配套文字讲义</span>
+            <span>{t('video.companionNotes')}</span>
             {notesMarkdownOpen ? (
               <ChevronUp className="w-3.5 h-3.5" />
             ) : (

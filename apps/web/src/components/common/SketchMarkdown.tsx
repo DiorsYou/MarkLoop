@@ -3,6 +3,8 @@ import ReactMarkdown from 'react-markdown';
 import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Check, Copy } from 'lucide-react';
+import type { AppLocale } from '@learning-os/shared';
+import { tOs, useOsI18n } from '../../lib/i18n';
 
 export interface SketchMarkdownProps {
   content: string;
@@ -22,7 +24,11 @@ function extractPlainText(node: React.ReactNode): string {
   return '';
 }
 
-function renderCitationsInText(text: string, keyPrefix: string): React.ReactNode {
+function renderCitationsInText(
+  text: string,
+  keyPrefix: string,
+  locale: AppLocale,
+): React.ReactNode {
   CITATION_RE.lastIndex = 0;
   let match = CITATION_RE.exec(text);
   if (!match) return text;
@@ -42,7 +48,7 @@ function renderCitationsInText(text: string, keyPrefix: string): React.ReactNode
     nodes.push(
       <span
         key={`${keyPrefix}-cit-${partIdx}`}
-        title={`来源引用 [${citationNum}]: ${citationSource}`}
+        title={tOs(locale, 'markdown.sourceTooltip', { num: citationNum, source: citationSource })}
         className="inline-flex items-center gap-0.5 align-baseline mx-0.5 rounded-md border-[1.5px] border-[var(--ink)] fill-sky px-1.5 py-0 text-[11px] font-black leading-tight text-[var(--ink)]"
       >
         <span>[{citationNum}]</span>
@@ -76,6 +82,7 @@ function SketchCodeBlock({
   language: string;
   code: string;
 }) {
+  const { t } = useOsI18n();
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
@@ -102,12 +109,12 @@ function SketchCodeBlock({
           {copied ? (
             <>
               <Check className="w-3 h-3" />
-              <span>已复制</span>
+              <span>{t('common.copied')}</span>
             </>
           ) : (
             <>
               <Copy className="w-3 h-3" />
-              <span>复制</span>
+              <span>{t('common.copy')}</span>
             </>
           )}
         </button>
@@ -141,6 +148,7 @@ function isProtectedCodeElement(node: React.ReactElement): boolean {
 function renderInlineChildren(
   children: React.ReactNode,
   keyPrefix = 'sk',
+  locale: AppLocale = 'zh-CN',
 ): React.ReactNode {
   const flatChildren = React.Children.toArray(children);
   const tokens: InlineToken[] = [];
@@ -175,7 +183,7 @@ function renderInlineChildren(
           node: React.cloneElement(
             child,
             undefined,
-            renderInlineChildren(child.props.children, `${keyPrefix}-c${i}`),
+            renderInlineChildren(child.props.children, `${keyPrefix}-c${i}`, locale),
           ),
         });
       }
@@ -209,7 +217,7 @@ function renderInlineChildren(
   const renderToken = (tok: InlineToken, idx: number, scope: string): React.ReactNode => {
     if (tok.kind === 'marker') return '==';
     if (tok.kind === 'text') {
-      return renderCitationsInText(tok.value, `${scope}-t${idx}`);
+      return renderCitationsInText(tok.value, `${scope}-t${idx}`, locale);
     }
     return tok.node;
   };
@@ -241,43 +249,43 @@ function renderInlineChildren(
   return result;
 }
 
-function buildComponents(compact: boolean): Components {
+function buildComponents(compact: boolean, locale: AppLocale): Components {
   const textSize = compact ? 'text-[12.5px] leading-[1.68]' : 'text-[13px] leading-[1.72]';
 
   return {
     h1: ({ children }) => (
       <h1 className="mt-2.5 mb-1.5 first:mt-0 border-b-2 border-dashed border-[var(--ink-muted)] pb-1 text-[15px] font-black tracking-tight text-[var(--ink)]">
-        {renderInlineChildren(children, 'h1')}
+        {renderInlineChildren(children, 'h1', locale)}
       </h1>
     ),
     h2: ({ children }) => (
       <h2 className="mt-2.5 mb-1.5 first:mt-0 border-b-2 border-dashed border-[var(--ink-muted)] pb-0.5 text-[14px] font-black tracking-tight text-[var(--ink)]">
-        {renderInlineChildren(children, 'h2')}
+        {renderInlineChildren(children, 'h2', locale)}
       </h2>
     ),
     h3: ({ children }) => (
       <h3 className="mt-2 mb-1 first:mt-0 text-[13.5px] font-black tracking-tight text-[var(--ink)]">
-        {renderInlineChildren(children, 'h3')}
+        {renderInlineChildren(children, 'h3', locale)}
       </h3>
     ),
     h4: ({ children }) => (
       <h4 className="mt-2 mb-1 first:mt-0 text-[13px] font-black text-[var(--ink)]">
-        {renderInlineChildren(children, 'h4')}
+        {renderInlineChildren(children, 'h4', locale)}
       </h4>
     ),
     p: ({ children }) => (
       <p className={`my-1.5 first:mt-0 last:mb-0 break-words font-medium text-[var(--ink)] ${textSize}`}>
-        {renderInlineChildren(children, 'p')}
+        {renderInlineChildren(children, 'p', locale)}
       </p>
     ),
     strong: ({ children }) => (
       <strong className="font-black text-[var(--ink)]">
-        {renderInlineChildren(children, 'strong')}
+        {renderInlineChildren(children, 'strong', locale)}
       </strong>
     ),
     em: ({ children }) => (
       <em className="italic font-bold text-[var(--ink-soft)]">
-        {renderInlineChildren(children, 'em')}
+        {renderInlineChildren(children, 'em', locale)}
       </em>
     ),
     ul: ({ children }) => (
@@ -291,11 +299,11 @@ function buildComponents(compact: boolean): Components {
       </ol>
     ),
     li: ({ children }) => (
-      <li className="break-words pl-0.5">{renderInlineChildren(children, 'li')}</li>
+      <li className="break-words pl-0.5">{renderInlineChildren(children, 'li', locale)}</li>
     ),
     blockquote: ({ children }) => (
       <blockquote className="my-2 rounded-xl border-2 border-[var(--ink)] border-l-[5px] fill-cream px-3 py-2 text-[12.5px] font-bold leading-relaxed text-[var(--ink)] shadow-[2px_2px_0_var(--shadow-ink)]">
-        {renderInlineChildren(children, 'bq')}
+        {renderInlineChildren(children, 'bq', locale)}
       </blockquote>
     ),
     hr: () => (
@@ -344,31 +352,41 @@ function buildComponents(compact: boolean): Components {
     ),
     th: ({ children }) => (
       <th className="whitespace-nowrap border-r border-[var(--ink)]/25 last:border-r-0 px-2.5 py-1.5 font-black text-[var(--ink)]">
-        {renderInlineChildren(children, 'th')}
+        {renderInlineChildren(children, 'th', locale)}
       </th>
     ),
     td: ({ children }) => (
       <td className="align-top border-t border-[var(--ink)]/20 border-r border-[var(--ink)]/20 last:border-r-0 px-2.5 py-1.5 font-semibold text-[var(--ink)]">
-        {renderInlineChildren(children, 'td')}
+        {renderInlineChildren(children, 'td', locale)}
       </td>
     ),
   };
 }
 
-const NORMAL_COMPONENTS = buildComponents(false);
-const COMPACT_COMPONENTS = buildComponents(true);
+const COMPONENTS_CACHE: Record<AppLocale, { normal: Components; compact: Components }> = {
+  'zh-CN': {
+    normal: buildComponents(false, 'zh-CN'),
+    compact: buildComponents(true, 'zh-CN'),
+  },
+  en: {
+    normal: buildComponents(false, 'en'),
+    compact: buildComponents(true, 'en'),
+  },
+};
 
 export function SketchMarkdown({
   content,
   compact = false,
   className = '',
 }: SketchMarkdownProps) {
+  const { locale } = useOsI18n();
+  const components = compact
+    ? COMPONENTS_CACHE[locale].compact
+    : COMPONENTS_CACHE[locale].normal;
+
   return (
     <div className={`min-w-0 space-y-1.5 break-words ${className}`}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={compact ? COMPACT_COMPONENTS : NORMAL_COMPONENTS}
-      >
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
         {content}
       </ReactMarkdown>
     </div>

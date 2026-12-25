@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AgentChatRequest, LearningSkillDefinition } from '@learning-os/shared';
+import type { AgentChatRequest, AppLocale, LearningSkillDefinition } from '@learning-os/shared';
 
 const VALID_CATEGORIES = new Set<LearningSkillDefinition['category']>([
   'create',
@@ -82,8 +82,8 @@ export const BUILTIN_LEARNING_SKILLS: LearningSkillDefinition[] = [
   {
     id: 'skill-deep',
     command: '/deep',
-    name: 'R1 深度推演',
-    description: '切至深度推理模型，做第一性原理推导、复杂度证明与边界反例',
+    name: '深度推演',
+    description: '做第一性原理推导、复杂度证明与边界反例检验',
     category: 'analyze',
     preferredMode: 'reasoner',
     promptTemplate:
@@ -108,6 +108,80 @@ export const BUILTIN_LEARNING_SKILLS: LearningSkillDefinition[] = [
     promptTemplate: '',
   },
 ];
+
+const EN_BUILTIN_SKILL_COPY: Record<
+  string,
+  { name: string; description: string; promptTemplate: string }
+> = {
+  'skill-card': {
+    name: 'Create Study Card',
+    description: 'Distill this discussion or @source into a crisp Markdown card in this workspace',
+    promptTemplate:
+      'Call `create_card` to distill the active topic (and any @-mentioned sources read via `inspect_reference_file`) into a high-density Markdown study card (`renderKind: "markdown"`), using **bold** and 1–3 `==highlight==` markers for key takeaways and formulas/code templates (~200–350 words). Report the new card title briefly once created.',
+  },
+  'skill-plan': {
+    name: 'Add to Today Plan',
+    description: 'Break into 1–3 focused 5–15 min tasks and add them to Today’s Checklist',
+    promptTemplate:
+      'Break the current card or goal into 1 to 3 concrete 5–15 minute micro-tasks and call `create_plan_item` for each one. Summarize the added tasks and total estimated time concisely.',
+  },
+  'skill-sticky': {
+    name: 'Pin Sticky Note',
+    description: 'Condense a key rule, formula, or pitfall onto the home sticky wall',
+    promptTemplate:
+      'Condense the most important rule, formula, or common pitfall into a brief sticky note (<= 160 characters) and call `pin_sticky_note` with `pinned: true` to pin it to the home board. Confirm once pinned.',
+  },
+  'skill-quiz': {
+    name: 'Diagnostic Quiz',
+    description: 'Generate 2 tricky diagnostic questions and wait for your answers first',
+    promptTemplate:
+      'Design 2 high-signal diagnostic questions based on the active card (and any @-mentioned sources/cards), each with one subtle real-world pitfall. Do NOT reveal the answers yet — wait for the learner to respond, then give targeted feedback.',
+  },
+  'skill-feynman': {
+    name: 'Feynman Drill',
+    description: 'Play a curious beginner who challenges jargon until you explain it plainly',
+    promptTemplate:
+      'Start a Feynman reverse-teaching drill: play a curious beginner while the learner teaches you. Ask 1–2 direct "why / concrete example?" questions about the core mechanism of this card, and gently push back whenever jargon is used without plain explanation.',
+  },
+  'skill-compare': {
+    name: 'Compare Cards',
+    description: 'Build a structured comparison table of differences, trade-offs, and boundaries',
+    promptTemplate:
+      'Compare the active card with the dragged or @-mentioned comparison card (or call `list_plugin_cards` + `read_card` to pick the closest related card). Output a compact Markdown table covering core idea, best use case, trade-offs, and common confusions, ending with a one-line decision rule.',
+  },
+  'skill-deep': {
+    name: 'First-Principles Deep Dive',
+    description: 'Derive from first principles with edge cases and counterexamples',
+    promptTemplate:
+      'Run a first-principles deep dive: walk through assumptions, logical derivations, complexity or sensitivity trade-offs, construct at least one boundary counterexample, and distill a transferable rule.',
+  },
+  'skill-review': {
+    name: 'Weak-Spot Review',
+    description: 'Use FSRS status, highlights, and interactive card state to plan next 3 steps',
+    promptTemplate:
+      'Review the card’s FSRS progress, user highlights, interactive card state (if any), and @-mentioned notes/sources. Pinpoint the 1–2 highest-leverage weak spots and outline 3 concrete next steps (offering `/plan` if helpful).',
+  },
+  'skill-clear': {
+    name: 'Clear Card Chat',
+    description: 'Reset the chat history for this card to start fresh',
+    promptTemplate: '',
+  },
+};
+
+function localizeSkill(
+  skill: LearningSkillDefinition,
+  locale: AppLocale = 'zh-CN',
+): LearningSkillDefinition {
+  if (locale !== 'en') return skill;
+  const en = EN_BUILTIN_SKILL_COPY[skill.id];
+  if (!en) return skill;
+  return {
+    ...skill,
+    name: en.name,
+    description: en.description,
+    promptTemplate: en.promptTemplate,
+  };
+}
 
 function parseCustomMarkdownSkill(filePath: string): LearningSkillDefinition | null {
   try {
@@ -219,10 +293,10 @@ export class SkillRegistry {
     }
   }
 
-  listSkills(vaultDir?: string): LearningSkillDefinition[] {
+  listSkills(vaultDir?: string, locale: AppLocale = 'zh-CN'): LearningSkillDefinition[] {
     const merged = new Map<string, LearningSkillDefinition>();
     for (const [cmd, def] of this.skills.entries()) {
-      merged.set(cmd, def);
+      merged.set(cmd, localizeSkill(def, locale));
     }
     for (const custom of this.loadCustomSkillsFromVault(vaultDir)) {
       merged.set(custom.command, custom);
@@ -230,11 +304,15 @@ export class SkillRegistry {
     return Array.from(merged.values());
   }
 
-  resolveSkill(commandOrId: string, vaultDir?: string): LearningSkillDefinition | null {
+  resolveSkill(
+    commandOrId: string,
+    vaultDir?: string,
+    locale: AppLocale = 'zh-CN',
+  ): LearningSkillDefinition | null {
     const raw = (commandOrId || '').trim();
     if (!raw) return null;
     const normalizedCmd = normalizeCommand(raw);
-    const all = this.listSkills(vaultDir);
+    const all = this.listSkills(vaultDir, locale);
     return (
       all.find((s) => s.command.toLowerCase() === normalizedCmd || s.id === raw) ?? null
     );

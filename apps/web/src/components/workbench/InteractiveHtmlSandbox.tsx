@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type {
+  AppLocale,
   KnowledgeCard,
   KnowledgePluginWithCards,
 } from '@learning-os/shared';
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useOSStore } from '../../store/useOSStore';
 import { CardRevisionPopover } from './CardRevisionPopover';
+import { tWorkbench, useWorkbenchI18n } from './workbenchI18n';
 
 interface InteractiveHtmlSandboxProps {
   plugin?: KnowledgePluginWithCards;
@@ -89,7 +91,8 @@ function truncateText(text: string, maxLen: number): string {
 
 function summarizeWidgetStorage(
   kv: Record<string, string>,
-  problemLabels: Record<string, string>
+  problemLabels: Record<string, string>,
+  locale: AppLocale = 'zh-CN'
 ): { telemetry: Record<string, unknown>; badgeHint: string | null } {
   const keys = Object.keys(kv);
   const keyCount = keys.length;
@@ -199,12 +202,17 @@ function summarizeWidgetStorage(
       compactPayload.recentNotes = noteSnippets;
     }
     const storageSummary = truncateText(JSON.stringify(compactPayload), 500);
-    const badgeHint =
-      pass1Count > 0 || masteredCount > 0 || notesCount > 0
-        ? `1刷 ${pass1Count}${masteredCount > 0 ? ` · 掌握 ${masteredCount}` : ''}${
-            notesCount > 0 ? ` · 笔记 ${notesCount}` : ''
-          }`
-        : null;
+    const hintParts: string[] = [];
+    if (pass1Count > 0 || masteredCount > 0 || notesCount > 0) {
+      hintParts.push(tWorkbench(locale, 'sandbox.pass1Count', { count: pass1Count }));
+      if (masteredCount > 0) {
+        hintParts.push(tWorkbench(locale, 'sandbox.masteredCount', { count: masteredCount }));
+      }
+      if (notesCount > 0) {
+        hintParts.push(tWorkbench(locale, 'sandbox.notesCount', { count: notesCount }));
+      }
+    }
+    const badgeHint = hintParts.length > 0 ? hintParts.join(' · ') : null;
     return {
       telemetry: {
         savedEntries: keyCount,
@@ -235,7 +243,10 @@ function summarizeWidgetStorage(
         notesCount,
         storageSummary,
       },
-      badgeHint: genericCheckedCount > 0 ? `已打卡 ${genericCheckedCount}` : null,
+      badgeHint:
+        genericCheckedCount > 0
+          ? tWorkbench(locale, 'sandbox.checkedCount', { count: genericCheckedCount })
+          : null,
     };
   }
 
@@ -456,9 +467,11 @@ ${rawHtml}
 </html>`;
 }
 
-function formatTelemetryValue(value: unknown): string {
+function formatTelemetryValue(value: unknown, locale: AppLocale): string {
   if (value === null || value === undefined) return '—';
-  if (typeof value === 'boolean') return value ? '是' : '否';
+  if (typeof value === 'boolean') {
+    return tWorkbench(locale, value ? 'sandbox.boolYes' : 'sandbox.boolNo');
+  }
   if (typeof value === 'number') {
     return Number.isInteger(value) ? String(value) : value.toFixed(2);
   }
@@ -488,6 +501,7 @@ export function InteractiveHtmlSandbox({
   card,
   onOpenAgentMobile,
 }: InteractiveHtmlSandboxProps) {
+  const { locale, t } = useWorkbenchI18n();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
   const storagePulseTimerRef = useRef<number | null>(null);
@@ -531,14 +545,15 @@ export function InteractiveHtmlSandbox({
     if (count > 0) {
       const { telemetry: summaryTelemetry, badgeHint } = summarizeWidgetStorage(
         saved,
-        problemLabels
+        problemLabels,
+        locale
       );
       setStorageBadgeHint(badgeHint);
       useOSStore.getState().setWidgetTelemetry(card.id, summaryTelemetry);
     } else {
       setStorageBadgeHint(null);
     }
-  }, [card.id, problemLabels]);
+  }, [card.id, problemLabels, locale]);
 
   // Allow Escape key to exit Focus/Expand mode
   useEffect(() => {
@@ -616,7 +631,8 @@ export function InteractiveHtmlSandbox({
 
         const { telemetry: summaryTelemetry, badgeHint } = summarizeWidgetStorage(
           normalizedKv,
-          problemLabels
+          problemLabels,
+          locale
         );
         setStorageBadgeHint(badgeHint);
         useOSStore.getState().setWidgetTelemetry(card.id, summaryTelemetry);
@@ -640,7 +656,7 @@ export function InteractiveHtmlSandbox({
         window.clearTimeout(storagePulseTimerRef.current);
       }
     };
-  }, [card.id, problemLabels]);
+  }, [card.id, problemLabels, locale]);
 
   const customTelemetryEntries = useMemo(() => {
     if (!telemetry) return [];
@@ -651,7 +667,7 @@ export function InteractiveHtmlSandbox({
 
   const handleAskAboutState = () => {
     void sendAgentMessage({
-      message: `请结合我在《${card.title}》里的最新实时状态/打卡进度，帮我分析已掌握部分、容易卡壳的薄弱点，并给出下一步练习建议。`,
+      message: t('sandbox.askStatePrompt', { title: card.title }),
       mode: 'explain',
     });
   };
@@ -660,7 +676,7 @@ export function InteractiveHtmlSandbox({
     if (expanded) {
       setExpanded(false);
     }
-    setPendingAgentDraft('请帮我修改当前互动卡片：');
+    setPendingAgentDraft(t('sandbox.improveDraft'));
     onOpenAgentMobile?.();
   };
 
@@ -688,10 +704,10 @@ export function InteractiveHtmlSandbox({
               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border-[1.5px] border-current text-[11px] font-black transition-transform ${
                 storageJustSaved ? 'fill-mint scale-105' : 'fill-mint'
               }`}
-              title={`已在本机自动持久化 ${storageSavedCount} 项状态并同步给 Agent`}
+              title={t('sandbox.storageTooltip', { count: storageSavedCount })}
             >
               <Save className="w-3 h-3 shrink-0" />
-              打卡进度已自动持久化
+              {t('sandbox.storageSaved')}
               {storageBadgeHint ? ` · ${storageBadgeHint}` : ''}
             </span>
           ) : (
@@ -701,7 +717,7 @@ export function InteractiveHtmlSandbox({
               } ${justSynced ? 'scale-105' : ''}`}
             >
               <Activity className="w-3 h-3 shrink-0" />
-              {telemetry ? '实时状态已同步' : '互动卡片'}
+              {telemetry ? t('sandbox.liveSynced') : t('sandbox.interactiveCard')}
             </span>
           )}
 
@@ -713,7 +729,9 @@ export function InteractiveHtmlSandbox({
                   className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-current/40 text-[11px] font-bold fill-sky"
                 >
                   <span className="opacity-70">{key}:</span>
-                  <span className="font-black">{formatTelemetryValue(val)}</span>
+                  <span className="font-black">
+                    {formatTelemetryValue(val, locale)}
+                  </span>
                 </span>
               ))}
             </div>
@@ -727,20 +745,20 @@ export function InteractiveHtmlSandbox({
               onClick={handleAskAboutState}
               disabled={streamingCardId === card.id}
               className="ink-btn fill-sky px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
-              title="让 AI 结合当前互动卡片状态或打卡进度讲解"
+              title={t('sandbox.askStateTitle')}
             >
               <Sparkles className="w-3 h-3" />
-              问当前状态
+              {t('sandbox.askState')}
             </button>
           )}
           <button
             type="button"
             onClick={handleAskAiImprove}
             className="ink-btn fill-cream px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
-            title="把修改指令预填到右侧 AI 助教输入框，直接描述你想改的地方"
+            title={t('sandbox.improveTitle')}
           >
             <Wand2 className="w-3 h-3" />
-            让 AI 改进
+            {t('sandbox.improve')}
           </button>
           <CardRevisionPopover
             pluginId={pluginId}
@@ -753,10 +771,10 @@ export function InteractiveHtmlSandbox({
             type="button"
             onClick={() => setIframeKey((k) => k + 1)}
             className="ink-btn fill-paper px-2 py-1 text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
-            title="刷新互动卡片（保留已自动保存的打卡进度）"
+            title={t('sandbox.reloadTitle')}
           >
             <RefreshCw className="w-3 h-3" />
-            刷新
+            {t('sandbox.reload')}
           </button>
           <button
             type="button"
@@ -764,17 +782,21 @@ export function InteractiveHtmlSandbox({
             className={`ink-btn px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
               expanded ? 'fill-coral' : 'fill-lilac'
             }`}
-            title={expanded ? '退出专注大屏模式 (Esc)' : '全屏专注展开查看交互应用'}
+            title={
+              expanded
+                ? t('sandbox.exitFullscreenTitle')
+                : t('sandbox.enterFullscreenTitle')
+            }
           >
             {expanded ? (
               <>
                 <Minimize2 className="w-3 h-3" />
-                退出专注
+                {t('sandbox.exitFullscreen')}
               </>
             ) : (
               <>
                 <Maximize2 className="w-3 h-3" />
-                专注大屏
+                {t('sandbox.enterFullscreen')}
               </>
             )}
           </button>
@@ -805,14 +827,16 @@ export function InteractiveHtmlSandbox({
     return (
       <>
         <div className="flex-1 min-h-[240px] rounded-xl border-2 border-dashed border-current/50 fill-paper flex flex-col items-center justify-center gap-2 p-4 text-center">
-          <span className="text-xs font-black">正在「专注大屏」模式中运行《{card.title}》</span>
+          <span className="text-xs font-black">
+            {t('sandbox.runningFullscreen', { title: card.title })}
+          </span>
           <button
             type="button"
             onClick={() => setExpanded(false)}
-            className="ink-btn fill-cream px-3 py-1.5 text-xs font-black inline-flex items-center gap-1"
+            className="ink-btn fill-cream px-3 py-1.5 text-xs font-black inline-flex items-center gap-1 cursor-pointer"
           >
             <Minimize2 className="w-3.5 h-3.5" />
-            返回工作台视图
+            {t('sandbox.returnWorkbench')}
           </button>
         </div>
         {createPortal(

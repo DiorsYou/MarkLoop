@@ -305,12 +305,15 @@ export interface AgentChatRequest {
   strictGrounding?: boolean;
   /** Optional reasoning / thinking effort level for unified cloud reasoning models */
   reasoningEffort?: 'low' | 'medium' | 'high';
+  /** Active UI locale for response language alignment */
+  locale?: AppLocale;
 }
 
 export interface OSCommandRequest {
   message: string;
   mode?: 'auto' | 'reasoner';
   reasoningEffort?: 'low' | 'medium' | 'high';
+  locale?: AppLocale;
   stickyId?: string;
   pluginId?: string;
   cardId?: string;
@@ -336,6 +339,8 @@ export interface ForgePluginRequest {
   mode?: 'ai-extract' | 'blank';
   /** Optional online URLs (webpage / llms.txt / GitHub repo) to ingest into the new plugin's library */
   webUrls?: Array<{ url: string; kind?: 'auto' | 'webpage' | 'llms-txt' | 'github' }>;
+  /** Active UI locale for newly generated plugin & cards */
+  locale?: AppLocale;
 }
 
 export interface ExtractCardsRequest {
@@ -377,7 +382,10 @@ export interface NetworkInfoResponse {
   qrSvg: string | null;
 }
 
+export type AppLocale = 'zh-CN' | 'en';
+
 export interface UIPreferences {
+  locale?: AppLocale;
   fontScale: number;
   lineHeight: number;
   paperTint: 'warm' | 'ivory' | 'sage' | 'cool';

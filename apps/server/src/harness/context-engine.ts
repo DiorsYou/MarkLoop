@@ -1,6 +1,7 @@
 import { generateText, type CoreMessage } from 'ai';
 import type {
   AgentChatRequest,
+  AppLocale,
   AppSettings,
   ChatMessage,
   ContextBudgetSnapshot,
@@ -119,6 +120,7 @@ export interface ReferenceContextItem {
 function buildCardContextBlock(params: {
   card: KnowledgeCard;
   mode: AgentChatRequest['mode'];
+  locale?: AppLocale;
   reasoningEffort?: AgentChatRequest['reasoningEffort'];
   widgetTelemetry?: Record<string, unknown>;
   videoTimestampSec?: number;
@@ -135,6 +137,7 @@ function buildCardContextBlock(params: {
   const {
     card,
     mode,
+    locale,
     reasoningEffort,
     widgetTelemetry,
     videoTimestampSec,
@@ -151,6 +154,12 @@ function buildCardContextBlock(params: {
   const parts: string[] = [];
 
   parts.push(`## 当前学习模式\n${MODE_INSTRUCTIONS[mode]}`);
+
+  if (locale === 'en') {
+    parts.push(
+      '## Response Language\nThe workspace UI is set to English. Reply clearly in English unless the user explicitly writes in another language.',
+    );
+  }
 
   if (reasoningEffort === 'low') {
     parts.push('## 思考强度【轻】\n请直接、简洁作答，直奔核心结论，减少不必要的展开。');
@@ -376,6 +385,7 @@ export interface BuildContextInput {
   mentionedRefNames?: string[];
   mentionedStickies?: StickyNote[];
   interruptedPreviousText?: string;
+  locale?: AppLocale;
   reasoningEffort?: AgentChatRequest['reasoningEffort'];
   allowRemoteCompaction?: boolean;
   onTrace?: (event: HarnessTraceEvent) => void | Promise<void>;
@@ -403,6 +413,7 @@ export class ContextEngine {
       history,
       userMessage,
       mode,
+      locale,
       reasoningEffort,
       widgetTelemetry,
       videoTimestampSec,
@@ -428,6 +439,7 @@ export class ContextEngine {
     const cardBlock = buildCardContextBlock({
       card,
       mode,
+      locale,
       reasoningEffort,
       widgetTelemetry,
       videoTimestampSec,

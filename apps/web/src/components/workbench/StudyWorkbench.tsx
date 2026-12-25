@@ -37,6 +37,7 @@ import {
 } from './cardGrid';
 import { BentoCardWall } from './BentoCardWall';
 import { KnowledgeSurface } from './KnowledgeSurface';
+import { useWorkbenchI18n } from './workbenchI18n';
 
 const cardGridCollisionDetection: CollisionDetection = (args) => {
   const pointerCollisions = pointerWithin(args);
@@ -172,16 +173,18 @@ function DroppableAgentPane({
 }
 
 function MobileStreamingBadge({ cardId }: { cardId: string }) {
+  const { t } = useWorkbenchI18n();
   const isStreaming = useOSStore((s) => s.streamingCardId === cardId);
   if (!isStreaming) return null;
   return (
     <span className="px-1.5 py-0.5 rounded-full border border-current fill-mint text-[10px] font-black animate-pulse">
-      回复中
+      {t('workbench.replying')}
     </span>
   );
 }
 
 function StudyWorkbenchImpl() {
+  const { t } = useWorkbenchI18n();
   const plugins = useOSStore((s) => s.plugins);
   const activePluginId = useOSStore((s) => s.activePluginId);
   const activeCardId = useOSStore((s) => s.activeCardId);
@@ -364,14 +367,17 @@ function StudyWorkbenchImpl() {
     if (!activeCard) return;
     if (targetCard.id === activeCard.id) {
       void sendAgentMessage({
-        message: `请帮我提炼当前卡片《${targetCard.title}》的 3 个核心要点与最容易踩坑的地方。`,
+        message: t('workbench.promptSameCard', { title: targetCard.title }),
         mode: 'explain',
       });
       return;
     }
     setCompareCard(targetCard.id);
     void sendAgentMessage({
-      message: `请将《${targetCard.title}》与当前精读卡片《${activeCard.title}》进行联动对比：它们的核心联系、关键差异以及在实战中的配合方式是什么？`,
+      message: t('workbench.promptCompareCards', {
+        targetTitle: targetCard.title,
+        activeTitle: activeCard.title,
+      }),
       mode: 'explain',
       compareCardId: targetCard.id,
     });
@@ -425,17 +431,15 @@ function StudyWorkbenchImpl() {
     return (
       <div className="flex-1 flex items-center justify-center p-4">
         <div className="ink-box fill-paper p-6 max-w-sm w-full text-center space-y-3">
-          <div className="text-base font-black">尚未选择知识插件</div>
-          <p className="text-xs font-bold opacity-75">
-            返回学习台桌面挑选一个学科插件，或让 AI 即刻生成新插件。
-          </p>
+          <div className="text-base font-black">{t('workbench.noPluginTitle')}</div>
+          <p className="text-xs font-bold opacity-75">{t('workbench.noPluginDesc')}</p>
           <button
             type="button"
             onClick={goHome}
             className="ink-btn fill-cream px-4 py-2 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            返回学习台桌面
+            {t('workbench.backDesktop')}
           </button>
         </div>
       </div>
@@ -464,8 +468,15 @@ function StudyWorkbenchImpl() {
           />
           <div className="pointer-events-none fixed bottom-4 left-1/2 -translate-x-1/2 z-[65] ink-box fill-cream px-3 py-1 text-xs font-black tracking-tight shadow-[3px_3px_0_var(--shadow-ink)]">
             {splits.bentoCollapsed
-              ? `精读 ${readoutKnowledge}% · Agent ${readoutAgent}%（卡片墙已收起）`
-              : `精读 ${readoutKnowledge}% · Agent ${readoutAgent}% · 卡片墙 ${readoutBento}%`}
+              ? t('workbench.readoutCollapsed', {
+                  knowledge: readoutKnowledge,
+                  agent: readoutAgent,
+                })
+              : t('workbench.readoutFull', {
+                  knowledge: readoutKnowledge,
+                  agent: readoutAgent,
+                  bento: readoutBento,
+                })}
           </div>
         </>
       )}
@@ -513,8 +524,8 @@ function StudyWorkbenchImpl() {
                 <div
                   role="separator"
                   aria-orientation="vertical"
-                  aria-label="拖动调节精读区与 Agent 宽度，双击复位"
-                  title="拖动调节精读区与 Agent 宽度 · 双击复位"
+                  aria-label={t('workbench.spineAria')}
+                  title={t('workbench.spineTitle')}
                   onPointerDown={(e) => startSplitterDrag('spine', e)}
                   onDoubleClick={resetSplits}
                   className={`comic-spine shrink-0 cursor-col-resize select-none group flex items-center justify-center transition-all ${
@@ -554,9 +565,9 @@ function StudyWorkbenchImpl() {
             ) : (
               <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-2">
                 <BookOpen className="w-8 h-8 opacity-60" />
-                <div className="text-sm font-black">该插件下还没有知识卡片</div>
+                <div className="text-sm font-black">{t('workbench.emptyCardsTitle')}</div>
                 <p className="text-xs font-bold opacity-70">
-                  点击右侧卡片墙顶部的「充实新卡」立即导入资料或创建第一张卡片！
+                  {t('workbench.emptyCardsDesc')}
                 </p>
               </div>
             )}
@@ -568,8 +579,8 @@ function StudyWorkbenchImpl() {
               <div
                 role="separator"
                 aria-orientation="vertical"
-                aria-label="拖动调节 Agent 与卡片墙宽度，双击复位"
-                title="拖动调节 Agent 与卡片墙宽度 · 双击复位"
+                aria-label={t('workbench.gutterAria')}
+                title={t('workbench.gutterTitle')}
                 onPointerDown={(e) => startSplitterDrag('gutter', e)}
                 onDoubleClick={resetSplits}
                 className="w-[18px] shrink-0 cursor-col-resize select-none group flex flex-col items-center justify-center gap-2 relative"
@@ -580,8 +591,8 @@ function StudyWorkbenchImpl() {
                   onPointerDown={(e) => e.stopPropagation()}
                   onDoubleClick={(e) => e.stopPropagation()}
                   onClick={toggleBentoCollapsed}
-                  title="收起右侧卡片墙（专注双栏精读与对话）"
-                  aria-label="收起卡片墙"
+                  title={t('workbench.collapseWallTitle')}
+                  aria-label={t('workbench.collapseWallAria')}
                   className="w-[18px] h-7 rounded-lg border-[1.5px] border-current fill-paper hover:bg-[var(--fill-cream)] flex items-center justify-center shadow-[1.5px_1.5px_0_var(--shadow-ink)] transition-transform hover:-translate-y-[1px] cursor-pointer"
                 >
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -625,12 +636,12 @@ function StudyWorkbenchImpl() {
             <button
               type="button"
               onClick={toggleBentoCollapsed}
-              title="展开右侧 Bento 卡片墙"
+              title={t('workbench.expandWallTitle')}
               className="ml-2 w-[34px] shrink-0 ink-box fill-cream hover:bg-[var(--fill-mint)] flex flex-col items-center justify-center gap-2 py-3 transition-colors cursor-pointer"
             >
               <PanelRightOpen className="w-4 h-4 shrink-0" />
               <span className="text-[11px] font-black tracking-widest [writing-mode:vertical-rl]">
-                展开卡片墙
+                {t('workbench.expandWallLabel')}
               </span>
               <span className="px-1 py-0.5 rounded border border-current fill-paper text-[10px] font-black leading-none">
                 {activePlugin.cards.length}
@@ -658,14 +669,14 @@ function StudyWorkbenchImpl() {
                   {getFootprint(draggingCard.bentoSpan).label}
                 </span>
                 <span className="text-[10px] font-black opacity-75">
-                  #{draggingCard.tag || '卡片'} · {draggingCard.estimatedMinutes}m
+                  #{draggingCard.tag || t('workbench.defaultCardTag')} · {draggingCard.estimatedMinutes}m
                 </span>
               </div>
               <div className="text-xs font-black leading-snug line-clamp-2">
                 {draggingCard.title}
               </div>
               <div className="mt-1.5 pt-1 border-t border-dashed border-current/45 text-[10px] font-extrabold opacity-80">
-                按 R 轮换尺寸 · 拖到卡片换位 / 左页精读 / Agent 对比
+                {t('workbench.dragHint')}
               </div>
             </div>
           ) : null}
@@ -682,7 +693,7 @@ function StudyWorkbenchImpl() {
             <button
               type="button"
               onClick={goHome}
-              aria-label="返回桌面"
+              aria-label={t('workbench.backDesktopAria')}
               className="ink-btn fill-paper p-1.5 shrink-0 cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
@@ -702,7 +713,7 @@ function StudyWorkbenchImpl() {
               }`}
             >
               <LayoutGrid className="w-3.5 h-3.5" />
-              卡片墙
+              {t('workbench.mobileWall')}
             </button>
             <button
               type="button"
@@ -714,7 +725,7 @@ function StudyWorkbenchImpl() {
               }`}
             >
               <BookOpen className="w-3.5 h-3.5" />
-              精读页
+              {t('workbench.mobileStudy')}
             </button>
           </div>
         </div>
@@ -757,13 +768,13 @@ function StudyWorkbenchImpl() {
                 />
               ) : (
                 <div className="p-6 text-center space-y-2">
-                  <div className="text-sm font-black">暂无精读卡片</div>
+                  <div className="text-sm font-black">{t('workbench.mobileEmptyStudy')}</div>
                   <button
                     type="button"
                     onClick={() => setMobileView('wall')}
                     className="ink-btn fill-cream px-3 py-1.5 text-xs font-black cursor-pointer"
                   >
-                    前往卡片墙新建
+                    {t('workbench.mobileGoWall')}
                   </button>
                 </div>
               )}
@@ -788,13 +799,13 @@ function StudyWorkbenchImpl() {
                       </div>
                       <div className="text-[11px] font-bold opacity-75 truncate">
                         {compareCard
-                          ? `正在联动对比《${compareCard.title}》`
-                          : '点击上拉 Agent 助教 · 提问 / 启发 / 出题'}
+                          ? t('workbench.mobileComparing', { title: compareCard.title })
+                          : t('workbench.mobileOpenTutorHint')}
                       </div>
                     </div>
                   </div>
                   <span className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border-[1.5px] border-current fill-paper text-[11px] font-black shrink-0">
-                    展开
+                    {t('workbench.mobileExpand')}
                     <ChevronUp className="w-3.5 h-3.5" />
                   </span>
                 </button>
@@ -841,7 +852,7 @@ function StudyWorkbenchImpl() {
                           className="ink-btn fill-paper px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer shrink-0"
                         >
                           <X className="w-3.5 h-3.5" />
-                          收起
+                          {t('workbench.mobileClose')}
                         </button>
                       </div>
 

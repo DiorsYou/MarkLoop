@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import type {
+  AppLocale,
   KnowledgeCard,
   KnowledgePluginWithCards,
 } from '@learning-os/shared';
@@ -12,6 +13,11 @@ import {
 import { useOSStore } from '../../store/useOSStore';
 import { CardRevisionPopover } from './CardRevisionPopover';
 import { getCardRenderer, getCardRendererMeta } from './renderers';
+import {
+  tWorkbench,
+  useWorkbenchI18n,
+  type WorkbenchMessageKey,
+} from './workbenchI18n';
 
 interface KnowledgeSurfaceProps {
   plugin: KnowledgePluginWithCards;
@@ -22,21 +28,23 @@ interface KnowledgeSurfaceProps {
 
 const FSRS_RATINGS: Array<{
   rating: 1 | 2 | 3 | 4;
-  label: string;
+  labelKey: WorkbenchMessageKey;
   fillClass: string;
 }> = [
-  { rating: 1, label: '重来', fillClass: 'fill-coral' },
-  { rating: 2, label: '困难', fillClass: 'fill-cream' },
-  { rating: 3, label: '掌握', fillClass: 'fill-mint' },
-  { rating: 4, label: '轻松', fillClass: 'fill-sky' },
+  { rating: 1, labelKey: 'knowledge.fsrs.1', fillClass: 'fill-coral' },
+  { rating: 2, labelKey: 'knowledge.fsrs.2', fillClass: 'fill-cream' },
+  { rating: 3, labelKey: 'knowledge.fsrs.3', fillClass: 'fill-mint' },
+  { rating: 4, labelKey: 'knowledge.fsrs.4', fillClass: 'fill-sky' },
 ];
 
-function formatNextReviewHint(card: KnowledgeCard): string {
+function formatNextReviewHint(card: KnowledgeCard, locale: AppLocale): string {
   const days = card.fsrs?.scheduledDays ?? 0;
   if (days >= 1) {
-    return `约 ${Math.round(days)} 天后复习`;
+    return tWorkbench(locale, 'knowledge.nextReviewDays', {
+      days: Math.round(days),
+    });
   }
-  return '已记录本次复习';
+  return tWorkbench(locale, 'knowledge.reviewRecorded');
 }
 
 function getHighlightsKey(highlights?: KnowledgeCard['highlights']): string {
@@ -89,6 +97,7 @@ function KnowledgeSurfaceImpl({
   isDropTarget = false,
   onOpenAgentMobile,
 }: KnowledgeSurfaceProps) {
+  const { locale, t } = useWorkbenchI18n();
   const [selectedText, setSelectedText] = useState('');
   const [stickySaved, setStickySaved] = useState(false);
   const [lastRated, setLastRated] = useState<1 | 2 | 3 | 4 | null>(null);
@@ -112,7 +121,7 @@ function KnowledgeSurfaceImpl({
     };
   }, []);
 
-  const kindMeta = getCardRendererMeta(card.renderKind);
+  const kindMeta = getCardRendererMeta(card.renderKind, locale);
   const KindIcon = kindMeta.icon;
   const CardRenderer = getCardRenderer(card.renderKind);
 
@@ -149,7 +158,7 @@ function KnowledgeSurfaceImpl({
             <span
               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border-[1.5px] border-current text-[11px] font-black fill-${card.accent}`}
             >
-              #{card.tag || '核心'}
+              #{card.tag || t('knowledge.defaultTag')}
             </span>
             <span
               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border-[1.5px] border-current text-[11px] font-black ${kindMeta.badgeFill}`}
@@ -163,7 +172,9 @@ function KnowledgeSurfaceImpl({
             </span>
             {card.fsrs && (
               <span className="text-[11px] font-bold opacity-70">
-                {card.fsrs.reps > 0 ? `已复习 ${card.fsrs.reps} 次` : '新知识卡'}
+                {card.fsrs.reps > 0
+                  ? t('knowledge.reviewedCount', { count: card.fsrs.reps })
+                  : t('knowledge.newCard')}
               </span>
             )}
           </div>
@@ -185,17 +196,21 @@ function KnowledgeSurfaceImpl({
               className={`ink-btn px-2.5 py-1 text-xs font-black inline-flex items-center gap-1 cursor-pointer ${
                 stickySaved ? 'fill-mint' : 'fill-cream'
               }`}
-              title={selectedText ? '将当前选中文本贴到桌面便签' : '将卡片摘要贴到桌面便签'}
+              title={
+                selectedText
+                  ? t('knowledge.pinSelectedTitle')
+                  : t('knowledge.pinSummaryTitle')
+              }
             >
               {stickySaved ? (
                 <>
                   <Check className="w-3.5 h-3.5" />
-                  已贴桌面便签
+                  {t('knowledge.pinned')}
                 </>
               ) : (
                 <>
                   <StickyNote className="w-3.5 h-3.5" />
-                  贴便签
+                  {t('knowledge.pinSticky')}
                 </>
               )}
             </button>
@@ -218,10 +233,10 @@ function KnowledgeSurfaceImpl({
         <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
           <div className="flex flex-wrap items-center gap-1">
             <span
-              title="按掌握手感由 FSRS 遗忘曲线算法动态计算下次复习日期"
+              title={t('knowledge.fsrsTooltip')}
               className="text-[11px] font-black opacity-80 mr-0.5 cursor-help underline decoration-dotted underline-offset-2"
             >
-              记忆巩固（防遗忘）:
+              {t('knowledge.fsrsLabel')}
             </span>
             {FSRS_RATINGS.map((item) => {
               const active = lastRated === item.rating;
@@ -239,14 +254,14 @@ function KnowledgeSurfaceImpl({
                       : 'opacity-90 hover:opacity-100 hover:-translate-y-[1px]'
                   }`}
                 >
-                  {item.label}({item.rating})
+                  {t(item.labelKey)}({item.rating})
                 </button>
               );
             })}
           </div>
           {lastRated !== null && (
             <span className="text-[11px] font-black em-green">
-              ✓ {formatNextReviewHint(card)}
+              ✓ {formatNextReviewHint(card, locale)}
             </span>
           )}
         </div>
@@ -272,9 +287,9 @@ function KnowledgeSurfaceImpl({
         >
           <div className="ink-card fill-paper px-4 py-2.5 flex flex-col items-center gap-1">
             <BookOpen className="w-6 h-6" />
-            <span className="text-sm font-black">松手切换精读此卡片</span>
+            <span className="text-sm font-black">{t('knowledge.dropTitle')}</span>
             <span className="text-xs font-bold opacity-80">
-              放入左侧手账主画布立即展开学习
+              {t('knowledge.dropHint')}
             </span>
           </div>
         </div>

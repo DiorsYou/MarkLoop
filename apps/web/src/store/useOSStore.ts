@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type {
   AccentToken,
   AgentChatRequest,
+  AppLocale,
   BentoSpan,
   CardRenderKind,
   ChatMessage,
@@ -23,6 +24,14 @@ import type {
   UIPreferences,
 } from '@learning-os/shared';
 import * as api from '../lib/api';
+import {
+  applyLocaleToDom,
+  getStoredLocale,
+  hasStoredLocale,
+  normalizeLocale,
+  setStoredLocale,
+  tOs,
+} from '../lib/i18n';
 
 type ThemeMode = 'sketch-light' | 'chalk-dark';
 type SettingsTab = 'api' | 'mobile' | 'tools';
@@ -35,6 +44,7 @@ export interface FocusTimerState {
 }
 
 export const DEFAULT_UI_PREFERENCES: UIPreferences = {
+  locale: 'zh-CN',
   fontScale: 1,
   lineHeight: 1.72,
   paperTint: 'warm',
@@ -94,7 +104,11 @@ function normalizePreferences(
       ? input.defaultReasoningEffort
       : base.defaultReasoningEffort;
 
+  const locale: AppLocale | undefined =
+    input?.locale === 'en' || input?.locale === 'zh-CN' ? input.locale : base.locale;
+
   return {
+    locale,
     fontScale,
     lineHeight,
     paperTint,
@@ -157,92 +171,89 @@ const INITIAL_OS_COMMAND_STATE: OSCommandState = {
   error: null,
 };
 
-const DEFAULT_SKILLS: LearningSkillDefinition[] = [
-  {
-    id: 'builtin-card',
-    command: '/card',
-    name: '拆成新卡片',
-    description: '把当前主题或 @资料 整理为结构化的 Markdown 卡片',
-    category: 'create',
-    promptTemplate:
-      '请把当前核心知识点或 @提及的参考资料整理为 1 张结构清晰、带 ==高亮== 重点的 Markdown 卡片，并调用 create_card 写入当前插件。',
-  },
-  {
-    id: 'builtin-plan',
-    command: '/plan',
-    name: '排入今日计划',
-    description: '生成 1-3 条 5-15 分钟可执行碎片学习任务写入桌面清单',
-    category: 'create',
-    promptTemplate:
-      '请结合当前卡片与学习进度，调用 create_plan_item 添加 1-3 条具体可执行的 5-15 分钟碎片学习任务。',
-  },
-  {
-    id: 'builtin-sticky',
-    command: '/sticky',
-    name: '浓缩贴便签',
-    description: '把关键公式、口诀或避坑点贴成手账便签',
-    category: 'create',
-    promptTemplate:
-      '请把最核心的公式、易错对比或速查口诀浓缩成精炼便签，调用 pin_sticky_note 贴到 OS 桌面。',
-  },
-  {
-    id: 'builtin-quiz',
-    command: '/quiz',
-    name: '苏格拉底出题',
-    description: '出 2 道带隐蔽陷阱的诊断题，等待你作答后再揭晓',
-    category: 'drill',
-    preferredMode: 'quiz',
-    promptTemplate:
-      '请针对当前知识点出 2 道带有常见误区陷阱的诊断题，先不要透露答案，等待用户作答后再逐一点评。',
-  },
-  {
-    id: 'builtin-feynman',
-    command: '/feynman',
-    name: '费曼反向考核',
-    description: 'AI 扮演好奇初学者追问，检验你是否真正讲得明白',
-    category: 'drill',
-    preferredMode: 'socratic',
-    promptTemplate:
-      '请你扮演一个打破砂锅问到底的初学者，要求我用大白话讲清当前概念；每次针对我的解释追问一个直击本质的问题，直到没有任何术语糊弄为止。',
-  },
-  {
-    id: 'builtin-compare',
-    command: '/compare',
-    name: '跨卡串联对比',
-    description: '把当前卡片与 @卡片 / 对比卡做结构化异同与边界对比',
-    category: 'analyze',
-    promptTemplate:
-      '请把当前卡片与对比卡片做深度结构化对比：核心差异、适用边界、易混淆点，以及二者如何串联使用。',
-  },
-  {
-    id: 'builtin-deep',
-    command: '/deep',
-    name: '深度思考推演',
-    description: '进入深度思考模式，做严谨推导、边界条件与复杂度证明',
-    category: 'analyze',
-    preferredMode: 'reasoner',
-    promptTemplate:
-      '请进行严谨的第一性原理推演：给出推导步骤、极端边界条件、复杂度分析或反例检验。',
-  },
-  {
-    id: 'builtin-review',
-    command: '/review',
-    name: '薄弱点复盘',
-    description: '结合互动卡片进度、复习状态与高亮生成下一步复盘建议',
-    category: 'analyze',
-    promptTemplate:
-      '请结合当前卡片的实时交互遥测进度、高亮重点和间隔复习掌握度，指出最可能的薄弱环节并给出立刻可执行的 3 步复盘方案。',
-  },
-  {
-    id: 'builtin-clear',
-    command: '/clear',
-    name: '清空本卡对话',
-    description: '立即清空当前卡片的对话历史，开启全新一轮讨论',
-    category: 'session',
-    promptTemplate: '',
-    localAction: 'clear_chat',
-  },
-];
+function getDefaultSkills(locale: AppLocale): LearningSkillDefinition[] {
+  return [
+    {
+      id: 'builtin-card',
+      command: '/card',
+      name: tOs(locale, 'store.skill.card.name'),
+      description: tOs(locale, 'store.skill.card.desc'),
+      category: 'create',
+      promptTemplate: tOs(locale, 'store.skill.card.prompt'),
+    },
+    {
+      id: 'builtin-plan',
+      command: '/plan',
+      name: tOs(locale, 'store.skill.plan.name'),
+      description: tOs(locale, 'store.skill.plan.desc'),
+      category: 'create',
+      promptTemplate: tOs(locale, 'store.skill.plan.prompt'),
+    },
+    {
+      id: 'builtin-sticky',
+      command: '/sticky',
+      name: tOs(locale, 'store.skill.sticky.name'),
+      description: tOs(locale, 'store.skill.sticky.desc'),
+      category: 'create',
+      promptTemplate: tOs(locale, 'store.skill.sticky.prompt'),
+    },
+    {
+      id: 'builtin-quiz',
+      command: '/quiz',
+      name: tOs(locale, 'store.skill.quiz.name'),
+      description: tOs(locale, 'store.skill.quiz.desc'),
+      category: 'drill',
+      preferredMode: 'quiz',
+      promptTemplate: tOs(locale, 'store.skill.quiz.prompt'),
+    },
+    {
+      id: 'builtin-feynman',
+      command: '/feynman',
+      name: tOs(locale, 'store.skill.feynman.name'),
+      description: tOs(locale, 'store.skill.feynman.desc'),
+      category: 'drill',
+      preferredMode: 'socratic',
+      promptTemplate: tOs(locale, 'store.skill.feynman.prompt'),
+    },
+    {
+      id: 'builtin-compare',
+      command: '/compare',
+      name: tOs(locale, 'store.skill.compare.name'),
+      description: tOs(locale, 'store.skill.compare.desc'),
+      category: 'analyze',
+      promptTemplate: tOs(locale, 'store.skill.compare.prompt'),
+    },
+    {
+      id: 'builtin-deep',
+      command: '/deep',
+      name: tOs(locale, 'store.skill.deep.name'),
+      description: tOs(locale, 'store.skill.deep.desc'),
+      category: 'analyze',
+      preferredMode: 'reasoner',
+      promptTemplate: tOs(locale, 'store.skill.deep.prompt'),
+    },
+    {
+      id: 'builtin-review',
+      command: '/review',
+      name: tOs(locale, 'store.skill.review.name'),
+      description: tOs(locale, 'store.skill.review.desc'),
+      category: 'analyze',
+      promptTemplate: tOs(locale, 'store.skill.review.prompt'),
+    },
+    {
+      id: 'builtin-clear',
+      command: '/clear',
+      name: tOs(locale, 'store.skill.clear.name'),
+      description: tOs(locale, 'store.skill.clear.desc'),
+      category: 'session',
+      promptTemplate: '',
+      localAction: 'clear_chat',
+    },
+  ];
+}
+
+const INITIAL_LOCALE: AppLocale = getStoredLocale();
+applyLocaleToDom(INITIAL_LOCALE);
 
 let activeStreamController: AbortController | null = null;
 let activeStreamGeneration = 0;
@@ -381,6 +392,7 @@ function upsertPendingProposal(
 
 function extractCreatedTargetFromPatch(
   patch: Record<string, unknown>,
+  locale: AppLocale,
 ): OSCreatedTarget | null {
   const kind = typeof patch.kind === 'string' ? patch.kind : '';
   const payload =
@@ -403,7 +415,7 @@ function extractCreatedTargetFromPatch(
     const label =
       typeof pluginObj.name === 'string' && pluginObj.name
         ? pluginObj.name
-        : '新建知识插件';
+        : tOs(locale, 'store.targetNewPlugin');
     return { kind: 'plugin', label, pluginId };
   }
 
@@ -426,7 +438,9 @@ function extractCreatedTargetFromPatch(
           : undefined;
     if (!pluginId) return null;
     const label =
-      typeof cardObj.title === 'string' && cardObj.title ? cardObj.title : '新生成卡片';
+      typeof cardObj.title === 'string' && cardObj.title
+        ? cardObj.title
+        : tOs(locale, 'store.targetNewCard');
     return { kind: 'card', label, pluginId, cardId };
   }
 
@@ -449,8 +463,15 @@ function extractCreatedTargetFromPatch(
           : undefined;
     if (!pluginId) return null;
     const title =
-      typeof stickyObj.title === 'string' && stickyObj.title ? stickyObj.title : '便签';
-    return { kind: 'sticky', label: `便签直达：${title}`, pluginId, cardId };
+      typeof stickyObj.title === 'string' && stickyObj.title
+        ? stickyObj.title
+        : tOs(locale, 'sticky.defaultTitle');
+    return {
+      kind: 'sticky',
+      label: tOs(locale, 'store.targetStickyLink', { title }),
+      pluginId,
+      cardId,
+    };
   }
 
   return null;
@@ -496,6 +517,7 @@ export interface OSStoreState {
   error: string | null;
   level: 'home' | 'plugin';
   theme: ThemeMode;
+  locale: AppLocale;
   plugins: KnowledgePluginWithCards[];
   plans: StudyPlanItem[];
   stickies: StickyNote[];
@@ -598,6 +620,7 @@ export interface OSStoreState {
     transcriptText: string,
   ) => Promise<void>;
   toggleTheme: () => Promise<void>;
+  setLocale: (next: AppLocale) => Promise<void>;
   updatePreferences: (patch: Partial<UIPreferences>) => Promise<UIPreferences>;
   resetPreferences: () => Promise<UIPreferences>;
   applyUIAction: (action: UIActionEvent) => void;
@@ -628,6 +651,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   error: null,
   level: 'home',
   theme: 'sketch-light',
+  locale: INITIAL_LOCALE,
   plugins: [],
   plans: [],
   stickies: [],
@@ -639,14 +663,14 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   streamingText: '',
   activeToolActivities: [],
   osCommandState: INITIAL_OS_COMMAND_STATE,
-  skills: DEFAULT_SKILLS,
+  skills: getDefaultSkills(INITIAL_LOCALE),
   customTools: [],
   pendingToolProposals: [],
   widgetTelemetry: {},
   traces: [],
   contextBudget: null,
   settings: null,
-  preferences: DEFAULT_UI_PREFERENCES,
+  preferences: { ...DEFAULT_UI_PREFERENCES, locale: INITIAL_LOCALE },
   uiBentoCollapsed: null,
   uiFullscreenCard: null,
   focusTimer: null,
@@ -658,6 +682,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
 
   bootstrap: async () => {
     set({ loading: true, error: null });
+    const bootLocale = getStoredLocale();
     try {
       const [plugins, plans, stickies, settings, fetchedSkills, customToolsData, fetchedPrefs] =
         await Promise.all([
@@ -665,22 +690,52 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           api.fetchPlans(),
           api.fetchStickies(),
           api.fetchSettings(),
-          api.fetchSkills().catch(() => DEFAULT_SKILLS),
+          api.fetchSkills(bootLocale).catch(() => getDefaultSkills(bootLocale)),
           api.listCustomTools().catch(() => ({ tools: [], proposals: [] })),
-          api.fetchPreferences().catch(() => DEFAULT_UI_PREFERENCES),
+          api.fetchPreferences().catch(() => ({ ...DEFAULT_UI_PREFERENCES, locale: bootLocale })),
         ]);
       const theme: ThemeMode =
         settings?.theme === 'chalk-dark' ? 'chalk-dark' : 'sketch-light';
       applyThemeToDom(theme);
-      const preferences = normalizePreferences(fetchedPrefs);
+
+      const urlLang =
+        typeof window !== 'undefined'
+          ? new URLSearchParams(window.location.search).get('lang')
+          : null;
+      let resolvedLocale: AppLocale;
+      if (urlLang === 'en' || urlLang === 'zh-CN') {
+        resolvedLocale = urlLang;
+      } else if (hasStoredLocale()) {
+        resolvedLocale = bootLocale;
+      } else if (fetchedPrefs?.locale === 'en' || fetchedPrefs?.locale === 'zh-CN') {
+        resolvedLocale = fetchedPrefs.locale;
+      } else {
+        resolvedLocale = bootLocale;
+      }
+
+      setStoredLocale(resolvedLocale);
+      applyLocaleToDom(resolvedLocale);
+      const preferences = normalizePreferences({
+        ...fetchedPrefs,
+        locale: resolvedLocale,
+      });
       applyPreferencesToDom(preferences);
+
+      let finalSkills = fetchedSkills;
+      if (resolvedLocale !== bootLocale) {
+        finalSkills = await api
+          .fetchSkills(resolvedLocale)
+          .catch(() => getDefaultSkills(resolvedLocale));
+      }
+
       set({
         plugins,
         plans,
         stickies: sortStickies(stickies),
         settings,
         preferences,
-        skills: fetchedSkills.length > 0 ? fetchedSkills : DEFAULT_SKILLS,
+        locale: resolvedLocale,
+        skills: finalSkills.length > 0 ? finalSkills : getDefaultSkills(resolvedLocale),
         customTools: customToolsData.tools,
         pendingToolProposals: customToolsData.proposals,
         theme,
@@ -690,7 +745,10 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     } catch (err) {
       set({
         loading: false,
-        error: err instanceof Error ? err.message : '初始化学习台失败，请检查后端服务是否启动',
+        error:
+          err instanceof Error
+            ? err.message
+            : tOs(bootLocale, 'store.errBootstrap'),
       });
     }
   },
@@ -713,15 +771,16 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       set({ plugins, plans, stickies: sortStickies(stickies), activeCardId: nextCardId });
     } catch (err) {
       set({
-        error: err instanceof Error ? err.message : '同步本地知识库失败',
+        error: err instanceof Error ? err.message : tOs(get().locale, 'store.errRefresh'),
       });
     }
   },
 
   loadDemoWorkspace: async () => {
     set({ error: null });
+    const locale = get().locale;
     try {
-      const res = await api.seedDemoWorkspace();
+      const res = await api.seedDemoWorkspace(locale);
       set({
         plugins: res.plugins,
         plans: res.plans,
@@ -729,7 +788,10 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       });
     } catch (err) {
       set({
-        error: err instanceof Error ? err.message : '载入官方演示示例失败',
+        error:
+          err instanceof Error
+            ? err.message
+            : tOs(locale, 'store.errDemo'),
       });
     }
   },
@@ -810,6 +872,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
 
   abortOSCommand: (mode = 'stop') => {
     const partial = get().osCommandState.reply;
+    const locale = get().locale;
     activeOSGeneration += 1;
     if (activeOSController) {
       activeOSController.abort();
@@ -822,14 +885,18 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         running: false,
         reply:
           mode === 'stop' && partial.trim()
-            ? `${partial}\n\n> *[已由你打断]*`
+            ? `${partial}\n\n> *[${tOs(locale, 'store.interruptedByYou')}]*`
             : partial,
         toolActivities:
           mode === 'steer'
             ? []
             : s.osCommandState.toolActivities.map((item) =>
                 item.status === 'running'
-                  ? { ...item, status: 'error' as const, summary: `${item.summary}（已停止）` }
+                  ? {
+                      ...item,
+                      status: 'error' as const,
+                      summary: `${item.summary}${tOs(locale, 'store.stoppedSuffix')}`,
+                    }
                   : item,
               ),
       },
@@ -886,6 +953,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         {
           ...req,
           message: trimmed,
+          locale: req.locale ?? get().locale,
           interruptedPreviousText,
         },
         {
@@ -925,7 +993,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
               return;
             }
             shouldRefreshVault = true;
-            const target = extractCreatedTargetFromPatch(patch);
+            const target = extractCreatedTargetFromPatch(patch, get().locale);
             if (target) {
               set((s) => {
                 const exists = s.osCommandState.createdTargets.some(
@@ -1002,7 +1070,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         osCommandState: {
           ...s.osCommandState,
           running: false,
-          error: err instanceof Error ? err.message : '指令执行中断',
+          error: err instanceof Error ? err.message : tOs(get().locale, 'store.errOSCommand'),
         },
       }));
     } finally {
@@ -1016,6 +1084,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     const state = get();
     const partial = state.streamingText;
     const targetCardId = state.streamingCardId;
+    const locale = state.locale;
 
     activeStreamGeneration += 1;
     if (activeStreamController) {
@@ -1031,7 +1100,11 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
             ? []
             : s.activeToolActivities.map((item) =>
                 item.status === 'running'
-                  ? { ...item, status: 'error' as const, summary: `${item.summary}（已停止）` }
+                  ? {
+                      ...item,
+                      status: 'error' as const,
+                      summary: `${item.summary}${tOs(locale, 'store.stoppedSuffix')}`,
+                    }
                   : item,
               );
 
@@ -1046,7 +1119,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         const interruptedMsg: ChatMessage = {
           id: `local-interrupted-${Date.now()}`,
           role: 'assistant',
-          content: `${partial}\n\n> *[已由你打断]*`,
+          content: `${partial}\n\n> *[${tOs(locale, 'store.interruptedByYou')}]*`,
           timestamp: new Date().toISOString(),
         };
 
@@ -1139,6 +1212,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           strictGrounding:
             typeof opts.strictGrounding === 'boolean' ? opts.strictGrounding : undefined,
           reasoningEffort: opts.reasoningEffort,
+          locale: get().locale,
           interruptedPreviousText,
         },
         {
@@ -1317,7 +1391,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       set({
         streamingCardId: null,
         streamingText: '',
-        error: err instanceof Error ? err.message : 'Agent 流式通信中断',
+        error: err instanceof Error ? err.message : tOs(get().locale, 'store.errAgentStream'),
       });
     } finally {
       if (myGen === activeStreamGeneration && activeStreamController === controller) {
@@ -1337,7 +1411,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       }));
       return created;
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : '新建卡片失败' });
+      set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errAddCard') });
       return null;
     }
   },
@@ -1368,7 +1442,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         ),
       }));
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : '保存卡片修改失败' });
+      set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errUpdateCard') });
       await get().refreshVault();
     }
   },
@@ -1399,7 +1473,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         }));
       }
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : '调整卡片顺序失败' });
+      set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errReorderCards') });
       await get().refreshVault();
     }
   },
@@ -1418,7 +1492,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         ),
       }));
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : '记录复习评分失败' });
+      set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errReviewCard') });
     }
   },
 
@@ -1469,7 +1543,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         }
       }
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : '删除卡片失败' });
+      set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errDeleteCard') });
       await get().refreshVault();
     }
   },
@@ -1486,7 +1560,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       });
       set((s) => ({ plans: [created, ...s.plans] }));
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : '添加今日计划失败' });
+      set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errAddPlan') });
     }
   },
 
@@ -1505,7 +1579,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         plans: s.plans.map((p) => (p.id === id ? updated : p)),
       }));
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : '更新计划状态失败' });
+      set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errTogglePlan') });
       await get().refreshVault();
     }
   },
@@ -1515,7 +1589,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     try {
       await api.deletePlan(id);
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : '删除计划失败' });
+      set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errDeletePlan') });
       await get().refreshVault();
     }
   },
@@ -1523,7 +1597,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   addSticky: async (title, text, accent = 'cream', pluginId, cardId) => {
     try {
       const created = await api.createSticky({
-        title: title.trim() || '灵感便签',
+        title: title.trim() || tOs(get().locale, 'store.stickyDefaultFallback'),
         text: text.trim(),
         accent,
         pluginId,
@@ -1531,7 +1605,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       });
       set((s) => ({ stickies: sortStickies([created, ...s.stickies]) }));
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : '创建便签失败' });
+      set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errAddSticky') });
     }
   },
 
@@ -1548,7 +1622,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         stickies: sortStickies(s.stickies.map((st) => (st.id === id ? updated : st))),
       }));
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : '保存便签失败' });
+      set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errUpdateSticky') });
       await get().refreshVault();
     }
   },
@@ -1558,22 +1632,29 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     try {
       await api.deleteSticky(id);
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : '删除便签失败' });
+      set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errDeleteSticky') });
       await get().refreshVault();
     }
   },
 
   forgeNewPlugin: async (req) => {
     set({ error: null });
+    const locale = get().locale;
     try {
-      const res = await api.forgePlugin(req);
+      const res = await api.forgePlugin({
+        ...req,
+        locale: req.locale ?? locale,
+      });
       await get().refreshVault();
       set({ forgeOpen: false });
       if (res.plugin?.id) {
         await get().openPlugin(res.plugin.id);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'AI 生成新学科插件失败';
+      const msg =
+        err instanceof Error
+          ? err.message
+          : tOs(locale, 'store.errForge');
       set({ error: msg });
       throw err;
     }
@@ -1621,7 +1702,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
 
       return res;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '从参考资料提取卡片失败';
+      const msg = err instanceof Error ? err.message : tOs(get().locale, 'store.errExtractCards');
       set({ error: msg });
       throw err;
     }
@@ -1651,7 +1732,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         await get().refreshVault();
       }
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : '视频字幕分块提炼失败' });
+      set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errChunkVideo') });
       throw err;
     }
   },
@@ -1668,6 +1749,24 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     }
   },
 
+  setLocale: async (next) => {
+    const normalized = normalizeLocale(next);
+    setStoredLocale(normalized);
+    applyLocaleToDom(normalized);
+    set((s) => ({
+      locale: normalized,
+      preferences: { ...s.preferences, locale: normalized },
+      skills: getDefaultSkills(normalized),
+    }));
+    const [, fetchedSkills] = await Promise.all([
+      get().updatePreferences({ locale: normalized }),
+      api.fetchSkills(normalized).catch(() => getDefaultSkills(normalized)),
+    ]);
+    if (get().locale === normalized && fetchedSkills.length > 0) {
+      set({ skills: fetchedSkills });
+    }
+  },
+
   updatePreferences: async (patch) => {
     const optimistic = normalizePreferences(patch, get().preferences);
     applyPreferencesToDom(optimistic);
@@ -1679,23 +1778,38 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       set({ preferences: normalized });
       return normalized;
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : '保存阅读外观失败' });
+      set({
+        error:
+          err instanceof Error
+            ? err.message
+            : tOs(get().locale, 'store.errSavePrefs'),
+      });
       return optimistic;
     }
   },
 
   resetPreferences: async () => {
-    applyPreferencesToDom(DEFAULT_UI_PREFERENCES);
-    set({ preferences: DEFAULT_UI_PREFERENCES });
+    const currentLocale = get().locale;
+    const base = { ...DEFAULT_UI_PREFERENCES, locale: currentLocale };
+    applyPreferencesToDom(base);
+    set({ preferences: base });
     try {
       const reset = await api.resetPreferences();
-      const normalized = normalizePreferences(reset, DEFAULT_UI_PREFERENCES);
+      const normalized = normalizePreferences({ ...reset, locale: currentLocale }, base);
       applyPreferencesToDom(normalized);
       set({ preferences: normalized });
+      if (reset.locale !== currentLocale) {
+        void api.savePreferences({ locale: currentLocale }).catch(() => undefined);
+      }
       return normalized;
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : '重置阅读外观失败' });
-      return DEFAULT_UI_PREFERENCES;
+      set({
+        error:
+          err instanceof Error
+            ? err.message
+            : tOs(currentLocale, 'store.errResetPrefs'),
+      });
+      return base;
     }
   },
 
@@ -1774,7 +1888,29 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       case 'apply_preferences': {
         const normalized = normalizePreferences(action.preferences, get().preferences);
         applyPreferencesToDom(normalized);
-        set({ preferences: normalized });
+        const nextLocale =
+          action.preferences.locale === 'en' || action.preferences.locale === 'zh-CN'
+            ? action.preferences.locale
+            : get().locale;
+        const localeChanged = nextLocale !== get().locale;
+        if (localeChanged) {
+          setStoredLocale(nextLocale);
+          applyLocaleToDom(nextLocale);
+        }
+        set({
+          preferences: normalized,
+          ...(localeChanged ? { locale: nextLocale } : {}),
+        });
+        if (localeChanged) {
+          void api
+            .fetchSkills(nextLocale)
+            .then((skills) => {
+              if (get().locale === nextLocale && skills.length > 0) {
+                set({ skills });
+              }
+            })
+            .catch(() => undefined);
+        }
         return;
       }
       default:
@@ -1803,7 +1939,9 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     const totalSec = Math.round(safeMinutes * 60);
     set({
       focusTimer: {
-        label: label?.trim() || '专注倒计时',
+        label:
+          label?.trim() ||
+          tOs(get().locale, 'timer.defaultLabel'),
         remainingSec: totalSec,
         totalSec,
         running: true,
@@ -1871,7 +2009,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       applyThemeToDom(nextTheme);
       set({ settings: updated, theme: nextTheme });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '保存配置失败';
+      const msg = err instanceof Error ? err.message : tOs(get().locale, 'store.errSaveSettings');
       set({ error: msg });
       throw err;
     }
@@ -1905,7 +2043,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       return res;
     } catch (err) {
       set({
-        error: err instanceof Error ? err.message : '批准并运行自定义工具失败',
+        error: err instanceof Error ? err.message : tOs(get().locale, 'store.errApproveTool'),
       });
       return null;
     }
@@ -1920,7 +2058,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     try {
       await api.rejectCustomToolProposal(proposalId);
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : '拒绝工具提议失败' });
+      set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errRejectTool') });
       await get().refreshCustomTools();
     }
   },
@@ -1935,7 +2073,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         customTools: s.customTools.map((t) => (t.id === id ? updated : t)),
       }));
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : '更新工具启用状态失败' });
+      set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errToggleTool') });
       await get().refreshCustomTools();
     }
   },
@@ -1947,7 +2085,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     try {
       await api.deleteCustomTool(id);
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : '删除本地工具失败' });
+      set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errRemoveTool') });
       await get().refreshCustomTools();
     }
   },
@@ -1962,7 +2100,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     try {
       await api.clearChatHistory(cardId);
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : '清空对话失败' });
+      set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errClearChat') });
     }
   },
 

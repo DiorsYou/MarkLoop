@@ -10,18 +10,18 @@ A local-first personal learning workspace and desktop app with an integrated AI 
 
 ---
 
-**MarkLoop (圈圈划划)** is an open-source, local-first learning workspace and standalone Electron desktop application. All notebooks, cards, plans, sticky notes, and indexed references stay on your own machine, and you connect whichever model API you prefer (BYOK).
+**MarkLoop (圈圈划划)** is an open-source, local-first learning workspace and standalone Electron desktop app with built-in Chinese / English (`中文` / `EN`) UI switching. Your workspaces, cards, study plans, sticky notes, and reference indexes stay locally on disk, while you connect whichever model API you prefer (BYOK).
 
 ## Screenshots
 
 **Home Workspace**
-![Home Workspace](./docs/images/home-light.png)
+![Home Workspace](./docs/images/home-en.png)
 
 **Three-Column Study Workbench**
-![Three-Column Study Workbench](./docs/images/workbench-light.png)
+![Three-Column Study Workbench](./docs/images/workbench-en.png)
 
 **Dark Chalk Theme**
-![Dark Chalk Theme](./docs/images/workbench-dark.png)
+![Dark Chalk Theme](./docs/images/workbench-dark-en.png)
 
 ## Features
 
@@ -29,7 +29,7 @@ A local-first personal learning workspace and desktop app with an integrated AI 
   - Organize study materials by subject inside a resizable 3-column workbench: reading/interactive view on the left, AI assistant in the middle, and a flexible card grid on the right.
   - Cards support Markdown with inline highlighter marks, interactive HTML cards (with persistent local state, AI-assisted live patching, and 1-click revision rollback), and video companion notes.
   - Adjust card grid sizes (`1×1`, `2×1`, `1×2`, `2×2`), rotate through all 4 sizes (`R` while dragging), pin important cards in place (preventing accidental moves or deletion), drag to reorder, and tidy empty grid gaps with one click.
-  - Customize reading preferences (font scale, line height, eye-care paper tints, highlight color, and default thinking effort) from Settings or directly via the assistant, with 1-click reset to defaults.
+  - Customize reading preferences (language `中文` / `EN`, font scale, line height, eye-care paper tints, highlight color, and default thinking effort) from Settings or directly via the assistant, with 1-click reset to defaults.
 
 - **Local Multimedia & Online Reference Library**
   - Link local files or entire directories directly without copying (`PDF`, `EPUB`, `DOCX`, `XLSX`, `CSV`, `HTML`, `Markdown`, `SRT`, `PNG`, `JPG`, `GIF`, `WEBP`, `MP3`, `WAV`, `M4A`, `MP4`, `AVI`, `MKV`, `MOV`, `WEBM`, etc.). Large documents are inspected incrementally via table of contents, keyword search, and targeted chunks.
@@ -64,8 +64,9 @@ MarkLoop/
 │       ├── llm/           # Multi-provider BYOK router and model capability detection
 │       └── harness/       # Context assembly, tool/skill/custom-tool registries, MCP client, diagnostics, extractors, library index, web ingestor, transcriber
 ├── apps/web/              # React 19 + Vite + Tailwind CSS + Zustand frontend
+│   └── src/locales/       # Decoupled Chinese / English i18n dictionaries (os & workbench)
 ├── apps/desktop/          # Electron desktop shell (in-process server, native dialogs, window capture, floating stickies)
-└── docs/images/           # Documentation screenshots
+└── docs/images/           # Bilingual documentation screenshots (EN & zh-CN)
 ```
 
 ## Prerequisites

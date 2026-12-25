@@ -16,6 +16,7 @@ import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Highlighter, X } from 'lucide-react';
 import { useOSStore } from '../../store/useOSStore';
+import { useWorkbenchI18n, type WorkbenchMessageKey } from './workbenchI18n';
 
 export interface MarkdownCardSurfaceProps {
   plugin: KnowledgePluginWithCards;
@@ -32,14 +33,14 @@ const HighlightsContext = createContext<HighlightList>(EMPTY_HIGHLIGHTS);
 
 const HIGHLIGHT_PENS: Array<{
   color: HighlightColor;
-  label: string;
+  labelKey: WorkbenchMessageKey;
   dot: string;
   btnFill: string;
 }> = [
-  { color: 'yellow', label: '荧光黄', dot: '🟡', btnFill: 'fill-cream' },
-  { color: 'mint', label: '荧光青', dot: '🟢', btnFill: 'fill-mint' },
-  { color: 'coral', label: '荧光粉', dot: '🟠', btnFill: 'fill-coral' },
-  { color: 'sky', label: '荧光蓝', dot: '🔵', btnFill: 'fill-sky' },
+  { color: 'yellow', labelKey: 'markdown.pen.yellow', dot: '🟡', btnFill: 'fill-cream' },
+  { color: 'mint', labelKey: 'markdown.pen.mint', dot: '🟢', btnFill: 'fill-mint' },
+  { color: 'coral', labelKey: 'markdown.pen.coral', dot: '🟠', btnFill: 'fill-coral' },
+  { color: 'sky', labelKey: 'markdown.pen.sky', dot: '🔵', btnFill: 'fill-sky' },
 ];
 
 const HIGHLIGHT_CLASS_MAP: Record<HighlightColor, string> = {
@@ -323,22 +324,29 @@ const REMARK_PLUGINS = [remarkGfm];
 
 interface MemoizedMarkdownBodyProps {
   content: string;
+  emptyPlaceholder: string;
   highlights: HighlightList;
   highlightsKey: string;
 }
 
 const MemoizedMarkdownBody = memo(
-  function MemoizedMarkdownBody({ content, highlights }: MemoizedMarkdownBodyProps) {
+  function MemoizedMarkdownBody({
+    content,
+    emptyPlaceholder,
+    highlights,
+  }: MemoizedMarkdownBodyProps) {
     return (
       <HighlightsContext.Provider value={highlights}>
         <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={MD_COMPONENTS}>
-          {content || '*暂无内容，点击右侧卡片继续探索或新建知识卡。*'}
+          {content || emptyPlaceholder}
         </ReactMarkdown>
       </HighlightsContext.Provider>
     );
   },
   (prev, next) =>
-    prev.content === next.content && prev.highlightsKey === next.highlightsKey
+    prev.content === next.content &&
+    prev.emptyPlaceholder === next.emptyPlaceholder &&
+    prev.highlightsKey === next.highlightsKey
 );
 
 export function MarkdownCardSurface({
@@ -346,6 +354,7 @@ export function MarkdownCardSurface({
   card,
   onSelectionChange,
 }: MarkdownCardSurfaceProps) {
+  const { t } = useWorkbenchI18n();
   const markdownContainerRef = useRef<HTMLDivElement | null>(null);
   const [selectedText, setSelectedText] = useState('');
   const updateCard = useOSStore((s) => s.updateCard);
@@ -423,35 +432,42 @@ export function MarkdownCardSurface({
           <Highlighter className="w-3.5 h-3.5 shrink-0" />
           {selectedText ? (
             <span className="text-xs font-black truncate max-w-[220px]">
-              已选：「{selectedText}」
+              {t('markdown.selectedText', { text: selectedText })}
             </span>
           ) : (
             <span className="text-[11px] font-bold opacity-70 truncate">
-              鼠标划选正文任意句子 → 点荧光笔永久标亮
+              {t('markdown.selectHint')}
             </span>
           )}
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          {HIGHLIGHT_PENS.map((pen) => (
-            <button
-              key={pen.color}
-              type="button"
-              disabled={!selectedText}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => void handleAddHighlight(pen.color)}
-              className={`px-2 py-0.5 rounded-lg border-[1.5px] border-current text-[11px] font-black transition-all ${
-                pen.btnFill
-              } ${
-                selectedText
-                  ? 'cursor-pointer hover:-translate-y-[1px] shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                  : 'opacity-45 cursor-not-allowed'
-              }`}
-              title={selectedText ? `用${pen.label}高亮选中文本` : '请先在下方正文划选文字'}
-            >
-              {pen.dot} {pen.label}
-            </button>
-          ))}
+          {HIGHLIGHT_PENS.map((pen) => {
+            const penLabel = t(pen.labelKey);
+            return (
+              <button
+                key={pen.color}
+                type="button"
+                disabled={!selectedText}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => void handleAddHighlight(pen.color)}
+                className={`px-2 py-0.5 rounded-lg border-[1.5px] border-current text-[11px] font-black transition-all ${
+                  pen.btnFill
+                } ${
+                  selectedText
+                    ? 'cursor-pointer hover:-translate-y-[1px] shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                    : 'opacity-45 cursor-not-allowed'
+                }`}
+                title={
+                  selectedText
+                    ? t('markdown.highlightTitle', { color: penLabel })
+                    : t('markdown.selectFirstTitle')
+                }
+              >
+                {pen.dot} {penLabel}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -459,7 +475,7 @@ export function MarkdownCardSurface({
       {highlights.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-[11px] font-black opacity-70">
-            已划重点 ({highlights.length}):
+            {t('markdown.savedHighlights', { count: highlights.length })}
           </span>
           {highlights.map((h) => (
             <span
@@ -470,7 +486,7 @@ export function MarkdownCardSurface({
               <button
                 type="button"
                 onClick={() => void handleRemoveHighlight(h.id)}
-                aria-label="移除该高亮"
+                aria-label={t('markdown.removeHighlight')}
                 className="hover:opacity-100 opacity-70 cursor-pointer shrink-0"
               >
                 <X className="w-3 h-3" />
@@ -490,6 +506,7 @@ export function MarkdownCardSurface({
       >
         <MemoizedMarkdownBody
           content={card.content}
+          emptyPlaceholder={t('markdown.emptyContent')}
           highlights={highlights}
           highlightsKey={highlightsKey}
         />

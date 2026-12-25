@@ -11,46 +11,35 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { ForgePluginRequest, PluginIconKind } from '@learning-os/shared';
+import type { AppLocale, ForgePluginRequest, PluginIconKind } from '@learning-os/shared';
 import {
   isDesktopApp,
   pickDesktopFiles,
   pickDesktopFolder,
 } from '../../lib/desktop';
+import { tOs, useOsI18n, type OsMessageKey } from '../../lib/i18n';
 import { useOSStore } from '../../store/useOSStore';
 import { PluginIcon } from '../icons/PluginIcons';
 
-const ICON_CHOICES: Array<{ kind: PluginIconKind; label: string }> = [
-  { kind: 'spark', label: '灵感' },
-  { kind: 'harness', label: '工程' },
-  { kind: 'finance', label: '金融' },
-  { kind: 'video', label: '网课' },
-  { kind: 'english', label: '语言' },
-  { kind: 'algo', label: '算法' },
-  { kind: 'book', label: '通识' },
+const ICON_CHOICES: Array<{ kind: PluginIconKind; labelKey: OsMessageKey }> = [
+  { kind: 'spark', labelKey: 'forge.icon.spark' },
+  { kind: 'harness', labelKey: 'forge.icon.harness' },
+  { kind: 'finance', labelKey: 'forge.icon.finance' },
+  { kind: 'video', labelKey: 'forge.icon.video' },
+  { kind: 'english', labelKey: 'forge.icon.english' },
+  { kind: 'algo', labelKey: 'forge.icon.algo' },
+  { kind: 'book', labelKey: 'forge.icon.book' },
 ];
 
-const QUICK_TOPICS: Array<{ topic: string; goal: string; icon: PluginIconKind }> = [
-  {
-    topic: '宏观金融与利率周期',
-    goal: '看懂美债收益率、通胀传导与资产定价直觉',
-    icon: 'finance',
-  },
-  {
-    topic: 'Rust 所有权与异步运行时',
-    goal: '用交互图示掌握借用检查器与 Tokio 任务调度',
-    icon: 'algo',
-  },
-  {
-    topic: '现代芯片微架构与缓存一致性',
-    goal: '理解流水线、分支预测、L1/L2 Cache 与 GPU TensorCore',
-    icon: 'harness',
-  },
-  {
-    topic: '雅思口语高分地道表达',
-    goal: '每天 15 分钟积累场景逻辑链与地道连接词',
-    icon: 'english',
-  },
+const QUICK_TOPIC_KEYS: Array<{
+  topicKey: OsMessageKey;
+  goalKey: OsMessageKey;
+  icon: PluginIconKind;
+}> = [
+  { topicKey: 'forge.preset1.topic', goalKey: 'forge.preset1.goal', icon: 'finance' },
+  { topicKey: 'forge.preset2.topic', goalKey: 'forge.preset2.goal', icon: 'algo' },
+  { topicKey: 'forge.preset3.topic', goalKey: 'forge.preset3.goal', icon: 'harness' },
+  { topicKey: 'forge.preset4.topic', goalKey: 'forge.preset4.goal', icon: 'english' },
 ];
 
 const ACCEPT_EXTENSIONS =
@@ -89,7 +78,7 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function readFileAsBase64(file: File): Promise<string> {
+function readFileAsBase64(file: File, locale: AppLocale): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -97,7 +86,8 @@ function readFileAsBase64(file: File): Promise<string> {
       const commaIdx = result.indexOf(',');
       resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
     };
-    reader.onerror = () => reject(new Error(`读取文件「${file.name}」失败`));
+    reader.onerror = () =>
+      reject(new Error(tOs(locale, 'forge.errReadFile', { name: file.name })));
     reader.readAsDataURL(file);
   });
 }
@@ -109,10 +99,10 @@ interface AttachedWebUrl {
   kind: WebUrlKind;
 }
 
-function getWebUrlBadge(entry: AttachedWebUrl): string {
+function getWebUrlBadge(entry: AttachedWebUrl, locale: AppLocale): string {
   if (entry.kind === 'github' || /github\.com\//i.test(entry.url)) return 'GitHub';
   if (entry.kind === 'llms-txt' || /llms(?:-full)?\.txt/i.test(entry.url)) return 'llms.txt';
-  return '在线网页';
+  return tOs(locale, 'forge.webBadgeWebpage');
 }
 
 function getUrlLabel(url: string): string {
@@ -126,6 +116,7 @@ function getUrlLabel(url: string): string {
 }
 
 export function ForgePluginModal() {
+  const { locale, t } = useOsI18n();
   const forgeOpen = useOSStore((s) => s.forgeOpen);
   const setForgeOpen = useOSStore((s) => s.setForgeOpen);
   const forgeNewPlugin = useOSStore((s) => s.forgeNewPlugin);
@@ -221,11 +212,11 @@ export function ForgePluginModal() {
     try {
       const parsed = new URL(normalized);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        setLocalError('仅支持 http:// 或 https:// 在线网址');
+        setLocalError(t('forge.errUrlProtocol'));
         return;
       }
     } catch {
-      setLocalError('请输入合法的在线网址（例如 https://github.com/owner/repo）');
+      setLocalError(t('forge.errUrlInvalid'));
       return;
     }
 
@@ -265,7 +256,7 @@ export function ForgePluginModal() {
             contentText,
           });
         } else {
-          const contentBase64 = await readFileAsBase64(file);
+          const contentBase64 = await readFileAsBase64(file, locale);
           nextItems.push({
             id: `${file.name}-${file.size}-${Date.now()}-${Math.random()}`,
             name: file.name,
@@ -274,13 +265,17 @@ export function ForgePluginModal() {
           });
         }
       } catch (err) {
-        setLocalError(err instanceof Error ? err.message : `读取 ${file.name} 失败`);
+        setLocalError(
+          err instanceof Error
+            ? err.message
+            : t('forge.errReadFile', { name: file.name }),
+        );
       }
     }
 
     if (oversized.length > 0) {
       setLocalError(
-        `以下大文件超过 15MB 浏览器直传上限，请使用「本地直连（零拷贝）」挂载路径：${oversized.join('、')}`,
+        t('forge.errOversized', { files: oversized.join(', ') }),
       );
     }
 
@@ -323,7 +318,7 @@ export function ForgePluginModal() {
       try {
         const parsed = new URL(normalized);
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-          setLocalError('仅支持 http:// 或 https:// 在线网址');
+          setLocalError(t('forge.errUrlProtocol'));
           return;
         }
         if (
@@ -334,7 +329,7 @@ export function ForgePluginModal() {
           effectiveWebUrls.push({ url: normalized, kind: urlKindDraft });
         }
       } catch {
-        setLocalError('请输入合法的在线网址（例如 https://github.com/owner/repo）');
+        setLocalError(t('forge.errUrlInvalid'));
         return;
       }
     }
@@ -342,7 +337,7 @@ export function ForgePluginModal() {
     const effectiveTotalRefs =
       effectiveLocalPaths.length + uploadedFiles.length + effectiveWebUrls.length;
     if (submitting || (topic.trim().length === 0 && effectiveTotalRefs === 0)) {
-      setLocalError('请先导入至少一份参考资料，或填写一个你想学的主题名称');
+      setLocalError(t('forge.errMissingInput'));
       return;
     }
 
@@ -371,7 +366,7 @@ export function ForgePluginModal() {
       await forgeNewPlugin(payload);
       resetForm();
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : '新建知识插件失败，请重试');
+      setLocalError(err instanceof Error ? err.message : t('forge.errFailed'));
     } finally {
       setSubmittingMode(null);
     }
@@ -403,12 +398,10 @@ export function ForgePluginModal() {
               <div className="flex items-center gap-2.5">
                 <PluginIcon kind={icon} className="w-11 h-11 shrink-0" />
                 <div>
-                  <h2 className="text-lg font-black tracking-tight">
-                    新建知识插件 · 导入参考资料
-                  </h2>
+                  <h2 className="text-lg font-black tracking-tight">{t('forge.title')}</h2>
                   <p className="text-xs font-bold text-[var(--ink-soft)]">
-                    导入电子书、PDF、网页或笔记，AI 自动整理成{' '}
-                    <span className="hl-yellow">学习卡片与今日计划</span>
+                    {t('forge.subtitlePrefix')}
+                    <span className="hl-yellow">{t('forge.subtitleHighlight')}</span>
                   </p>
                 </div>
               </div>
@@ -416,7 +409,7 @@ export function ForgePluginModal() {
                 type="button"
                 onClick={handleClose}
                 disabled={submitting}
-                aria-label="关闭窗口"
+                aria-label={t('forge.closeAria')}
                 className="ink-btn p-1.5"
               >
                 <X className="w-4 h-4" />
@@ -444,16 +437,14 @@ export function ForgePluginModal() {
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-black">
-                      1. 导入参考资料（PDF / EPUB / Word / Excel / HTML / 网址 / GitHub）
-                    </h3>
+                    <h3 className="text-sm font-black">{t('forge.step1Title')}</h3>
                     <p className="text-[11px] font-bold text-[var(--ink-soft)]">
-                      支持本地文件与目录零拷贝直连、拖入文档，或导入网页 / llms.txt / GitHub 仓库为离线资料
+                      {t('forge.step1Subtitle')}
                     </p>
                   </div>
                   {totalRefs > 0 && (
                     <span className="rounded-lg border-[1.5px] border-[var(--ink)] fill-mint px-2 py-0.5 text-[11px] font-black">
-                      已挂载 {totalRefs} 项资料
+                      {t('forge.attachedCount', { count: totalRefs })}
                     </span>
                   )}
                 </div>
@@ -469,7 +460,7 @@ export function ForgePluginModal() {
                         className="ink-btn fill-cream px-2.5 py-1.5 text-xs"
                       >
                         <FilePlus2 className="w-3.5 h-3.5" />
-                        <span>选择本地文件（零拷贝）</span>
+                        <span>{t('forge.linkFilesBtn')}</span>
                       </button>
                       <button
                         type="button"
@@ -478,7 +469,7 @@ export function ForgePluginModal() {
                         className="ink-btn fill-mint px-2.5 py-1.5 text-xs"
                       >
                         <FolderPlus className="w-3.5 h-3.5" />
-                        <span>选择本地大书文件夹（如 D:\Books）</span>
+                        <span>{t('forge.linkFolderBtn')}</span>
                       </button>
                     </>
                   )}
@@ -503,7 +494,9 @@ export function ForgePluginModal() {
                     className="ink-btn bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs"
                   >
                     <Upload className="w-3.5 h-3.5" />
-                    <span>{desktopMode ? '或上传小文件副本' : '选择 / 拖入参考文件'}</span>
+                    <span>
+                      {desktopMode ? t('forge.uploadSmallBtn') : t('forge.selectDropBtn')}
+                    </span>
                   </button>
                 </div>
 
@@ -521,7 +514,7 @@ export function ForgePluginModal() {
                             handleAddManualPath();
                           }
                         }}
-                        placeholder="或粘贴本机大书/目录路径零拷贝挂载（如 D:\Books 或 D:\book.pdf）"
+                        placeholder={t('forge.manualPathPlaceholder')}
                         className="ink-input w-full px-2.5 py-1.5 text-xs"
                       />
                     </div>
@@ -532,7 +525,7 @@ export function ForgePluginModal() {
                       className="ink-btn fill-mint px-2.5 py-1.5 text-xs shrink-0"
                     >
                       <Link2 className="w-3.5 h-3.5" />
-                      <span>零拷贝挂载</span>
+                      <span>{t('forge.linkPathBtn')}</span>
                     </button>
                   </div>
                 )}
@@ -549,19 +542,19 @@ export function ForgePluginModal() {
                         handleAddWebUrl();
                       }
                     }}
-                    placeholder="粘贴在线网址 / docs/llms.txt / https://github.com/owner/repo"
+                    placeholder={t('forge.urlPlaceholder')}
                     className="ink-input flex-1 min-w-[200px] px-2.5 py-1.5 text-xs"
                   />
                   <select
                     value={urlKindDraft}
                     onChange={(e) => setUrlKindDraft(e.target.value as WebUrlKind)}
-                    aria-label="网址类型"
+                    aria-label={t('forge.urlTypeAria')}
                     className="ink-input px-2 py-1.5 text-xs font-extrabold shrink-0"
                   >
-                    <option value="auto">自动识别</option>
-                    <option value="webpage">网页文章</option>
+                    <option value="auto">{t('forge.urlAuto')}</option>
+                    <option value="webpage">{t('forge.urlWebpage')}</option>
                     <option value="llms-txt">llms.txt</option>
-                    <option value="github">GitHub 仓库</option>
+                    <option value="github">{t('forge.urlGithub')}</option>
                   </select>
                   <button
                     type="button"
@@ -570,7 +563,7 @@ export function ForgePluginModal() {
                     className="ink-btn fill-lilac px-2.5 py-1.5 text-xs shrink-0"
                   >
                     <Globe className="w-3.5 h-3.5" />
-                    <span>添加网址</span>
+                    <span>{t('forge.addUrlBtn')}</span>
                   </button>
                 </div>
 
@@ -586,7 +579,7 @@ export function ForgePluginModal() {
                         <HardDrive className="w-3.5 h-3.5 shrink-0" />
                         <span className="truncate max-w-[180px]">{getPathLeaf(p)}</span>
                         <span className="rounded border border-[var(--ink)] fill-mint px-1 py-0 text-[10px] font-black shrink-0">
-                          本地直连·零拷贝
+                          {t('forge.localLinkBadge')}
                         </span>
                         <button
                           type="button"
@@ -594,7 +587,7 @@ export function ForgePluginModal() {
                           onClick={() =>
                             setLocalPaths((prev) => prev.filter((item) => item !== p))
                           }
-                          aria-label={`移除 ${p}`}
+                          aria-label={t('forge.removeItemAria', { name: p })}
                           className="hover:text-[var(--em-red)] transition-colors"
                         >
                           <X className="w-3.5 h-3.5" />
@@ -613,7 +606,7 @@ export function ForgePluginModal() {
                           {formatBytes(file.size)}
                         </span>
                         <span className="rounded border border-[var(--ink)] fill-cream px-1 py-0 text-[10px] font-black shrink-0">
-                          随插件上传
+                          {t('forge.uploadedBadge')}
                         </span>
                         <button
                           type="button"
@@ -623,7 +616,7 @@ export function ForgePluginModal() {
                               prev.filter((item) => item.id !== file.id),
                             )
                           }
-                          aria-label={`移除 ${file.name}`}
+                          aria-label={t('forge.removeItemAria', { name: file.name })}
                           className="hover:text-[var(--em-red)] transition-colors"
                         >
                           <X className="w-3.5 h-3.5" />
@@ -639,7 +632,7 @@ export function ForgePluginModal() {
                         <Globe className="w-3.5 h-3.5 shrink-0" />
                         <span className="truncate max-w-[180px]">{getUrlLabel(entry.url)}</span>
                         <span className="rounded border border-[var(--ink)] fill-lilac px-1 py-0 text-[10px] font-black shrink-0">
-                          {getWebUrlBadge(entry)}
+                          {getWebUrlBadge(entry, locale)}
                         </span>
                         <button
                           type="button"
@@ -649,7 +642,7 @@ export function ForgePluginModal() {
                               prev.filter((item) => item.url !== entry.url),
                             )
                           }
-                          aria-label={`移除 ${entry.url}`}
+                          aria-label={t('forge.removeItemAria', { name: entry.url })}
                           className="hover:text-[var(--em-red)] transition-colors"
                         >
                           <X className="w-3.5 h-3.5" />
@@ -659,7 +652,7 @@ export function ForgePluginModal() {
                   </div>
                 ) : (
                   <p className="text-[11px] font-bold text-[var(--ink-soft)] border border-dashed border-[var(--ink)]/50 rounded-lg px-2.5 py-1.5 bg-[var(--bg-surface)]/75">
-                    可直接将文件拖入此区域；如果没有现成资料，也可以在下方填写主题直接生成。
+                    {t('forge.dropHint')}
                   </p>
                 )}
               </div>
@@ -667,20 +660,20 @@ export function ForgePluginModal() {
               {/* STEP 2: Topic, Goal & Style */}
               <div className="rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-surface)] p-3 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-black">2. 学习主题与目标</h3>
+                  <h3 className="text-sm font-black">{t('forge.step2Title')}</h3>
                   <div className="flex flex-wrap gap-1">
-                    {QUICK_TOPICS.map((preset) => (
+                    {QUICK_TOPIC_KEYS.map((preset) => (
                       <button
-                        key={preset.topic}
+                        key={preset.topicKey}
                         type="button"
                         onClick={() => {
-                          setTopic(preset.topic);
-                          setGoal(preset.goal);
+                          setTopic(t(preset.topicKey));
+                          setGoal(t(preset.goalKey));
                           setIcon(preset.icon);
                         }}
                         className="rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5 text-[11px] font-extrabold hover:bg-[var(--fill-cream)] transition-colors"
                       >
-                        {preset.topic}
+                        {t(preset.topicKey)}
                       </button>
                     ))}
                   </div>
@@ -688,10 +681,10 @@ export function ForgePluginModal() {
 
                 <div>
                   <label className="block text-xs font-black mb-1">
-                    插件 / 学科名称
+                    {t('forge.nameLabel')}
                     {totalRefs > 0 ? (
                       <span className="ml-1.5 text-[11px] font-bold text-[var(--em-green)]">
-                        （已导入资料，可留空由 AI 自动命名）
+                        {t('forge.nameOptionalHint')}
                       </span>
                     ) : (
                       <span className="em-red ml-0.5">*</span>
@@ -704,8 +697,8 @@ export function ForgePluginModal() {
                     onChange={(e) => setTopic(e.target.value)}
                     placeholder={
                       totalRefs > 0
-                        ? '可留空，AI 会根据你导入的资料自动命名'
-                        : '例如：宏观金融 / Rust / 雅思口语 / 芯片架构...'
+                        ? t('forge.namePlaceholderWithRefs')
+                        : t('forge.namePlaceholderNoRefs')
                     }
                     className="ink-input w-full px-3 py-2 text-sm"
                   />
@@ -713,20 +706,22 @@ export function ForgePluginModal() {
 
                 <div>
                   <label className="block text-xs font-black mb-1">
-                    拆卡重点与学习目标（可选）
+                    {t('forge.goalLabel')}
                   </label>
                   <input
                     type="text"
                     value={goal}
                     onChange={(e) => setGoal(e.target.value)}
-                    placeholder="例如：优先提炼核心公式、易错对比与高频面试题，做成 5 分钟碎片卡片"
+                    placeholder={t('forge.goalPlaceholder')}
                     className="ink-input w-full px-3 py-2 text-sm"
                   />
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-black mb-1.5">每日碎片时长</label>
+                    <label className="block text-xs font-black mb-1.5">
+                      {t('forge.dailyTargetLabel')}
+                    </label>
                     <div className="grid grid-cols-4 gap-1.5">
                       {[10, 15, 30, 45].map((mins) => (
                         <button
@@ -746,14 +741,16 @@ export function ForgePluginModal() {
                   </div>
 
                   <div>
-                    <label className="block text-xs font-black mb-1.5">手绘图标贴纸</label>
+                    <label className="block text-xs font-black mb-1.5">
+                      {t('forge.iconLabel')}
+                    </label>
                     <div className="flex flex-wrap gap-1.5">
                       {ICON_CHOICES.map((item) => (
                         <button
                           key={item.kind}
                           type="button"
                           onClick={() => setIcon(item.kind)}
-                          title={item.label}
+                          title={t(item.labelKey)}
                           className={`rounded-xl border-2 p-0.5 transition-all ${
                             icon === item.kind
                               ? 'border-[var(--ink)] fill-cream -translate-y-0.5 shadow-[2px_2px_0_var(--shadow-ink)]'
@@ -782,7 +779,7 @@ export function ForgePluginModal() {
                   disabled={submitting}
                   className="ink-btn px-3 py-2 text-xs"
                 >
-                  取消
+                  {t('common.cancel')}
                 </button>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
@@ -794,10 +791,10 @@ export function ForgePluginModal() {
                     {submittingMode === 'blank' ? (
                       <>
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>正在创建空白插件...</span>
+                        <span>{t('forge.creatingEmptyBtn')}</span>
                       </>
                     ) : (
-                      <span>先建空白插件（保留资料库）</span>
+                      <span>{t('forge.createEmptyBtn')}</span>
                     )}
                   </button>
                   <button
@@ -808,12 +805,12 @@ export function ForgePluginModal() {
                     {submittingMode === 'ai-extract' ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>正在读取资料并生成卡片...</span>
+                        <span>{t('forge.extractingBtn')}</span>
                       </>
                     ) : (
                       <>
                         <Sparkles className="w-4 h-4" />
-                        <span>AI 提取资料并生成卡片</span>
+                        <span>{t('forge.extractBtn')}</span>
                       </>
                     )}
                   </button>

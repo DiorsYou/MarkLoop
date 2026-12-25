@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CardRevision, KnowledgeCard } from '@learning-os/shared';
+import type { AppLocale, CardRevision, KnowledgeCard } from '@learning-os/shared';
 import { Check, History, Loader2, RotateCcw, X } from 'lucide-react';
 import { listCardRevisions, rollbackCardRevision } from '../../lib/api';
 import { useOSStore } from '../../store/useOSStore';
+import { tWorkbench, useWorkbenchI18n } from './workbenchI18n';
 
 interface CardRevisionPopoverProps {
   pluginId: string;
@@ -18,7 +19,7 @@ interface CardRevisionPopoverProps {
   size?: 'xs' | 'sm';
 }
 
-function formatRevisionTime(iso: string): string {
+function formatRevisionTime(iso: string, locale: AppLocale): string {
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return iso || '';
   const date = new Date(ts);
@@ -31,7 +32,9 @@ function formatRevisionTime(iso: string): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   const hhmm = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
   if (sameDay) {
-    return `今天 ${hhmm}:${pad(date.getSeconds())}`;
+    return tWorkbench(locale, 'revision.todayTime', {
+      time: `${hhmm}:${pad(date.getSeconds())}`,
+    });
   }
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${hhmm}`;
 }
@@ -51,6 +54,7 @@ export function CardRevisionPopover({
   onRolledBack,
   size = 'xs',
 }: CardRevisionPopoverProps) {
+  const { locale, t } = useWorkbenchI18n();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
 
@@ -73,7 +77,9 @@ export function CardRevisionPopover({
         setRevisions(sortRevisionsDesc(list));
       } catch (err) {
         if (showSpinner) {
-          setError(err instanceof Error ? err.message : '读取历史版本失败');
+          setError(
+            err instanceof Error ? err.message : t('revision.loadFailed')
+          );
         }
       } finally {
         if (showSpinner) {
@@ -81,7 +87,7 @@ export function CardRevisionPopover({
         }
       }
     },
-    [pluginId, cardId]
+    [pluginId, cardId, t]
   );
 
   // Reset popover state on card change
@@ -186,7 +192,9 @@ export function CardRevisionPopover({
       }, 2200);
       void loadRevisions(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '回退历史版本失败');
+      setError(
+        err instanceof Error ? err.message : t('revision.rollbackFailed')
+      );
     } finally {
       setRollingBackId(null);
     }
@@ -211,17 +219,17 @@ export function CardRevisionPopover({
               ? 'fill-cream'
               : 'fill-paper'
         }`}
-        title="查看本卡片的历史修改快照，并支持一键回退"
+        title={t('revision.buttonTitle')}
       >
         {rolledBackNotice ? (
           <>
             <Check className={iconSize} />
-            已回退
+            {t('revision.restored')}
           </>
         ) : (
           <>
             <History className={iconSize} />
-            历史版本
+            {t('revision.button')}
             {revisions.length > 0 && (
               <span className="px-1 rounded border border-current/45 fill-cream text-[10px] leading-tight font-mono font-black">
                 {revisions.length}
@@ -234,18 +242,18 @@ export function CardRevisionPopover({
       {open && (
         <div
           role="dialog"
-          aria-label="卡片历史版本"
+          aria-label={t('revision.dialogLabel')}
           className="absolute right-0 top-full mt-1.5 z-50 w-[272px] sm:w-[304px] max-w-[calc(100vw-2rem)] ink-box fill-paper overflow-hidden shadow-[4px_4px_0_var(--shadow-ink)]"
         >
           <div className="px-2.5 py-1.5 border-b-2 border-current fill-cream flex items-center justify-between gap-2">
             <span className="text-[11px] font-black inline-flex items-center gap-1">
               <History className="w-3.5 h-3.5 shrink-0" />
-              历史版本快照
+              {t('revision.dialogTitle')}
             </span>
             <button
               type="button"
               onClick={() => setOpen(false)}
-              aria-label="关闭历史版本面板"
+              aria-label={t('revision.close')}
               className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
@@ -262,11 +270,11 @@ export function CardRevisionPopover({
             {loading ? (
               <div className="py-5 flex items-center justify-center gap-1.5 text-[11px] font-bold opacity-75">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                读取历史版本…
+                {t('revision.loading')}
               </div>
             ) : revisions.length === 0 ? (
               <div className="py-4 px-2 text-center text-[11px] font-bold opacity-75 leading-relaxed">
-                暂无历史版本快照。AI 修改或热修本卡片前会自动保存备份，随时可一键回退。
+                {t('revision.empty')}
               </div>
             ) : (
               revisions.map((rev, idx) => {
@@ -281,15 +289,15 @@ export function CardRevisionPopover({
                         <div className="flex items-center gap-1">
                           {idx === 0 && (
                             <span className="px-1 py-[1px] rounded border border-current/60 fill-sky text-[9px] font-black shrink-0">
-                              最近
+                              {t('revision.latest')}
                             </span>
                           )}
                           <span className="text-[11px] font-black truncate">
-                            {rev.reason || '自动备份'}
+                            {rev.reason || t('revision.autoBackup')}
                           </span>
                         </div>
                         <div className="text-[10px] font-bold opacity-65 mt-0.5">
-                          {formatRevisionTime(rev.createdAt)}
+                          {formatRevisionTime(rev.createdAt, locale)}
                         </div>
                       </div>
 
@@ -298,17 +306,17 @@ export function CardRevisionPopover({
                         disabled={Boolean(rollingBackId)}
                         onClick={() => void handleRollback(rev)}
                         className="ink-btn fill-mint px-2 py-0.5 text-[10.5px] font-black inline-flex items-center gap-1 shrink-0 disabled:opacity-50 cursor-pointer"
-                        title="恢复卡片到此历史版本"
+                        title={t('revision.restoreTitle')}
                       >
                         {isRolling ? (
                           <>
                             <Loader2 className="w-3 h-3 animate-spin" />
-                            回退中
+                            {t('revision.restoring')}
                           </>
                         ) : (
                           <>
                             <RotateCcw className="w-3 h-3" />
-                            回退到此版
+                            {t('revision.restore')}
                           </>
                         )}
                       </button>

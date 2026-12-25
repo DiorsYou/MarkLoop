@@ -13,6 +13,7 @@ import { z } from 'zod';
 import type {
   AccentToken,
   AgentChatRequest,
+  AppLocale,
   AppSettings,
   BentoSpan,
   CardRenderKind,
@@ -276,12 +277,14 @@ const agentChatSchema = z.object({
   enabledRefNames: z.array(z.string()).optional(),
   strictGrounding: z.boolean().optional(),
   reasoningEffort: z.enum(['low', 'medium', 'high']).optional(),
+  locale: z.enum(['zh-CN', 'en']).optional(),
 });
 
 const osCommandSchema = z.object({
   message: z.string().min(1),
   mode: z.enum(['auto', 'reasoner']).optional().default('auto'),
   reasoningEffort: z.enum(['low', 'medium', 'high']).optional(),
+  locale: z.enum(['zh-CN', 'en']).optional(),
   stickyId: z.string().min(1).optional(),
   pluginId: z.string().min(1).optional(),
   cardId: z.string().min(1).optional(),
@@ -315,6 +318,7 @@ const forgePluginSchema = z
       )
       .optional(),
     mode: z.enum(['ai-extract', 'blank']).optional().default('ai-extract'),
+    locale: z.enum(['zh-CN', 'en']).optional(),
   })
   .refine(
     (data) =>
@@ -436,10 +440,20 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
   });
 
   // Optional one-click generic demo workspace seeding (for fresh empty vaults)
-  app.post('/api/vault/seed-demo', (c) => {
-    store.seedDemoWorkspace();
+  app.post('/api/vault/seed-demo', async (c) => {
+    let locale: AppLocale | undefined;
+    try {
+      const body = (await c.req.json()) as { locale?: unknown };
+      if (body?.locale === 'en' || body?.locale === 'zh-CN') {
+        locale = body.locale;
+      }
+    } catch {
+      // Allow empty body (defaults to 'zh-CN')
+    }
+    store.seedDemoWorkspace(locale);
     return c.json({
       ok: true,
+      locale: locale ?? 'zh-CN',
       plugins: store.listPlugins(),
       plans: store.listPlans(),
       stickies: store.listStickies(),
@@ -1018,7 +1032,8 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
 
   // Learning Skills Registry (built-in + vault/skills/*.md)
   app.get('/api/skills', (c) => {
-    return c.json(defaultSkillRegistry.listSkills(store.getVaultDir()));
+    const locale: AppLocale = c.req.query('locale') === 'en' ? 'en' : 'zh-CN';
+    return c.json(defaultSkillRegistry.listSkills(store.getVaultDir(), locale));
   });
 
   // Audio / Video Speech-to-Text Transcription (OpenAI-compatible Whisper or local whisper CLI)

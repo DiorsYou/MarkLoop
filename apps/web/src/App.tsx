@@ -8,6 +8,7 @@ import {
   ChevronRight,
   HelpCircle,
   Keyboard,
+  Languages,
   Link2,
   Loader2,
   Lock,
@@ -33,6 +34,7 @@ import {
   verifyRemoteToken,
 } from './lib/api';
 import { floatDesktopSticky, getFloatStickyLabel } from './lib/desktop';
+import { useOsI18n, type OsMessageKey } from './lib/i18n';
 import { useOSStore } from './store/useOSStore';
 import { PluginIcon } from './components/icons/PluginIcons';
 import { OSHome } from './components/home/OSHome';
@@ -42,13 +44,13 @@ import { GlobalCommandPalette } from './components/modals/GlobalCommandPalette';
 import { SettingsModal } from './components/modals/SettingsModal';
 import { XRayDrawer } from './components/xray/XRayDrawer';
 
-const SHORTCUT_ITEMS: Array<{ keys: string; desc: string }> = [
-  { keys: 'Ctrl + K', desc: '打开全局搜索与 AI 指令面板（首页与工作台通用）' },
-  { keys: 'Enter / Shift + Enter', desc: '发送提问（AI 生成中直接插话改向）/ 换行' },
-  { keys: 'Esc', desc: '中断 AI 生成 / 关闭弹窗或退出专注大屏' },
-  { keys: '/ 与 @', desc: '对话中呼出学习技能命令 / 引用卡片、资料与便签' },
-  { keys: '卡片拖拽 + R', desc: '拖到左页精读、中栏对比、卡片间换位；拖拽时按 R 旋转横竖' },
-  { keys: '双击分割线', desc: '恢复三栏默认宽度比例' },
+const SHORTCUT_ITEM_KEYS: Array<{ keysKey: OsMessageKey; descKey: OsMessageKey }> = [
+  { keysKey: 'shortcuts.item1.keys', descKey: 'shortcuts.item1.desc' },
+  { keysKey: 'shortcuts.item2.keys', descKey: 'shortcuts.item2.desc' },
+  { keysKey: 'shortcuts.item3.keys', descKey: 'shortcuts.item3.desc' },
+  { keysKey: 'shortcuts.item4.keys', descKey: 'shortcuts.item4.desc' },
+  { keysKey: 'shortcuts.item5.keys', descKey: 'shortcuts.item5.desc' },
+  { keysKey: 'shortcuts.item6.keys', descKey: 'shortcuts.item6.desc' },
 ];
 
 function stickyFillClass(accent: AccentToken): string {
@@ -88,6 +90,7 @@ function FloatingStickyCard({
   onRemove,
   onJump,
 }: FloatingStickyCardProps) {
+  const { t } = useOsI18n();
   const [title, setTitle] = useState(sticky.title);
   const [text, setText] = useState(sticky.text);
   const [linkPickerOpen, setLinkPickerOpen] = useState(false);
@@ -113,7 +116,7 @@ function FloatingStickyCard({
   const commit = () => {
     if (title !== sticky.title || text !== sticky.text) {
       void onUpdate(sticky.id, {
-        title: title.trim() || '便签',
+        title: title.trim() || t('sticky.defaultTitle'),
         text,
       });
     }
@@ -123,7 +126,7 @@ function FloatingStickyCard({
     commit();
     void floatDesktopSticky({
       id: sticky.id,
-      title: title.trim() || sticky.title || '便签',
+      title: title.trim() || sticky.title || t('sticky.defaultTitle'),
       text,
       accent: sticky.accent,
     });
@@ -143,14 +146,14 @@ function FloatingStickyCard({
           onKeyDown={(e) => {
             if (e.key === 'Enter') e.currentTarget.blur();
           }}
-          aria-label="便签标题"
-          placeholder="便签标题..."
+          aria-label={t('sticky.titleAria')}
+          placeholder={t('sticky.titlePlaceholder')}
           className="w-full bg-transparent text-xs font-black tracking-tight text-[var(--ink)] outline-none placeholder:text-[var(--ink-muted)]"
         />
         <button
           type="button"
           onClick={() => void onUpdate(sticky.id, { pinned: !isPinned })}
-          title={isPinned ? '已固定（防误删），点击取消固定' : '固定便签'}
+          title={isPinned ? t('sticky.unpinShortTitle') : t('sticky.pinShortTitle')}
           className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-[1.5px] border-[var(--ink)] transition-colors ${
             isPinned
               ? 'bg-[var(--ink)] text-[var(--bg-surface)]'
@@ -162,15 +165,15 @@ function FloatingStickyCard({
         <button
           type="button"
           onClick={handleFloat}
-          title="钉在桌面：弹出独立置顶悬浮小窗"
-          aria-label="钉在桌面"
+          title={t('sticky.floatShortTitle')}
+          aria-label={floatLabel}
           className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] text-[var(--ink)] hover:bg-[var(--fill-sky)] transition-colors"
         >
           <PictureInPicture2 className="w-3 h-3 stroke-[2.5]" />
         </button>
         {isPinned ? (
           <span
-            title="已固定防误删"
+            title={t('sticky.pinnedLocked')}
             className="inline-flex items-center justify-center p-0.5 text-[var(--ink-soft)]"
           >
             <Lock className="w-3 h-3" />
@@ -179,7 +182,7 @@ function FloatingStickyCard({
           <button
             type="button"
             onClick={() => void onRemove(sticky.id)}
-            title="删除便签"
+            title={t('sticky.deleteTitle')}
             className="p-0.5 text-[var(--ink-soft)] hover:text-[var(--em-red)] transition-colors"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -195,10 +198,10 @@ function FloatingStickyCard({
               setDraftPluginId(e.target.value);
               setDraftCardId('');
             }}
-            aria-label="选择要挂接的插件"
+            aria-label={t('sticky.selectLibraryAria')}
             className="ink-input w-full px-1.5 py-1 text-[11px] font-extrabold"
           >
-            <option value="">-- 选择知识插件 --</option>
+            <option value="">{t('sticky.selectLibraryPlaceholder')}</option>
             {plugins.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
@@ -209,10 +212,10 @@ function FloatingStickyCard({
             <select
               value={draftCardId}
               onChange={(e) => setDraftCardId(e.target.value)}
-              aria-label="选择具体卡片（可选）"
+              aria-label={t('sticky.selectCardAria')}
               className="ink-input w-full px-1.5 py-1 text-[11px] font-extrabold"
             >
-              <option value="">直达插件首页</option>
+              <option value="">{t('sticky.libraryHome')}</option>
               {selectedPlugin.cards.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.title}
@@ -230,7 +233,7 @@ function FloatingStickyCard({
                 }}
                 className="text-[10.5px] font-black text-[var(--em-red)] hover:underline"
               >
-                解除入口
+                {t('sticky.unlink')}
               </button>
             ) : (
               <span />
@@ -246,7 +249,7 @@ function FloatingStickyCard({
               }}
               className="ink-btn fill-mint px-2 py-0.5 text-[10.5px]"
             >
-              保存入口
+              {t('sticky.saveLink')}
             </button>
           </div>
         </div>
@@ -261,8 +264,8 @@ function FloatingStickyCard({
             }
           }}
           rows={2}
-          aria-label="便签内容"
-          placeholder="记一句提醒或公式..."
+          aria-label={t('sticky.contentAria')}
+          placeholder={t('sticky.quickContentPlaceholder')}
           className="w-full resize-none bg-transparent text-[11.5px] font-semibold leading-relaxed text-[var(--ink)] outline-none placeholder:text-[var(--ink-muted)] ink-scroll"
         />
       )}
@@ -273,7 +276,7 @@ function FloatingStickyCard({
             type="button"
             onClick={handleFloat}
             className="inline-flex items-center gap-1 rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] font-black hover:bg-[var(--fill-sky)] hover:-translate-y-0.5 transition-all"
-            title="弹出独立置顶悬浮小窗（钉在屏幕最上层，切应用/切网页都可见）"
+            title={t('sticky.floatTitle')}
           >
             <PictureInPicture2 className="w-3 h-3" />
             <span>{floatLabel}</span>
@@ -286,7 +289,7 @@ function FloatingStickyCard({
             }`}
           >
             <Link2 className="w-3 h-3" />
-            <span>{sticky.pluginId ? '改入口' : '挂接入口'}</span>
+            <span>{sticky.pluginId ? t('sticky.editLink') : t('sticky.linkAction')}</span>
           </button>
         </div>
 
@@ -296,7 +299,7 @@ function FloatingStickyCard({
             onClick={onJump}
             className="inline-flex items-center gap-0.5 rounded-md border-[1.5px] border-[var(--ink)] fill-mint px-1.5 py-0.5 text-[10.5px] font-black hover:-translate-y-0.5 transition-transform"
           >
-            <span>{pluginShortName ?? '直达'}</span>
+            <span>{pluginShortName ?? t('common.open')}</span>
             <ArrowUpRight className="w-3 h-3" />
           </button>
         )}
@@ -335,6 +338,7 @@ function formatTimerClock(seconds: number): string {
 }
 
 const FocusTimerPill = React.memo(function FocusTimerPill() {
+  const { t } = useOsI18n();
   const focusTimer = useOSStore((s) => s.focusTimer);
   const toggleFocusTimerRunning = useOSStore((s) => s.toggleFocusTimerRunning);
   const tickFocusTimer = useOSStore((s) => s.tickFocusTimer);
@@ -359,7 +363,9 @@ const FocusTimerPill = React.memo(function FocusTimerPill() {
       className={`inline-flex items-center gap-1.5 rounded-[10px] border-2 border-[var(--ink)] px-2 py-0.5 text-xs font-black shadow-[2px_2px_0_var(--shadow-ink)] ${
         isDone ? 'fill-mint' : focusTimer.running ? 'fill-cream' : 'bg-[var(--bg-muted)]'
       }`}
-      title={`${focusTimer.label}（${isDone ? '已完成' : focusTimer.running ? '计时中' : '已暂停'}）`}
+      title={`${focusTimer.label} (${
+        isDone ? t('timer.done') : focusTimer.running ? t('timer.running') : t('timer.paused')
+      })`}
     >
       {isDone ? (
         <Check className="w-3.5 h-3.5 shrink-0 stroke-[2.5]" />
@@ -368,13 +374,25 @@ const FocusTimerPill = React.memo(function FocusTimerPill() {
       )}
       <span className="hidden lg:inline max-w-[84px] truncate">{focusTimer.label}</span>
       <span className="font-mono tabular-nums text-[11.5px]">
-        {isDone ? '已完成' : formatTimerClock(focusTimer.remainingSec)}
+        {isDone ? t('timer.done') : formatTimerClock(focusTimer.remainingSec)}
       </span>
       <button
         type="button"
         onClick={toggleFocusTimerRunning}
-        aria-label={isDone ? '重新开始专注计时' : focusTimer.running ? '暂停计时' : '继续计时'}
-        title={isDone ? '重新开始' : focusTimer.running ? '暂停' : '继续'}
+        aria-label={
+          isDone
+            ? t('timer.restartAria')
+            : focusTimer.running
+              ? t('timer.pauseAria')
+              : t('timer.resumeAria')
+        }
+        title={
+          isDone
+            ? t('timer.restart')
+            : focusTimer.running
+              ? t('timer.pause')
+              : t('timer.resume')
+        }
         className="inline-flex h-5 w-5 items-center justify-center rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] hover:bg-[var(--fill-sky)] transition-colors"
       >
         {focusTimer.running && !isDone ? (
@@ -386,8 +404,8 @@ const FocusTimerPill = React.memo(function FocusTimerPill() {
       <button
         type="button"
         onClick={stopFocusTimer}
-        aria-label="关闭专注计时"
-        title="关闭计时"
+        aria-label={t('timer.dismissAria')}
+        title={t('timer.dismiss')}
         className="inline-flex h-5 w-5 items-center justify-center rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] hover:bg-[var(--fill-coral)] transition-colors"
       >
         <X className="w-3 h-3" />
@@ -407,6 +425,7 @@ function sanitizeDiagnosticText(raw: string): string {
 }
 
 export function App() {
+  const { locale, setLocale, isEn, t } = useOsI18n();
   const bootstrap = useOSStore((s) => s.bootstrap);
   const loading = useOSStore((s) => s.loading);
   const error = useOSStore((s) => s.error);
@@ -433,7 +452,7 @@ export function App() {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [authGateOpen, setAuthGateOpen] = useState(false);
-  const [authGateMessage, setAuthGateMessage] = useState('请输入电脑端设置的访问密码以继续使用');
+  const [authGateMessage, setAuthGateMessage] = useState('');
   const [authTokenInput, setAuthTokenInput] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -441,9 +460,7 @@ export function App() {
   useEffect(() => {
     const onAuthRequired = (ev: Event) => {
       const detail = (ev as CustomEvent<{ message?: string }>).detail;
-      setAuthGateMessage(
-        detail?.message || '当前从外部地址访问，请输入电脑端设置的访问密码',
-      );
+      setAuthGateMessage(detail?.message || '');
       setAuthGateOpen(true);
     };
     window.addEventListener(AUTH_REQUIRED_EVENT, onAuthRequired);
@@ -459,7 +476,7 @@ export function App() {
     try {
       const res = await verifyRemoteToken(cleaned);
       if (!res.ok) {
-        setAuthError(res.error || '密码不正确，请检查后重试');
+        setAuthError(res.error || t('remoteAuth.invalidPassword'));
         return;
       }
       setStoredRemoteToken(cleaned);
@@ -593,7 +610,7 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [shortcutsOpen]);
 
-  const floatLabel = getFloatStickyLabel();
+  const floatLabel = getFloatStickyLabel(locale);
   const pluginMap = useMemo(
     () => new Map(plugins.map((p) => [p.id, p])),
     [plugins],
@@ -624,7 +641,9 @@ export function App() {
     const accents: AccentToken[] = ['cream', 'mint', 'sky', 'coral', 'lilac'];
     const nextAccent = accents[stickies.length % accents.length];
     void addSticky(
-      activeCard ? `${activeCard.title.slice(0, 12)} 速记` : '随身便签',
+      activeCard
+        ? t('sticky.cardQuickTitle', { cardTitle: activeCard.title.slice(0, 12) })
+        : t('sticky.quickTitle'),
       '',
       nextAccent,
       activePluginId ?? undefined,
@@ -643,22 +662,22 @@ export function App() {
             type="button"
             onClick={goHome}
             className="flex items-center gap-2 rounded-xl pr-2 py-0.5 hover:bg-[var(--fill-cream)] transition-colors shrink-0"
-            title="回到手账桌面首页"
+            title={t('nav.backHomeTitle')}
           >
             <PluginIcon kind="book" className="w-8 h-8 shrink-0" />
             <div className="text-left leading-none">
               <span className="block text-[15px] font-black tracking-tight">
-                圈圈划划
+                {t('brand.name')}
               </span>
               <span className="hidden sm:block text-[10px] font-extrabold text-[var(--ink-muted)] mt-0.5 tracking-wide">
-                MarkLoop
+                {t('brand.subtitle')}
               </span>
             </div>
           </button>
 
           {level === 'plugin' && activePlugin && (
             <nav
-              aria-label="当前路径"
+              aria-label={t('nav.currentPathAria')}
               className="flex items-center gap-1 min-w-0 text-xs font-black"
             >
               <ChevronRight className="w-3.5 h-3.5 shrink-0 text-[var(--ink-muted)]" />
@@ -667,7 +686,7 @@ export function App() {
                 onClick={goHome}
                 className="hidden md:inline text-[var(--ink-muted)] hover:text-[var(--ink)] shrink-0"
               >
-                书架
+                {t('nav.libraries')}
               </button>
               <ChevronRight className="hidden md:inline w-3.5 h-3.5 shrink-0 text-[var(--ink-muted)]" />
               <span className="inline-flex items-center gap-1 rounded-lg border-[1.5px] border-[var(--ink)] fill-cream px-2 py-0.5 truncate max-w-[140px] sm:max-w-[200px]">
@@ -694,11 +713,11 @@ export function App() {
               setShortcutsOpen(false);
               setCommandPaletteOpen(true);
             }}
-            title="全局搜索学科、卡片、便签或直接给 AI 发指令 (Ctrl+K)"
+            title={t('nav.searchAiTitle')}
             className="ink-btn bg-[var(--bg-surface)] px-2.5 py-1 text-xs"
           >
             <Search className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">搜索 / 指令</span>
+            <span className="hidden md:inline">{t('nav.searchAi')}</span>
             <kbd className="hidden sm:inline-flex items-center rounded border border-[var(--ink)] bg-[var(--bg-muted)] px-1 py-0 text-[10px] font-black text-[var(--ink-soft)] leading-tight">
               Ctrl+K
             </kbd>
@@ -711,21 +730,21 @@ export function App() {
               className={`ink-btn px-2.5 py-1 text-xs ${
                 stickyPopoverOpen ? 'fill-coral' : pinnedStickies.length > 0 ? 'fill-cream' : ''
               }`}
-              title="随身挂出已固定的手账便签（不遮挡学习）"
+              title={t('nav.pinnedNotesTitle')}
             >
               <Pin className="w-3.5 h-3.5" />
-              <span>固定便签 ({pinnedStickies.length})</span>
+              <span>{t('nav.pinnedNotes', { count: pinnedStickies.length })}</span>
             </button>
           )}
 
           <button
             type="button"
             onClick={() => setForgeOpen(true)}
-            title="新建知识插件 · 导入参考资料，AI 自动拆卡片"
+            title={t('nav.newLibraryTitle')}
             className="ink-btn fill-cream px-2.5 py-1 text-xs"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span>+ 新建知识库</span>
+            <span>{t('nav.newLibrary')}</span>
           </button>
 
           <FocusTimerPill />
@@ -734,19 +753,30 @@ export function App() {
 
           <button
             type="button"
+            onClick={() => void setLocale(isEn ? 'zh-CN' : 'en')}
+            className="ink-btn px-2 py-1 text-xs"
+            title={t('nav.switchLangTitle')}
+            aria-label={t('nav.switchLangTitle')}
+          >
+            <Languages className="w-3.5 h-3.5" />
+            <span>{t('nav.switchLangLabel')}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => void toggleTheme()}
             className="ink-btn px-2.5 py-1 text-xs"
-            title={theme === 'sketch-light' ? '切换到黑板粉笔暗色模式' : '切换到暖纸手账浅色模式'}
+            title={theme === 'sketch-light' ? t('nav.toDarkTitle') : t('nav.toLightTitle')}
           >
             {theme === 'sketch-light' ? (
               <>
                 <Moon className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">粉笔暗色</span>
+                <span className="hidden sm:inline">{t('nav.themeDark')}</span>
               </>
             ) : (
               <>
                 <Sun className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">暖纸浅色</span>
+                <span className="hidden sm:inline">{t('nav.themeLight')}</span>
               </>
             )}
           </button>
@@ -757,8 +787,8 @@ export function App() {
               setCommandPaletteOpen(false);
               setShortcutsOpen((v) => !v);
             }}
-            aria-label="快捷键与操作指引"
-            title="快捷键与操作指引 (按 ? 切换)"
+            aria-label={t('nav.shortcutsAria')}
+            title={t('nav.shortcutsTitle')}
             className={`ink-btn px-2 py-1 text-xs ${shortcutsOpen ? 'fill-cream' : ''}`}
           >
             <HelpCircle className="w-3.5 h-3.5" />
@@ -770,8 +800,8 @@ export function App() {
             className="ink-btn fill-mint px-2.5 py-1 text-xs"
           >
             <Settings className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">API & 手机扫码</span>
-            <span className="sm:hidden">设置</span>
+            <span className="hidden sm:inline">{t('nav.settingsFull')}</span>
+            <span className="sm:hidden">{t('nav.settingsShort')}</span>
             <span
               className={`h-2 w-2 rounded-full border border-[var(--ink)] ${
                 hasLiveApi ? 'bg-[#10B981]' : 'bg-[#F59E0B]'
@@ -795,33 +825,35 @@ export function App() {
             <div className="flex items-center justify-between gap-2 border-b-2 border-[var(--ink)] bg-[var(--bg-muted)] px-3 py-2">
               <div className="flex items-center gap-1.5">
                 <Keyboard className="w-4 h-4 stroke-[2.5]" />
-                <span className="text-xs font-black">快捷键与操作指引</span>
+                <span className="text-xs font-black">{t('shortcuts.title')}</span>
               </div>
               <button
                 type="button"
                 onClick={() => setShortcutsOpen(false)}
-                aria-label="关闭操作指引"
+                aria-label={t('shortcuts.closeAria')}
                 className="ink-btn p-1"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
             <div className="p-3 space-y-2 bg-[var(--bg-surface)]">
-              {SHORTCUT_ITEMS.map((item) => (
+              {SHORTCUT_ITEM_KEYS.map((item) => (
                 <div
-                  key={item.keys}
+                  key={item.keysKey}
                   className="flex items-start justify-between gap-2.5 rounded-xl border-[1.5px] border-[var(--ink)] bg-[var(--bg-paper)] px-2.5 py-1.5"
                 >
                   <kbd className="shrink-0 rounded-md border-[1.5px] border-[var(--ink)] fill-cream px-1.5 py-0.5 text-[11px] font-black leading-tight whitespace-nowrap">
-                    {item.keys}
+                    {t(item.keysKey)}
                   </kbd>
                   <span className="text-[11.5px] font-bold leading-snug text-right text-[var(--ink)]">
-                    {item.desc}
+                    {t(item.descKey)}
                   </span>
                 </div>
               ))}
               <p className="pt-0.5 text-[10.5px] font-bold text-[var(--ink-muted)] text-center">
-                在非输入状态下按 <kbd className="rounded border border-[var(--ink)] px-1">?</kbd> 可随时打开或收起本指引
+                {t('shortcuts.footerPrefix')}
+                <kbd className="rounded border border-[var(--ink)] px-1">?</kbd>
+                {t('shortcuts.footerSuffix')}
               </p>
             </div>
           </motion.aside>
@@ -842,22 +874,22 @@ export function App() {
             <div className="flex items-center justify-between gap-2 border-b-2 border-[var(--ink)] bg-[var(--bg-muted)] px-3 py-2">
               <div className="flex items-center gap-1.5">
                 <Pin className="w-4 h-4 stroke-[2.5]" />
-                <span className="text-xs font-black">随身固定便签</span>
+                <span className="text-xs font-black">{t('sticky.popoverTitle')}</span>
               </div>
               <div className="flex items-center gap-1">
                 <button
                   type="button"
                   onClick={handleQuickAddWorkbenchSticky}
                   className="ink-btn fill-cream px-2 py-0.5 text-[11px]"
-                  title="新建一张关联当前卡片的便签"
+                  title={t('sticky.newNoteTitle')}
                 >
                   <Plus className="w-3 h-3" />
-                  <span>新便签</span>
+                  <span>{t('sticky.newNoteBtn')}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setStickyPopoverOpen(false)}
-                  aria-label="收起随身便签"
+                  aria-label={t('sticky.closePopoverAria')}
                   className="ink-btn p-1"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -874,7 +906,7 @@ export function App() {
                   stickyFilter === 'pinned' ? 'fill-cream' : 'bg-[var(--bg-surface)]'
                 }`}
               >
-                已固定 ({pinnedStickies.length})
+                {t('sticky.filterPinned', { count: pinnedStickies.length })}
               </button>
               <button
                 type="button"
@@ -883,7 +915,7 @@ export function App() {
                   stickyFilter === 'all' ? 'fill-sky' : 'bg-[var(--bg-surface)]'
                 }`}
               >
-                全部便签 ({sortedStickies.length})
+                {t('sticky.filterAll', { count: sortedStickies.length })}
               </button>
             </div>
 
@@ -891,12 +923,14 @@ export function App() {
               {displayedStickies.length === 0 ? (
                 <div className="rounded-xl border-2 border-dashed border-[var(--ink-muted)] p-4 text-center space-y-1.5">
                   <p className="text-xs font-black">
-                    {stickyFilter === 'pinned' ? '还没有已固定的便签' : '暂无便签'}
+                    {stickyFilter === 'pinned'
+                      ? t('sticky.emptyPinned')
+                      : t('sticky.emptyAll')}
                   </p>
                   <p className="text-[11px] font-semibold text-[var(--ink-muted)]">
                     {stickyFilter === 'pinned'
-                      ? '切换到「全部便签」点图钉即可固定并防误删，随时伴读'
-                      : '点击上方「新便签」随时记下当前卡片的灵感提醒'}
+                      ? t('sticky.emptyPinnedHint')
+                      : t('sticky.emptyAllHint')}
                   </p>
                 </div>
               ) : (
@@ -940,12 +974,12 @@ export function App() {
               onClick={() => void bootstrap()}
               className="ink-btn px-2 py-0.5 text-[11px]"
             >
-              重试
+              {t('common.retry')}
             </button>
             <button
               type="button"
               onClick={clearError}
-              aria-label="关闭提示"
+              aria-label={t('app.dismissAlertAria')}
               className="p-0.5 hover:opacity-75"
             >
               <X className="w-3.5 h-3.5" />
@@ -961,7 +995,7 @@ export function App() {
             <PluginIcon kind="book" className="w-16 h-16 animate-bounce" />
             <div className="flex items-center gap-2 text-sm font-black">
               <Loader2 className="w-4 h-4 animate-spin" />
-              <span>正在展开你的本地漫画手账知识库...</span>
+              <span>{t('app.loadingWorkspace')}</span>
             </div>
           </div>
         ) : (
@@ -1026,8 +1060,12 @@ export function App() {
                   <Lock className="w-5 h-5 stroke-[2.5]" />
                 </span>
                 <div>
-                  <h2 className="text-base font-black tracking-tight">外出访问密码验证</h2>
-                  <p className="text-xs font-bold text-[var(--ink-soft)]">{authGateMessage}</p>
+                  <h2 className="text-base font-black tracking-tight">
+                    {t('remoteAuth.title')}
+                  </h2>
+                  <p className="text-xs font-bold text-[var(--ink-soft)]">
+                    {authGateMessage || t('remoteAuth.defaultMessage')}
+                  </p>
                 </div>
               </div>
 
@@ -1037,7 +1075,7 @@ export function App() {
                   autoFocus
                   value={authTokenInput}
                   onChange={(e) => setAuthTokenInput(e.target.value)}
-                  placeholder="输入访问密码..."
+                  placeholder={t('remoteAuth.placeholder')}
                   className="ink-input w-full px-3 py-2 text-sm"
                 />
 
@@ -1048,7 +1086,7 @@ export function App() {
                 )}
 
                 <p className="text-[11px] font-bold text-[var(--ink-muted)]">
-                  密码保存在当前浏览器本地；如需查看或重置，请在电脑端打开「设置 → 手机与外出连接」。
+                  {t('remoteAuth.hint')}
                 </p>
 
                 <div className="flex items-center justify-end gap-2">
@@ -1060,10 +1098,10 @@ export function App() {
                     {authSubmitting ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>校验中...</span>
+                        <span>{t('remoteAuth.verifying')}</span>
                       </>
                     ) : (
-                      <span>验证并进入</span>
+                      <span>{t('remoteAuth.unlock')}</span>
                     )}
                   </button>
                 </div>

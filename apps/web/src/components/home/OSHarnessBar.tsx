@@ -20,35 +20,24 @@ import {
   pickDesktopFiles,
   pickDesktopFolder,
 } from '../../lib/desktop';
+import { useOsI18n, type OsMessageKey } from '../../lib/i18n';
 import { useOSStore } from '../../store/useOSStore';
 import { SketchMarkdown } from '../common/SketchMarkdown';
 import { PluginIcon } from '../icons/PluginIcons';
 
-const STARTER_INTENTS: Array<{ label: string; prompt: string }> = [
-  {
-    label: '把便签做成互动小工具',
-    prompt:
-      '请查看我桌面的便签内容，选一条适合动手练习的主题，帮我生成一张互动 HTML 小工具卡片，并把对应便签挂接到这个新入口上。',
-  },
-  {
-    label: '新建学科知识库 + 计划',
-    prompt:
-      '我想开启一个新学科学习库：请帮我创建一个结构清晰的知识插件，先生成 2 张精读卡片并排入 2 条今日 10 分钟学习计划。',
-  },
-  {
-    label: '整理今日学习计划',
-    prompt:
-      '请浏览我当前所有的知识库与学习进度，帮我整理出今天最高效的 3 条 10 分钟学习任务，并把关键复习要点记成一张桌面便签。',
-  },
+const STARTER_INTENT_KEYS: Array<{ labelKey: OsMessageKey; promptKey: OsMessageKey }> = [
+  { labelKey: 'cmdBar.starter1.label', promptKey: 'cmdBar.starter1.prompt' },
+  { labelKey: 'cmdBar.starter2.label', promptKey: 'cmdBar.starter2.prompt' },
+  { labelKey: 'cmdBar.starter3.label', promptKey: 'cmdBar.starter3.prompt' },
 ];
 
 type ReasoningEffort = 'low' | 'medium' | 'high';
 
 const EFFORT_CYCLE: ReasoningEffort[] = ['low', 'medium', 'high'];
-const EFFORT_LABEL: Record<ReasoningEffort, string> = {
-  low: '思考: 轻',
-  medium: '思考: 中',
-  high: '思考: 深',
+const EFFORT_LABEL_KEYS: Record<ReasoningEffort, OsMessageKey> = {
+  low: 'cmdBar.effortLow',
+  medium: 'cmdBar.effortMed',
+  high: 'cmdBar.effortHigh',
 };
 const EFFORT_FILL: Record<ReasoningEffort, string> = {
   low: 'bg-[var(--bg-surface)]',
@@ -63,8 +52,10 @@ function getPathLeaf(p: string): string {
 }
 
 export function OSHarnessBar() {
+  const { t } = useOsI18n();
   const osCommandState = useOSStore((s) => s.osCommandState);
   const settings = useOSStore((s) => s.settings);
+  const defaultEffort = useOSStore((s) => s.preferences.defaultReasoningEffort);
   const runOSCommand = useOSStore((s) => s.runOSCommand);
   const abortOSCommand = useOSStore((s) => s.abortOSCommand);
   const clearOSCommand = useOSStore((s) => s.clearOSCommand);
@@ -74,9 +65,13 @@ export function OSHarnessBar() {
   const primaryModelName = settings?.primary.model?.trim() || '';
 
   const [input, setInput] = useState('');
-  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('medium');
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(defaultEffort);
   const [localPaths, setLocalPaths] = useState<string[]>([]);
   const [isComposing, setIsComposing] = useState(false);
+
+  useEffect(() => {
+    setReasoningEffort(defaultEffort);
+  }, [defaultEffort]);
 
   const cycleEffort = () => {
     setReasoningEffort((prev) => {
@@ -164,9 +159,11 @@ export function OSHarnessBar() {
           <div className="flex items-center gap-1.5 shrink-0">
             <PluginIcon kind="spark" className="w-8 h-8 shrink-0" />
             <div className="leading-none">
-              <span className="block text-xs font-black tracking-tight">AI 指令台</span>
+              <span className="block text-xs font-black tracking-tight">
+                {t('cmdBar.title')}
+              </span>
               <span className="hidden md:block text-[10px] font-extrabold text-[var(--ink-soft)] mt-0.5">
-                跨库整理与生成
+                {t('cmdBar.subtitle')}
               </span>
             </div>
           </div>
@@ -183,8 +180,8 @@ export function OSHarnessBar() {
               onCompositionEnd={() => setIsComposing(false)}
               placeholder={
                 isRunning
-                  ? 'AI 正在执行中… 直接输入并按 Enter 可中途补充或调整方向（Esc 停止）'
-                  : '告诉 AI 你想做什么：新建知识库、整理卡片、把便签做成小工具、安排今日计划…'
+                  ? t('cmdBar.placeholderRunning')
+                  : t('cmdBar.placeholderIdle')
               }
               className="ink-input w-full resize-none px-3 py-1.5 text-sm leading-snug max-h-24 ink-scroll"
             />
@@ -195,11 +192,13 @@ export function OSHarnessBar() {
             <button
               type="button"
               onClick={cycleEffort}
-              title={`当前模型：${primaryModelName || '未配置'} · 点击切换思考强度（轻 / 中 / 深）`}
+              title={t('cmdBar.effortTitle', {
+                model: primaryModelName || t('cmdBar.modelUnset'),
+              })}
               className={`ink-btn px-2 py-1.5 text-[11px] ${EFFORT_FILL[reasoningEffort]}`}
             >
               <Gauge className="w-3.5 h-3.5" />
-              <span>{EFFORT_LABEL[reasoningEffort]}</span>
+              <span>{t(EFFORT_LABEL_KEYS[reasoningEffort])}</span>
             </button>
 
             {desktopMode && (
@@ -207,7 +206,7 @@ export function OSHarnessBar() {
                 <button
                   type="button"
                   onClick={() => void handlePickFiles()}
-                  title="零拷贝挂载本地文件交给 AI 读取"
+                  title={t('cmdBar.pickFilesTitle')}
                   className="ink-btn bg-[var(--bg-surface)] p-1.5"
                 >
                   <FilePlus2 className="w-3.5 h-3.5" />
@@ -215,7 +214,7 @@ export function OSHarnessBar() {
                 <button
                   type="button"
                   onClick={() => void handlePickFolder()}
-                  title="零拷贝挂载本地大书文件夹交给 AI"
+                  title={t('cmdBar.pickFolderTitle')}
                   className="ink-btn bg-[var(--bg-surface)] p-1.5"
                 >
                   <FolderPlus className="w-3.5 h-3.5" />
@@ -228,10 +227,10 @@ export function OSHarnessBar() {
                 type="button"
                 onClick={() => abortOSCommand('stop')}
                 className="ink-btn fill-coral px-2.5 py-1.5 text-xs"
-                title="立即停止当前执行 (Esc)"
+                title={t('cmdBar.stopTitle')}
               >
                 <Square className="w-3 h-3 fill-current" />
-                <span>停止 (Esc)</span>
+                <span>{t('cmdBar.stopBtn')}</span>
               </button>
             )}
 
@@ -247,12 +246,12 @@ export function OSHarnessBar() {
                 {isRunning ? (
                   <>
                     <CornerDownLeft className="w-3.5 h-3.5" />
-                    <span>插话改向</span>
+                    <span>{t('cmdBar.steerBtn')}</span>
                   </>
                 ) : (
                   <>
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>指挥 AI</span>
+                    <span>{t('cmdBar.runBtn')}</span>
                   </>
                 )}
               </button>
@@ -263,17 +262,17 @@ export function OSHarnessBar() {
         {/* Starter Intent Chips + Attached Local Path Chips */}
         <div className="flex flex-wrap items-center justify-between gap-1.5">
           <div className="flex flex-wrap items-center gap-1.5">
-            {STARTER_INTENTS.map((intent) => (
+            {STARTER_INTENT_KEYS.map((intent) => (
               <button
-                key={intent.label}
+                key={intent.labelKey}
                 type="button"
                 onClick={() => {
-                  setInput(intent.prompt);
+                  setInput(t(intent.promptKey));
                   textareaRef.current?.focus();
                 }}
                 className="rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-extrabold hover:bg-[var(--fill-sky)] transition-colors"
               >
-                {intent.label}
+                {t(intent.labelKey)}
               </button>
             ))}
           </div>
@@ -291,7 +290,7 @@ export function OSHarnessBar() {
                   <button
                     type="button"
                     onClick={() => setLocalPaths((prev) => prev.filter((x) => x !== p))}
-                    aria-label={`移除 ${p}`}
+                    aria-label={t('cmdBar.removePathAria', { path: p })}
                     className="hover:text-[var(--em-red)]"
                   >
                     <X className="w-3 h-3" />
@@ -322,7 +321,7 @@ export function OSHarnessBar() {
                   <Sparkles className="w-3.5 h-3.5 shrink-0" />
                 )}
                 <span className="text-xs font-black truncate">
-                  {isRunning ? '正在执行：' : '执行结果：'}
+                  {isRunning ? t('cmdBar.runningPrefix') : t('cmdBar.resultPrefix')}
                   <span className="font-bold text-[var(--ink-soft)] ml-1">
                     {osCommandState.prompt}
                   </span>
@@ -336,13 +335,13 @@ export function OSHarnessBar() {
                   className="ink-btn fill-sky px-2 py-0.5 text-[11px]"
                 >
                   <Activity className="w-3 h-3" />
-                  <span>X-Ray 轨迹</span>
+                  <span>{t('cmdBar.xrayTraceBtn')}</span>
                 </button>
                 {!isRunning && (
                   <button
                     type="button"
                     onClick={clearOSCommand}
-                    aria-label="收起执行面板"
+                    aria-label={t('cmdBar.closeResultAria')}
                     className="ink-btn p-1"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -359,7 +358,7 @@ export function OSHarnessBar() {
                     key={act.id}
                     type="button"
                     onClick={() => setXrayOpen(true)}
-                    title="点击打开 X-Ray 查看工具参数与返回明细"
+                    title={t('cmdBar.toolDetailTitle')}
                     className={`inline-flex items-center gap-1 rounded-lg border-[1.5px] border-[var(--ink)] px-2 py-0.5 text-[11px] font-black transition-transform hover:-translate-y-0.5 ${
                       act.status === 'running'
                         ? 'fill-cream'
@@ -395,7 +394,7 @@ export function OSHarnessBar() {
                     }}
                     className="ink-btn fill-cream px-2.5 py-1 text-xs"
                   >
-                    <span>立即进入：{target.label}</span>
+                    <span>{t('cmdBar.openTarget', { label: target.label })}</span>
                     <ArrowUpRight className="w-3.5 h-3.5" />
                   </button>
                 ))}
@@ -413,7 +412,7 @@ export function OSHarnessBar() {
                   <SketchMarkdown content={osCommandState.reply} compact />
                 ) : (
                   <span className="text-xs font-bold text-[var(--ink-muted)]">
-                    正在处理请求并调用工具…
+                    {t('cmdBar.processingPlaceholder')}
                   </span>
                 )}
               </div>

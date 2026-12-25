@@ -1,10 +1,12 @@
 import { createEmptyCard } from 'ts-fsrs';
 import type {
+  AppLocale,
   FSRSCardState,
   KnowledgePluginWithCards,
   StickyNote,
   StudyPlanItem,
 } from '@learning-os/shared';
+import { createEnglishStarterSeed } from './seed-en.js';
 
 function makeInitialFsrs(offsetHours = 0): FSRSCardState {
   const now = new Date(Date.now() + offsetHours * 3600 * 1000);
@@ -26,9 +28,10 @@ function wrapSketchWidget(
   extraCss: string,
   bodyHtml: string,
   scriptJs: string,
+  lang = 'zh-CN',
 ): string {
   return `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="${lang}">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -1356,11 +1359,14 @@ const LRU_WIDGET_HTML = wrapSketchWidget(
   `,
 );
 
-export function createSeedData(): {
+export function createStarterSeed(locale: AppLocale = 'zh-CN'): {
   plugins: KnowledgePluginWithCards[];
   plans: StudyPlanItem[];
   stickies: StickyNote[];
 } {
+  if (locale === 'en') {
+    return createEnglishStarterSeed(wrapSketchWidget, makeInitialFsrs);
+  }
   const now = new Date().toISOString();
 
   const plugins: KnowledgePluginWithCards[] = [
@@ -2143,4 +2149,12 @@ while (l + 1 < r) {
   ];
 
   return { plugins, plans, stickies };
+}
+
+export function createSeedData(locale: AppLocale = 'zh-CN'): {
+  plugins: KnowledgePluginWithCards[];
+  plans: StudyPlanItem[];
+  stickies: StickyNote[];
+} {
+  return createStarterSeed(locale);
 }

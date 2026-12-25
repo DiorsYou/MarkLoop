@@ -6,7 +6,7 @@ Repository: https://github.com/DiorsYou/MarkLoop
 License: MIT
 
 ## Summary
-MarkLoop (圈圈划划) is a local-first study workspace where notebooks, cards, plans, sticky notes, and indexed references are stored locally on disk. Users bring their own model API keys (BYOK) and study from Markdown cards, interactive HTML widgets, local videos or captured course windows, linked local multimedia/book folders, and imported web/GitHub snapshots.
+MarkLoop (圈圈划划) is a local-first study workspace with built-in Chinese / English (`zh-CN` / `en`) UI switching where notebooks, cards, plans, sticky notes, and indexed references are stored locally on disk. Users bring their own model API keys (BYOK) and study from Markdown cards, interactive HTML widgets, local videos or captured course windows, linked local multimedia/book folders, and imported web/GitHub snapshots.
 
 ## Core Capabilities
 - **Local-First Storage & Protected Remote Access**: Data is persisted in a local `vault/` directory (or `<exeDir>/MarkLoopData/vault` in desktop portable mode). Mobile browsers can connect over local Wi-Fi via QR code on port `3456`, or remotely via a user-configured URL (e.g., Tailscale, Cloudflare Tunnel, or reverse proxy) protected by a remote access password (`Authorization: Bearer` / `X-MarkLoop-Token`).
@@ -27,6 +27,7 @@ MarkLoop (圈圈划划) is a local-first study workspace where notebooks, cards,
 - `apps/server/src/harness/library-index.ts`: Hybrid SQLite FTS5 + BM25 cross-source index.
 - `apps/server/src/harness/web-ingestor.ts`: SSRF-guarded URL / `llms.txt` / GitHub snapshot importer.
 - `apps/server/src/llm/router.ts`: Multi-provider BYOK model router and capability resolver.
+- `apps/web/src/locales/` & `apps/web/src/lib/i18n.ts`: Decoupled typed Chinese / English i18n dictionaries (`os` and `workbench` scopes) powering instant UI language switching.
 - `apps/web/src/components/workbench/renderers.ts`: Card renderer registry (`markdown`, `interactive-html`, `video-companion`).
 - `apps/desktop/main.cjs`: Electron desktop wrapper with in-process server, native file/folder pickers, desktop window capture, portable data mode, and floating sticky windows.
 

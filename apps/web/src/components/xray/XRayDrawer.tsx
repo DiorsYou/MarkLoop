@@ -1,7 +1,8 @@
 import React, { useEffect } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Activity, Cpu, Database, Layers, ShieldAlert, Sparkles, X } from 'lucide-react';
-import type { HarnessTraceEvent } from '@learning-os/shared';
+import type { AppLocale, HarnessTraceEvent } from '@learning-os/shared';
+import { useOsI18n } from '../../lib/i18n';
 import { useOSStore } from '../../store/useOSStore';
 
 function traceMeta(type: HarnessTraceEvent['type']): { label: string; fill: string } {
@@ -31,10 +32,10 @@ function traceMeta(type: HarnessTraceEvent['type']): { label: string; fill: stri
   }
 }
 
-function formatClock(iso: string): string {
+function formatClock(iso: string, locale: AppLocale): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '--:--:--';
-  return date.toLocaleTimeString('zh-CN', {
+  return date.toLocaleTimeString(locale === 'en' ? 'en-US' : 'zh-CN', {
     hour12: false,
     hour: '2-digit',
     minute: '2-digit',
@@ -54,6 +55,7 @@ function formatTokenCount(n: number): string {
 }
 
 export function XRayDrawer() {
+  const { locale, t } = useOsI18n();
   const xrayOpen = useOSStore((s) => s.xrayOpen);
   const setXrayOpen = useOSStore((s) => s.setXrayOpen);
   const contextBudget = useOSStore((s) => s.contextBudget);
@@ -111,16 +113,18 @@ export function XRayDrawer() {
                   <Activity className="w-4 h-4 stroke-[2.5]" />
                 </span>
                 <div>
-                  <h2 className="text-base font-black tracking-tight">X-Ray 运行透视</h2>
+                  <h2 className="text-base font-black tracking-tight">
+                    {t('xray.title')}
+                  </h2>
                   <p className="text-[11px] font-bold text-[var(--ink-soft)]">
-                    上下文占用 · 前缀缓存 · 工具调用轨迹
+                    {t('xray.subtitle')}
                   </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setXrayOpen(false)}
-                aria-label="关闭 X-Ray 透视窗"
+                aria-label={t('xray.closeAria')}
                 className="ink-btn p-1.5"
               >
                 <X className="w-4 h-4" />
@@ -133,7 +137,7 @@ export function XRayDrawer() {
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <Layers className="w-4 h-4 stroke-[2.5]" />
-                    <h3 className="text-sm font-black">上下文占用明细</h3>
+                    <h3 className="text-sm font-black">{t('xray.budgetTitle')}</h3>
                   </div>
                   {contextBudget && (
                     <span
@@ -215,8 +219,8 @@ export function XRayDrawer() {
                       >
                         <Database className="w-3 h-3" />
                         {contextBudget.cachePrefixStable
-                          ? 'Cache Prefix 稳定（命中自动缓存）'
-                          : 'Cache Prefix 变更'}
+                          ? t('xray.cacheStable')
+                          : t('xray.cacheChanged')}
                       </span>
                       <span
                         className={`inline-flex items-center gap-1 rounded-lg border-[1.5px] border-[var(--ink)] px-2 py-0.5 text-[11px] font-black ${
@@ -228,13 +232,15 @@ export function XRayDrawer() {
                         ) : (
                           <Sparkles className="w-3 h-3" />
                         )}
-                        {contextBudget.compacted ? '已触发自动精简' : '自动精简待命'}
+                        {contextBudget.compacted
+                          ? t('xray.compacted')
+                          : t('xray.compactionStandby')}
                       </span>
                     </div>
                   </>
                 ) : (
                   <div className="rounded-xl border-2 border-dashed border-[var(--ink-muted)] p-3 text-xs font-bold text-[var(--ink-soft)]">
-                    发起对话后，这里会实时展示 System / Card / Compare / History 的 Token 占比与前缀缓存命中状态。
+                    {t('xray.emptyBudgetHint')}
                   </div>
                 )}
               </div>
@@ -244,19 +250,19 @@ export function XRayDrawer() {
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5">
                     <Cpu className="w-4 h-4 stroke-[2.5]" />
-                    <h3 className="text-sm font-black">执行记录</h3>
+                    <h3 className="text-sm font-black">{t('xray.traceTitle')}</h3>
                   </div>
                   <span className="rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5 text-[11px] font-black">
-                    {traces.length} 条事件
+                    {t('xray.eventCount', { count: traces.length })}
                   </span>
                 </div>
 
                 <div className="flex-1 min-h-0 overflow-y-auto ink-scroll space-y-2 pr-0.5">
                   {traces.length === 0 ? (
                     <div className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-[var(--ink-muted)] py-10 text-center px-3">
-                      <p className="text-xs font-black">暂无运行轨迹</p>
+                      <p className="text-xs font-black">{t('xray.emptyTraceTitle')}</p>
                       <p className="mt-1 text-[11px] font-semibold text-[var(--ink-muted)]">
-                        每次对话的 loop_start、context_built、tool_call、permission_gate、vision_bridge 都会实时记录在这里
+                        {t('xray.emptyTraceHint')}
                       </p>
                     </div>
                   ) : (
@@ -274,14 +280,14 @@ export function XRayDrawer() {
                               {meta.label}
                             </span>
                             <span className="font-mono text-[10.5px] font-bold text-[var(--ink-muted)]">
-                              {formatClock(ev.timestamp)}
+                              {formatClock(ev.timestamp, locale)}
                             </span>
                           </div>
                           <p className="font-extrabold leading-snug break-words">{ev.summary}</p>
                           {ev.detail && Object.keys(ev.detail).length > 0 && (
                             <details className="pt-0.5">
                               <summary className="cursor-pointer text-[11px] font-bold text-[var(--ink-muted)] hover:text-[var(--ink)]">
-                                查看结构化明细
+                                {t('xray.viewDetails')}
                               </summary>
                               <pre className="mt-1 overflow-x-auto rounded-lg border border-[var(--ink)] bg-[var(--bg-muted)] p-2 text-[10.5px] font-mono leading-relaxed">
                                 {JSON.stringify(ev.detail, null, 2)}
