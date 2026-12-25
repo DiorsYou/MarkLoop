@@ -381,6 +381,7 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
       summary: body.summary?.trim() || body.title.trim(),
       renderKind: (body.renderKind ?? 'markdown') as CardRenderKind,
       content: body.content ?? '',
+      ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}),
       ...(body.highlights ? { highlights: body.highlights } : {}),
       ...(body.videoMeta ? { videoMeta: body.videoMeta } : {}),
     });
@@ -505,7 +506,7 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
     });
   });
 
-  // NotebookLM Online URL Ingestion (webpage / llms.txt / GitHub repo)
+  // Online URL Ingestion (webpage / llms.txt / GitHub repo)
   app.post('/api/plugins/:pluginId/references/url', async (c) => {
     const pluginId = c.req.param('pluginId');
     if (!store.getPlugin(pluginId)) {
@@ -544,7 +545,7 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
     }
   });
 
-  // NotebookLM Per-Source Enable/Disable Toggle
+  // Per-Source Enable/Disable Toggle
   app.post('/api/plugins/:pluginId/references/toggle', async (c) => {
     const pluginId = c.req.param('pluginId');
     if (!store.getPlugin(pluginId)) {
@@ -1232,6 +1233,12 @@ export async function startServer(
   const close = async (): Promise<void> => {
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
+      const closable = server as {
+        closeIdleConnections?: () => void;
+        closeAllConnections?: () => void;
+      };
+      closable.closeIdleConnections?.();
+      closable.closeAllConnections?.();
     });
     if (ownsStore) {
       activeStore.close();

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   KnowledgeCard,
   KnowledgePluginWithCards,
@@ -48,6 +48,8 @@ export function KnowledgeSurface({
   const [stickySaved, setStickySaved] = useState(false);
   const [lastRated, setLastRated] = useState<1 | 2 | 3 | 4 | null>(null);
   const [reviewing, setReviewing] = useState(false);
+  const reviewTimerRef = useRef<number | null>(null);
+  const stickyTimerRef = useRef<number | null>(null);
 
   const reviewCard = useOSStore((s) => s.reviewCard);
   const addSticky = useOSStore((s) => s.addSticky);
@@ -55,7 +57,15 @@ export function KnowledgeSurface({
   useEffect(() => {
     setSelectedText('');
     setLastRated(null);
+    setStickySaved(false);
   }, [card.id]);
+
+  useEffect(() => {
+    return () => {
+      if (reviewTimerRef.current !== null) window.clearTimeout(reviewTimerRef.current);
+      if (stickyTimerRef.current !== null) window.clearTimeout(stickyTimerRef.current);
+    };
+  }, []);
 
   const kindMeta = getCardRendererMeta(card.renderKind);
   const KindIcon = kindMeta.icon;
@@ -67,7 +77,8 @@ export function KnowledgeSurface({
     try {
       await reviewCard(plugin.id, card.id, rating);
       setLastRated(rating);
-      window.setTimeout(() => {
+      if (reviewTimerRef.current !== null) window.clearTimeout(reviewTimerRef.current);
+      reviewTimerRef.current = window.setTimeout(() => {
         setLastRated((curr) => (curr === rating ? null : curr));
       }, 2400);
     } finally {
@@ -79,7 +90,8 @@ export function KnowledgeSurface({
     const body = selectedText.trim() || card.summary || card.title;
     await addSticky(card.title, body, card.accent, plugin.id, card.id);
     setStickySaved(true);
-    window.setTimeout(() => setStickySaved(false), 1800);
+    if (stickyTimerRef.current !== null) window.clearTimeout(stickyTimerRef.current);
+    stickyTimerRef.current = window.setTimeout(() => setStickySaved(false), 1800);
   };
 
   return (

@@ -329,10 +329,14 @@ export function AgentPane({
     }
   }, [settings]);
 
-  // Load plugin reference files for @ mention menu & NotebookLM enabled sources sync
+  // Load plugin reference files for @ mention menu & multi-source grounding sync
   const refreshReferences = () => {
     void listPluginReferences(plugin.id)
-      .then((res) => setPluginReferences(res.files))
+      .then((res) => {
+        setPluginReferences(res.files);
+        const valid = new Set(res.files.map((f) => f.name || f.filename));
+        setMentionedRefNames((prev) => prev.filter((name) => valid.has(name)));
+      })
       .catch(() => setPluginReferences([]));
   };
 
@@ -352,7 +356,11 @@ export function AgentPane({
       if (!detail?.pluginId || detail.pluginId === plugin.id) {
         void listPluginReferences(plugin.id)
           .then((res) => {
-            if (!cancelled) setPluginReferences(res.files);
+            if (!cancelled) {
+              setPluginReferences(res.files);
+              const valid = new Set(res.files.map((f) => f.name || f.filename));
+              setMentionedRefNames((prev) => prev.filter((name) => valid.has(name)));
+            }
           })
           .catch(() => {});
       }
@@ -640,7 +648,7 @@ export function AgentPane({
   };
 
   const handleTextareaKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
 
     // Handle active / or @ popover navigation first
     if (activePaletteKind) {
@@ -838,12 +846,12 @@ export function AgentPane({
         })}
       </div>
 
-      {/* NotebookLM Strict Source Grounding Strip */}
+      {/* Strict Source Grounding Strip */}
       <div className="px-2 py-1 border-b border-current/20 fill-paper flex items-center justify-between gap-1.5 shrink-0">
         <button
           type="button"
           onClick={() => setStrictGrounding((v) => !v)}
-          title="NotebookLM 严格溯源模式：仅基于已启用参考资料回答并附 [n: 来源 · 位置] 引用标记"
+          title="严格溯源模式：仅基于已启用参考资料回答并附 [n: 来源 · 位置] 引用标记"
           className={`px-2 py-0.5 rounded-full border-[1.5px] text-[10.5px] font-black inline-flex items-center gap-1 transition-all cursor-pointer ${
             strictGrounding
               ? 'border-current fill-mint shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
@@ -851,7 +859,7 @@ export function AgentPane({
           }`}
         >
           <ShieldCheck className="w-3 h-3 shrink-0" />
-          仅据资料库溯源
+          仅据资料库作答
         </button>
 
         <span className="text-[10px] font-bold opacity-70 truncate">
@@ -972,7 +980,7 @@ export function AgentPane({
         <div ref={scrollEndRef} />
       </div>
 
-      {/* Coding-Agent Composer Dock (with Floating / Skills & @ Mentions Palettes) */}
+      {/* Skill & Context Composer Dock (with Floating / Skills & @ Mentions Palettes) */}
       <div className="p-2 border-t-2 border-current bg-[var(--bg-muted)] shrink-0 relative">
         {/* Floating Slash Skills Palette */}
         {activePaletteKind === 'slash' && (

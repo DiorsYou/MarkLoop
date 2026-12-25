@@ -613,4 +613,29 @@ describe('VaultStore', () => {
     const afterReenable = store.setReferenceEnabled('plug-harness', 'anthropic-llms.md', true);
     expect(afterReenable.find((r) => r.name === 'anthropic-llms.md')?.enabled).toBe(true);
   });
+
+  it('recovers gracefully from corrupt JSON files and rejects NUL-byte reference paths', () => {
+    // Corrupt plans.json and settings.json must not crash readers
+    fs.writeFileSync(path.join(tmpDir, 'plans.json'), '{not valid json', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'settings.json'), '<<<corrupt>>>', 'utf8');
+    expect(store.listPlans()).toEqual([]);
+    expect(store.getSettings().maxContextTokens).toBe(128000);
+
+    // Corrupt card JSON inside a plugin cards/ dir must be skipped cleanly
+    const corruptCardPath = path.join(tmpDir, 'plugins', 'plug-harness', 'cards', 'corrupt.json');
+    fs.writeFileSync(corruptCardPath, '{"bad": true}', 'utf8');
+    const plugin = store.getPlugin('plug-harness');
+    expect(plugin).not.toBeNull();
+    expect(plugin!.cards.length).toBeGreaterThanOrEqual(6);
+
+    // NUL byte paths must be rejected
+    expect(store.resolveReferenceFile('plug-harness', 'notes.md\0.txt')).toBeNull();
+    expect(() => store.addLinkedReference('plug-harness', 'C:\\bad\0path')).toThrow();
+
+    // Atomic JSON writes must not leave .tmp artifacts behind
+    store.updatePlan('nonexistent', { done: true });
+    store.createPlan({ text: 'Atomic write check', done: false, estimatedMinutes: 5 });
+    const tmpFiles = fs.readdirSync(tmpDir).filter((f) => f.endsWith('.tmp'));
+    expect(tmpFiles).toEqual([]);
+  });
 });

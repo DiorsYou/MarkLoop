@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "author": "MarkLoop",
   "private": true,
-  "description": "圈圈划划 (MarkLoop) — Local-First AI Learning OS Standalone Desktop App",
+  "description": "圈圈划划 (MarkLoop) — Standalone desktop application",
   "main": "main.cjs",
   "scripts": {
     "icon": "python scripts/generate-icon.py",

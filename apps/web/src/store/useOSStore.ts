@@ -64,10 +64,10 @@ const DEFAULT_SKILLS: LearningSkillDefinition[] = [
     id: 'builtin-card',
     command: '/card',
     name: '拆成新卡片',
-    description: '把当前主题或 @资料 提炼为原生漫画手账 Bento 卡片',
+    description: '把当前主题或 @资料 整理为结构化的 Markdown 卡片',
     category: 'create',
     promptTemplate:
-      '请把当前核心知识点或 @提及的参考资料提炼为 1 张结构清晰、带 ==荧光笔== 重点的原生 Markdown 卡片，并调用 create_card 写入当前插件。',
+      '请把当前核心知识点或 @提及的参考资料整理为 1 张结构清晰、带 ==高亮== 重点的 Markdown 卡片，并调用 create_card 写入当前插件。',
   },
   {
     id: 'builtin-plan',
@@ -130,10 +130,10 @@ const DEFAULT_SKILLS: LearningSkillDefinition[] = [
     id: 'builtin-review',
     command: '/review',
     name: '薄弱点复盘',
-    description: '结合活沙盒进度、FSRS 状态与高亮生成下一步 3 步复盘',
+    description: '结合互动卡片进度、复习状态与高亮生成下一步复盘建议',
     category: 'analyze',
     promptTemplate:
-      '请结合当前卡片的实时交互遥测进度、高亮重点和 FSRS 掌握度，指出最可能的薄弱环节并给出立刻可执行的 3 步复盘方案。',
+      '请结合当前卡片的实时交互遥测进度、高亮重点和间隔复习掌握度，指出最可能的薄弱环节并给出立刻可执行的 3 步复盘方案。',
   },
   {
     id: 'builtin-clear',
@@ -326,7 +326,7 @@ function applyThemeToDom(theme: ThemeMode): void {
     meta.setAttribute('content', theme === 'chalk-dark' ? '#17181B' : '#FAF6EC');
   }
   try {
-    localStorage.setItem('folio-sketch-theme', theme);
+    localStorage.setItem('markloop-theme', theme);
   } catch {
     // Ignore storage quota / private mode errors
   }
@@ -1252,7 +1252,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         ),
       }));
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : '记录 FSRS 复习失败' });
+      set({ error: err instanceof Error ? err.message : '记录复习评分失败' });
     }
   },
 

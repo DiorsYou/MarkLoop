@@ -2108,7 +2108,7 @@ while (l + 1 < r) {
     },
     {
       id: 'plan-4',
-      text: '在 LRU 双向链表沙盒演练一次满容量淘汰，完成 FSRS 记忆打卡',
+      text: '在 LRU 双向链表沙盒演练一次满容量淘汰，完成一次记忆巩固打卡',
       done: false,
       estimatedMinutes: 10,
       pluginId: 'plug-algo',

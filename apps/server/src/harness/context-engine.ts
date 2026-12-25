@@ -237,7 +237,7 @@ function buildCardContextBlock(params: {
   if (strictGrounding) {
     parts.push(
       [
-        '## [NotebookLM 严格资料库溯源模式 · Strict Grounding]',
+        '## [严格资料库溯源模式 · Strict Grounding]',
         '1. **必须先调用 `search_library`**（或 `inspect_reference_file`）在上方「已启用的参考资料」中检索真实依据，严禁脱离资料库凭空编造事实。',
         '2. **每个核心论断都必须附带行内编号引用**，格式严格为 **`[1: 来源文件名 · 位置]`**（例如 `[1: handbook.pdf · Page 12]`），编号与 `search_library` 返回的引用编号对应。',
         '3. 如果已勾选的参考资料中**找不到直接依据**，请诚实明确告知：「当前勾选的资料库中未找到支持该结论的直接依据」，并列出你实际检索过的来源名称。',

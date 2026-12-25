@@ -265,6 +265,15 @@ export async function floatDesktopSticky(sticky: {
     const popup = window.open('', safeName, 'width=320,height=250,resizable=yes');
     if (!popup) return false;
     openPopupWindows.set(sticky.id, popup);
+    popup.addEventListener(
+      'pagehide',
+      () => {
+        if (openPopupWindows.get(sticky.id) === popup) {
+          openPopupWindows.delete(sticky.id);
+        }
+      },
+      { once: true },
+    );
     renderMangaStickyIntoWindow(popup, sticky, '悬浮便签');
     popup.focus();
     return true;

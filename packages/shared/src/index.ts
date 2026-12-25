@@ -159,7 +159,7 @@ export interface AppSettings {
   primarySupportsVision?: boolean;
   /** Preset context budget tier: 'agile' (128K) | 'deep' (50%) | 'max' (100% of model limit) | 'custom' */
   contextBudgetMode?: 'agile' | 'deep' | 'max' | 'custom';
-  /** NotebookLM-style strict source grounding mode */
+  /** Strict source grounding mode */
   strictSourceGrounding?: boolean;
 }
 
@@ -238,9 +238,9 @@ export interface AgentChatRequest {
   mentionedStickyIds?: string[];
   /** Partial assistant output when the user interrupted mid-stream and steered with a follow-up */
   interruptedPreviousText?: string;
-  /** NotebookLM-style subset of enabled reference filenames for this query */
+  /** Enabled reference filenames for this query */
   enabledRefNames?: string[];
-  /** NotebookLM-style strict grounding: answer strictly from selected sources with [n: source · loc] citations */
+  /** Strict source grounding: answer strictly from selected sources with [n: source · loc] citations */
   strictGrounding?: boolean;
 }
 

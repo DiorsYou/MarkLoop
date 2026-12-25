@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Universal local reference file extractor for Folio Sketch OS Harness.
-Supports massive local ebooks and study docs (PDF, EPUB, DOCX, XLSX, HTML, CSV,
+Universal local reference file extractor for MarkLoop (圈圈划划).
+Supports large local ebooks and study docs (PDF, EPUB, DOCX, XLSX, HTML, CSV,
 Markdown, SRT, JSON, TXT) via 3 token-safe modes:
   - mode='toc'    : file size, page/chapter/sheet/char counts, title, TOC/outline
   - mode='search' : up to 8 compact matching snippets with page/chapter/char offsets
@@ -32,6 +32,12 @@ if hasattr(sys.stderr, "reconfigure"):
 MAX_CHUNK_CHARS = 8000
 MAX_SEARCH_MATCHES = 8
 MAX_TOC_ENTRIES = 120
+MAX_ZIP_MEMBER_BYTES = 20 * 1024 * 1024
+
+
+def safe_zip_read(zf: zipfile.ZipFile, member_name: str, limit: int = MAX_ZIP_MEMBER_BYTES) -> bytes:
+    with zf.open(member_name, "r") as stream:
+        return stream.read(limit)
 
 
 def read_text_with_fallback(raw: bytes) -> str:
@@ -687,12 +693,12 @@ def _read_epub_spine(zf: zipfile.ZipFile) -> tuple[str | None, list[str]]:
     book_title: str | None = None
 
     if "META-INF/container.xml" in names:
-        c_root = ET.fromstring(zf.read("META-INF/container.xml"))
+        c_root = ET.fromstring(safe_zip_read(zf, "META-INF/container.xml"))
         rf = c_root.find(".//{*}rootfile")
         opf_path = rf.attrib.get("full-path") if rf is not None else None
         if opf_path and opf_path in names:
             opf_dir = os.path.dirname(opf_path)
-            opf_root = ET.fromstring(zf.read(opf_path))
+            opf_root = ET.fromstring(safe_zip_read(zf, opf_path))
             title_el = opf_root.find(".//{*}title")
             if title_el is not None and title_el.text and title_el.text.strip():
                 book_title = title_el.text.strip()
@@ -731,7 +737,7 @@ def handle_epub(
 
         def read_chapter(one_based_idx: int) -> tuple[str, str | None, list[dict[str, Any]]]:
             ch_path = spine_files[one_based_idx - 1]
-            html_str = read_text_with_fallback(zf.read(ch_path))
+            html_str = read_text_with_fallback(safe_zip_read(zf, ch_path))
             return extract_html(html_str)
 
         if mode == "toc":
@@ -891,13 +897,13 @@ def _load_xlsx_sheets(file_path: Path) -> tuple[list[tuple[str, list[list[str]]]
     with zipfile.ZipFile(file_path, "r") as zf:
         shared_strings: list[str] = []
         if "xl/sharedStrings.xml" in zf.namelist():
-            ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            ss_root = ET.fromstring(safe_zip_read(zf, "xl/sharedStrings.xml"))
             for si in ss_root.findall(".//{*}si"):
                 shared_strings.append("".join(t.text or "" for t in si.findall(".//{*}t")))
 
         sheet_names: list[str] = []
         if "xl/workbook.xml" in zf.namelist():
-            wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
+            wb_root = ET.fromstring(safe_zip_read(zf, "xl/workbook.xml"))
             for sh in wb_root.findall(".//{*}sheet"):
                 nm = sh.attrib.get("name")
                 if nm:
@@ -907,7 +913,7 @@ def _load_xlsx_sheets(file_path: Path) -> tuple[list[tuple[str, list[list[str]]]
             n for n in zf.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")
         )
         for s_idx, sheet_xml in enumerate(sheet_files):
-            root = ET.fromstring(zf.read(sheet_xml))
+            root = ET.fromstring(safe_zip_read(zf, sheet_xml))
             rows = []
             for row_el in root.findall(".//{*}sheetData/{*}row")[:500]:
                 row_vals: list[str] = []
@@ -1087,7 +1093,7 @@ def extract_docx(file_path: Path) -> tuple[str, list[dict[str, Any]], str]:
     toc = []
     cursor = 0
     with zipfile.ZipFile(file_path, "r") as zf:
-        xml_bytes = zf.read("word/document.xml")
+        xml_bytes = safe_zip_read(zf, "word/document.xml")
     root = ET.fromstring(xml_bytes)
     for p in root.findall(".//w:p", ns):
         texts = [t.text for t in p.findall(".//w:t", ns) if t.text]

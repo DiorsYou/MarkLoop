@@ -231,7 +231,7 @@ export function createDefaultToolRegistry(): ToolRegistry {
     tier: 1,
     source: 'builtin',
     description:
-      '在 Folio Sketch OS 首页创建一个全新的学科知识插件（之后可用 create_card 为其生成 Markdown 卡片或 interactive-html 互动小工具，Tier 1 写入）。',
+      '在 圈圈划划 (MarkLoop) 首页创建一个新的学科知识插件（之后可用 create_card 为其生成 Markdown 卡片或 interactive-html 互动小工具，Tier 1 写入）。',
     parameters: z.object({
       name: z.string().min(1).describe('插件完整名称（如「微观经济学」「Rust 实战实验室」）'),
       shortName: z.string().optional().describe('短名称（<=6字，默认截取 name 前6字）'),

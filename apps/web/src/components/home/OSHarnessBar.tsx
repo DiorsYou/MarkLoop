@@ -30,17 +30,17 @@ const STARTER_INTENTS: Array<{ label: string; prompt: string }> = [
   {
     label: '把便签做成互动小工具',
     prompt:
-      '请查看我桌面的便签内容，选一条最适合动手练的主题，帮我生成一张原生漫画互动 HTML 小工具卡片，并把对应便签挂接到这个新入口上！',
+      '请查看我桌面的便签内容，选一条适合动手练习的主题，帮我生成一张互动 HTML 小工具卡片，并把对应便签挂接到这个新入口上。',
   },
   {
     label: '新建学科知识库 + 计划',
     prompt:
-      '我想开启一个新学科学习库：请帮我创建一个结构清晰的知识插件，先生成 2 张高密度精读卡片并排入 2 条今日 10 分钟学习计划。',
+      '我想开启一个新学科学习库：请帮我创建一个结构清晰的知识插件，先生成 2 张精读卡片并排入 2 条今日 10 分钟学习计划。',
   },
   {
-    label: '帮我重排今日碎片手账',
+    label: '整理今日学习计划',
     prompt:
-      '请浏览我当前所有的插件与学习进度，帮我整理出今天最高效的 3 条 10 分钟碎片学习任务，并把关键复习口诀贴成一张桌面便签。',
+      '请浏览我当前所有的知识库与学习进度，帮我整理出今天最高效的 3 条 10 分钟学习任务，并把关键复习要点记成一张桌面便签。',
   },
 ];
 
@@ -144,9 +144,9 @@ export function OSHarnessBar() {
           <div className="flex items-center gap-1.5 shrink-0">
             <PluginIcon kind="spark" className="w-8 h-8 shrink-0" />
             <div className="leading-none">
-              <span className="block text-xs font-black tracking-tight">OS Harness</span>
+              <span className="block text-xs font-black tracking-tight">AI 指令台</span>
               <span className="hidden md:block text-[10px] font-extrabold text-[var(--ink-soft)] mt-0.5">
-                自由指挥 AI 造物
+                跨库整理与生成
               </span>
             </div>
           </div>
@@ -163,8 +163,8 @@ export function OSHarnessBar() {
               onCompositionEnd={() => setIsComposing(false)}
               placeholder={
                 isRunning
-                  ? 'AI 正在执行中… 直接输入并按 Enter 可立即插话改向（Esc 停止）'
-                  : '自由告诉 AI 你想做什么：建插件、做互动小工具、把便签落地、拆大书、排计划…'
+                  ? 'AI 正在执行中… 直接输入并按 Enter 可中途补充或调整方向（Esc 停止）'
+                  : '告诉 AI 你想做什么：新建知识库、整理卡片、把便签做成小工具、安排今日计划…'
               }
               className="ink-input w-full resize-none px-3 py-1.5 pr-14 text-sm leading-snug max-h-24 ink-scroll"
             />
@@ -319,7 +319,7 @@ export function OSHarnessBar() {
                   <Sparkles className="w-3.5 h-3.5 shrink-0" />
                 )}
                 <span className="text-xs font-black truncate">
-                  {isRunning ? 'OS Harness 正在自主调用工具执行：' : 'OS Harness 执行结果：'}
+                  {isRunning ? '正在执行：' : '执行结果：'}
                   <span className="font-bold text-[var(--ink-soft)] ml-1">
                     {osCommandState.prompt}
                   </span>
@@ -414,7 +414,7 @@ export function OSHarnessBar() {
                   </div>
                 ) : (
                   <span className="font-bold text-[var(--ink-muted)]">
-                    正在思考并调度 Harness 工具…
+                    正在处理请求并调用工具…
                   </span>
                 )}
               </div>

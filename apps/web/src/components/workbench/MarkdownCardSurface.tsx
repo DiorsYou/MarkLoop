@@ -2,6 +2,7 @@ import {
   Children,
   cloneElement,
   isValidElement,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -164,6 +165,10 @@ export function MarkdownCardSurface({
   const markdownContainerRef = useRef<HTMLDivElement | null>(null);
   const [selectedText, setSelectedText] = useState('');
   const updateCard = useOSStore((s) => s.updateCard);
+
+  useEffect(() => {
+    setSelectedText('');
+  }, [card.id]);
 
   const highlights = card.highlights ?? [];
 

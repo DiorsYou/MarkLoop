@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   FilePlus2,
@@ -150,8 +150,24 @@ export function ForgePluginModal() {
   const [localError, setLocalError] = useState<string | null>(null);
 
   const totalRefs = localPaths.length + uploadedFiles.length + webUrls.length;
+  const hasPendingDraftRef =
+    urlDraft.trim().length > 0 || (!desktopMode && manualPath.trim().length > 0);
   const submitting = submittingMode !== null;
-  const canSubmit = !submitting && (topic.trim().length > 0 || totalRefs > 0);
+  const canSubmit =
+    !submitting && (topic.trim().length > 0 || totalRefs > 0 || hasPendingDraftRef);
+
+  useEffect(() => {
+    if (!forgeOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        e.preventDefault();
+        setLocalError(null);
+        setForgeOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [forgeOpen, submitting, setForgeOpen]);
 
   const resetForm = () => {
     setLocalPaths([]);
@@ -288,7 +304,44 @@ export function ForgePluginModal() {
   };
 
   const submitWithMode = async (mode: 'ai-extract' | 'blank') => {
-    if (!canSubmit) {
+    // Auto-include any pending manual path or URL still sitting in the input box
+    let effectiveLocalPaths = [...localPaths];
+    if (!desktopMode && manualPath.trim()) {
+      const cleaned = manualPath.trim().replace(/^["']|["']$/g, '');
+      if (
+        cleaned &&
+        !effectiveLocalPaths.some((p) => p.toLowerCase() === cleaned.toLowerCase())
+      ) {
+        effectiveLocalPaths.push(cleaned);
+      }
+    }
+
+    let effectiveWebUrls = [...webUrls];
+    if (urlDraft.trim()) {
+      const raw = urlDraft.trim();
+      const normalized = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+      try {
+        const parsed = new URL(normalized);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          setLocalError('仅支持 http:// 或 https:// 在线网址');
+          return;
+        }
+        if (
+          !effectiveWebUrls.some(
+            (entry) => entry.url.toLowerCase() === normalized.toLowerCase(),
+          )
+        ) {
+          effectiveWebUrls.push({ url: normalized, kind: urlKindDraft });
+        }
+      } catch {
+        setLocalError('请输入合法的在线网址（例如 https://github.com/owner/repo）');
+        return;
+      }
+    }
+
+    const effectiveTotalRefs =
+      effectiveLocalPaths.length + uploadedFiles.length + effectiveWebUrls.length;
+    if (submitting || (topic.trim().length === 0 && effectiveTotalRefs === 0)) {
       setLocalError('请先导入至少一份参考资料，或填写一个你想学的主题名称');
       return;
     }
@@ -302,7 +355,7 @@ export function ForgePluginModal() {
       dailyMinutes,
       icon,
       mode,
-      localPaths: localPaths.length > 0 ? localPaths : undefined,
+      localPaths: effectiveLocalPaths.length > 0 ? effectiveLocalPaths : undefined,
       uploadedFiles:
         uploadedFiles.length > 0
           ? uploadedFiles.map((f) => ({
@@ -311,7 +364,7 @@ export function ForgePluginModal() {
               contentBase64: f.contentBase64,
             }))
           : undefined,
-      webUrls: webUrls.length > 0 ? webUrls : undefined,
+      webUrls: effectiveWebUrls.length > 0 ? effectiveWebUrls : undefined,
     };
 
     try {
@@ -354,8 +407,8 @@ export function ForgePluginModal() {
                     新建知识插件 · 导入参考资料
                   </h2>
                   <p className="text-xs font-bold text-[var(--ink-soft)]">
-                    投喂电子书 / PDF / HTML / 笔记，AI 自动提取成{' '}
-                    <span className="hl-yellow">原生漫画手账 Bento 卡片与今日计划</span>
+                    导入电子书、PDF、网页或笔记，AI 自动整理成{' '}
+                    <span className="hl-yellow">学习卡片与今日计划</span>
                   </p>
                 </div>
               </div>
@@ -392,10 +445,10 @@ export function ForgePluginModal() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-black">
-                      1. 投喂参考资料（PDF / EPUB / Word / Excel / HTML / 网址 / GitHub）
+                      1. 导入参考资料（PDF / EPUB / Word / Excel / HTML / 网址 / GitHub）
                     </h3>
                     <p className="text-[11px] font-bold text-[var(--ink-soft)]">
-                      支持零拷贝直连本地大书、拖入文档，或直接粘贴网页 / llms.txt / GitHub 仓库抓成离线资料库
+                      支持本地文件与目录零拷贝直连、拖入文档，或导入网页 / llms.txt / GitHub 仓库为离线资料
                     </p>
                   </div>
                   {totalRefs > 0 && (
@@ -606,7 +659,7 @@ export function ForgePluginModal() {
                   </div>
                 ) : (
                   <p className="text-[11px] font-bold text-[var(--ink-soft)] border border-dashed border-[var(--ink)]/50 rounded-lg px-2.5 py-1.5 bg-[var(--bg-surface)]/75">
-                    也可把文件直接拖进这个蓝色框里；如果暂时没有资料，也可以直接在下方填一个学科主题让 AI 凭空锻造。
+                    可直接将文件拖入此区域；如果没有现成资料，也可以在下方填写主题直接生成。
                   </p>
                 )}
               </div>
@@ -755,12 +808,12 @@ export function ForgePluginModal() {
                     {submittingMode === 'ai-extract' ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>正在读取参考资料并提炼漫画手账卡片...</span>
+                        <span>正在读取资料并生成卡片...</span>
                       </>
                     ) : (
                       <>
                         <Sparkles className="w-4 h-4" />
-                        <span>AI 提取资料并生成原生卡片</span>
+                        <span>AI 提取资料并生成卡片</span>
                       </>
                     )}
                   </button>

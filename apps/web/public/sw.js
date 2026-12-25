@@ -1,4 +1,4 @@
-const CACHE_NAME = 'folio-sketch-os-v1';
+const CACHE_NAME = 'markloop-v1';
 const APP_SHELL = ['/', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {

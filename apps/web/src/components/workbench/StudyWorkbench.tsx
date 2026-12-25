@@ -34,11 +34,11 @@ import {
   getFootprint,
   reorderByTargetSlot,
   rotateBentoSpan,
-} from './backpack';
+} from './cardGrid';
 import { BentoCardWall } from './BentoCardWall';
 import { KnowledgeSurface } from './KnowledgeSurface';
 
-const tacticalCollisionDetection: CollisionDetection = (args) => {
+const cardGridCollisionDetection: CollisionDetection = (args) => {
   const pointerCollisions = pointerWithin(args);
   if (pointerCollisions.length > 0) {
     return pointerCollisions;
@@ -188,6 +188,7 @@ export function StudyWorkbench() {
 
   // Resizable 3-column desktop split state
   const desktopRowRef = useRef<HTMLDivElement | null>(null);
+  const splitterCleanupRef = useRef<(() => void) | null>(null);
   const [splits, setSplits] = useState<WorkbenchSplits>(() => loadSavedSplits());
   const [activeSplitter, setActiveSplitter] = useState<'spine' | 'gutter' | null>(null);
 
@@ -197,6 +198,12 @@ export function StudyWorkbench() {
   useEffect(() => {
     saveSplits(splits);
   }, [splits]);
+
+  useEffect(() => {
+    return () => {
+      splitterCleanupRef.current?.();
+    };
+  }, []);
 
   const resetSplits = useCallback(() => {
     setSplits({ ...DEFAULT_SPLITS });
@@ -269,16 +276,22 @@ export function StudyWorkbench() {
         }
       };
 
-      const handlePointerUp = () => {
+      const cleanup = () => {
         setActiveSplitter(null);
         window.removeEventListener('pointermove', handlePointerMove);
-        window.removeEventListener('pointerup', handlePointerUp);
-        window.removeEventListener('pointercancel', handlePointerUp);
+        window.removeEventListener('pointerup', cleanup);
+        window.removeEventListener('pointercancel', cleanup);
+        if (splitterCleanupRef.current === cleanup) {
+          splitterCleanupRef.current = null;
+        }
       };
 
+      splitterCleanupRef.current?.();
+      splitterCleanupRef.current = cleanup;
+
       window.addEventListener('pointermove', handlePointerMove);
-      window.addEventListener('pointerup', handlePointerUp);
-      window.addEventListener('pointercancel', handlePointerUp);
+      window.addEventListener('pointerup', cleanup);
+      window.addEventListener('pointercancel', cleanup);
     },
     []
   );
@@ -303,10 +316,11 @@ export function StudyWorkbench() {
     return activePlugin.cards.find((c) => c.id === compareCardId) ?? null;
   }, [activePlugin, compareCardId]);
 
-  // Tactical Backpack: press 'R' while dragging a card to rotate wide (2×1) <-> tall (1×2) live!
+  // Card grid shortcut: press 'R' while dragging a card to rotate wide (2×1) <-> tall (1×2) live
   useEffect(() => {
     if (!draggingCard || !activePlugin) return;
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       if (e.key !== 'r' && e.key !== 'R') return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       e.preventDefault();
@@ -434,7 +448,7 @@ export function StudyWorkbench() {
          ================================================================ */}
       <DndContext
         sensors={sensors}
-        collisionDetection={tacticalCollisionDetection}
+        collisionDetection={cardGridCollisionDetection}
         onDragStart={handleDragStart}
         onDragEnd={handleDragEnd}
         onDragCancel={handleDragCancel}
@@ -597,7 +611,7 @@ export function StudyWorkbench() {
           )}
         </div>
 
-        {/* Tilted Inked Mini-Card DragOverlay (shows live tactical footprint + R-to-rotate hint) */}
+        {/* Tilted Inked Mini-Card DragOverlay (shows live grid footprint + R-to-rotate hint) */}
         <DragOverlay dropAnimation={{ duration: 180, easing: 'ease-out' }}>
           {draggingCard ? (
             <div

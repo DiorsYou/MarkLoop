@@ -179,7 +179,20 @@ export function SettingsModal() {
     );
     setPermissionGate(settings.permissionGateEnabled);
     setSaveNotice(null);
+    setTestResults({});
   }, [settingsOpen, settings]);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSettingsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [settingsOpen, setSettingsOpen]);
 
   // Silently auto-detect model capabilities when opening Settings with an active key
   useEffect(() => {
@@ -291,11 +304,12 @@ export function SettingsModal() {
       return out;
     };
 
+    const safeCompaction = Math.min(95, Math.max(40, Math.round(compactionPct || 75)));
     return {
       primary: cleanSlot(primary),
       reasoner: cleanSlot(reasoner),
       vision: cleanSlot(vision, true),
-      compactionThresholdPct: compactionPct,
+      compactionThresholdPct: safeCompaction,
       maxContextTokens: clampedMaxTokens,
       primaryModelContextLimit: detectedContextLimit,
       primarySupportsVision: detectedSupportsVision,
@@ -787,9 +801,9 @@ export function SettingsModal() {
                           budgetMode === 'max' ? 'fill-mint' : 'bg-[var(--bg-surface)]'
                         }`}
                       >
-                        <span>吃满极限 (100%)</span>
+                        <span>模型上限 (100%)</span>
                         <span className="text-[10px] font-bold text-[var(--ink-soft)]">
-                          {formatTokenCompact(effectiveCeiling)} · 全库满载
+                          {formatTokenCompact(effectiveCeiling)} · 最大上下文
                         </span>
                       </button>
                     </div>

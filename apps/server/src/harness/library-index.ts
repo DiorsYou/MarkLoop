@@ -180,19 +180,23 @@ function makeFocusedSnippet(text: string, query: string, maxLen = 300): string {
 }
 
 /**
- * Cross-source NotebookLM-grade chunk index per plugin.
+ * Cross-source full-text chunk index per plugin.
  * Uses Node 24 `node:sqlite` FTS5 when available AND persists a fail-soft pure-JS BM25 index
  * (`library-index.json`) so both Node 24 CLI and Electron Node 22 work identically with zero native deps.
  */
 export class LibraryIndex {
   private readonly extractor: ExtractorRegistry;
+  private readonly inFlight = new Map<
+    string,
+    Promise<{ persisted: PersistedLibraryIndex; sqliteReady: boolean }>
+  >();
 
   constructor(extractor: ExtractorRegistry = defaultExtractorRegistry) {
     this.extractor = extractor;
   }
 
   private getPluginRefDir(store: VaultStore, pluginId: string): string {
-    return path.join(store.getVaultDir(), 'references', pluginId);
+    return store.getReferencesDir(pluginId);
   }
 
   private getJsonIndexPath(store: VaultStore, pluginId: string): string {
@@ -287,68 +291,89 @@ export class LibraryIndex {
     pluginId: string,
     forceFull: boolean,
   ): Promise<{ persisted: PersistedLibraryIndex; sqliteReady: boolean }> {
-    const refDir = this.getPluginRefDir(store, pluginId);
-    fs.mkdirSync(refDir, { recursive: true });
-    const jsonPath = this.getJsonIndexPath(store, pluginId);
-    const sqlitePath = this.getSqlitePath(store, pluginId);
-
-    const refs = store.listReferences(pluginId);
-    const prev = forceFull ? null : this.loadPersistedIndex(jsonPath);
-
-    const nextSignatures: Record<string, string> = {};
-    const nextChunks: LibraryChunkRecord[] = [];
-    let changed = forceFull || !prev;
-
-    const prevChunksBySource = new Map<string, LibraryChunkRecord[]>();
-    if (prev) {
-      for (const ch of prev.chunks) {
-        const arr = prevChunksBySource.get(ch.sourceName) ?? [];
-        arr.push(ch);
-        prevChunksBySource.set(ch.sourceName, arr);
-      }
+    const lockKey = `${store.getVaultDir()}::${pluginId}`;
+    const existingFlight = this.inFlight.get(lockKey);
+    if (existingFlight && !forceFull) {
+      return existingFlight;
     }
 
-    for (const ref of refs) {
-      if (ref.size > MAX_FILE_BYTES_TO_INDEX) continue;
-      const sig = `${ref.size}:${ref.modifiedAt ?? ''}`;
-      nextSignatures[ref.name] = sig;
+    const run = async (): Promise<{ persisted: PersistedLibraryIndex; sqliteReady: boolean }> => {
+      if (existingFlight) {
+        await existingFlight.catch(() => {});
+      }
+      const refDir = this.getPluginRefDir(store, pluginId);
+      fs.mkdirSync(refDir, { recursive: true });
+      const jsonPath = this.getJsonIndexPath(store, pluginId);
+      const sqlitePath = this.getSqlitePath(store, pluginId);
 
-      if (prev && prev.signatures[ref.name] === sig && prevChunksBySource.has(ref.name)) {
-        nextChunks.push(...prevChunksBySource.get(ref.name)!);
-        continue;
+      const refs = store.listReferences(pluginId);
+      const prev = forceFull ? null : this.loadPersistedIndex(jsonPath);
+
+      const nextSignatures: Record<string, string> = {};
+      const nextChunks: LibraryChunkRecord[] = [];
+      let changed = forceFull || !prev;
+
+      const prevChunksBySource = new Map<string, LibraryChunkRecord[]>();
+      if (prev) {
+        for (const ch of prev.chunks) {
+          const arr = prevChunksBySource.get(ch.sourceName) ?? [];
+          arr.push(ch);
+          prevChunksBySource.set(ch.sourceName, arr);
+        }
       }
 
-      changed = true;
-      const resolved = store.resolveReferenceFile(pluginId, ref.name);
-      if (!resolved) continue;
+      for (const ref of refs) {
+        if (ref.size > MAX_FILE_BYTES_TO_INDEX) continue;
+        const sig = `${ref.size}:${ref.modifiedAt ?? ''}`;
+        nextSignatures[ref.name] = sig;
 
-      try {
-        const text = await this.extractFullTextForIndex(resolved.absPath);
-        const chunks = splitTextIntoChunks(resolved.name, text);
-        nextChunks.push(...chunks);
-      } catch {
-        // Skip unreadable source cleanly
+        if (prev && prev.signatures[ref.name] === sig && prevChunksBySource.has(ref.name)) {
+          nextChunks.push(...prevChunksBySource.get(ref.name)!);
+          continue;
+        }
+
+        changed = true;
+        const resolved = store.resolveReferenceFile(pluginId, ref.name);
+        if (!resolved) continue;
+
+        try {
+          const text = await this.extractFullTextForIndex(resolved.absPath);
+          const chunks = splitTextIntoChunks(resolved.name, text);
+          nextChunks.push(...chunks);
+        } catch {
+          // Skip unreadable source cleanly
+        }
       }
-    }
 
-    if (prev && Object.keys(prev.signatures).length !== Object.keys(nextSignatures).length) {
-      changed = true;
-    }
+      if (prev && Object.keys(prev.signatures).length !== Object.keys(nextSignatures).length) {
+        changed = true;
+      }
 
-    const persisted: PersistedLibraryIndex = {
-      version: 1,
-      updatedAt: new Date().toISOString(),
-      signatures: nextSignatures,
-      chunks: nextChunks,
+      const persisted: PersistedLibraryIndex = {
+        version: 1,
+        updatedAt: new Date().toISOString(),
+        signatures: nextSignatures,
+        chunks: nextChunks,
+      };
+
+      let sqliteReady = fs.existsSync(sqlitePath);
+      if (changed) {
+        const tmpPath = `${jsonPath}.${process.pid}.${Date.now()}.tmp`;
+        fs.writeFileSync(tmpPath, JSON.stringify(persisted), 'utf8');
+        fs.renameSync(tmpPath, jsonPath);
+        sqliteReady = this.syncSqliteChunks(sqlitePath, nextChunks);
+      }
+
+      return { persisted, sqliteReady };
     };
 
-    let sqliteReady = fs.existsSync(sqlitePath);
-    if (changed) {
-      fs.writeFileSync(jsonPath, JSON.stringify(persisted), 'utf8');
-      sqliteReady = this.syncSqliteChunks(sqlitePath, nextChunks);
-    }
-
-    return { persisted, sqliteReady };
+    const promise = run().finally(() => {
+      if (this.inFlight.get(lockKey) === promise) {
+        this.inFlight.delete(lockKey);
+      }
+    });
+    this.inFlight.set(lockKey, promise);
+    return promise;
   }
 
   async ensureIndexed(store: VaultStore, pluginId: string): Promise<LibraryIndexSummary> {

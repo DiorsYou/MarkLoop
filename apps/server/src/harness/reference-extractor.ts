@@ -160,6 +160,13 @@ export const pythonUniversalExtractor: FileExtractorProvider = {
     const filename = path.basename(diskPath);
     const ext = path.extname(diskPath).toLowerCase();
 
+    if (!fs.existsSync(diskPath)) {
+      return normalizeResult(
+        { ok: false, parser: 'python-universal', error: `File not found: ${diskPath}` },
+        { filename, ext, mode, offset },
+      );
+    }
+
     const cliArgs = [
       scriptPath,
       diskPath,

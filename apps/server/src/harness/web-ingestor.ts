@@ -1,3 +1,4 @@
+import dns from 'node:dns';
 import net from 'node:net';
 
 export type WebSourceKind = 'webpage' | 'llms-txt' | 'github';
@@ -17,9 +18,10 @@ export interface IngestedWebSource {
   pageCount: number;
 }
 
-const USER_AGENT = 'FolioSketchOS/1.0 (Local Personal Study Library)';
+const USER_AGENT = 'MarkLoop/1.0 (Local Personal Study Library)';
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_SNAPSHOT_CHARS = 180_000;
+const MAX_REDIRECT_HOPS = 5;
 
 function isPrivateIpv4(ip: string): boolean {
   const parts = ip.split('.').map((p) => Number(p));
@@ -222,40 +224,117 @@ function slugifyFilename(prefix: string, raw: string): string {
   return `${prefix}-${cleaned || 'source'}.md`;
 }
 
+async function assertPublicHostDns(url: URL): Promise<void> {
+  const host = url.hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (net.isIP(host) !== 0) {
+    if (isBlockedHostname(host)) {
+      throw new Error(`安全拦截（SSRF 防护）：禁止访问私有 IP 地址 (${host})`);
+    }
+    return;
+  }
+  try {
+    const records = await dns.promises.lookup(host, { all: true });
+    for (const rec of records) {
+      if (isBlockedHostname(rec.address)) {
+        throw new Error(
+          `安全拦截（SSRF DNS 防护）：域名 ${host} 解析到内网地址 (${rec.address})`,
+        );
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('SSRF')) {
+      throw err;
+    }
+    // Let fetch surface DNS resolution errors naturally if lookup fails transiently
+  }
+}
+
+async function readBoundedResponseText(res: Response): Promise<string> {
+  if (!res.body) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    const clipped = buf.byteLength > MAX_RESPONSE_BYTES ? buf.subarray(0, MAX_RESPONSE_BYTES) : buf;
+    return clipped.toString('utf8');
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      const remaining = MAX_RESPONSE_BYTES - total;
+      if (value.byteLength >= remaining) {
+        chunks.push(value.subarray(0, remaining));
+        total += remaining;
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total).toString('utf8');
+}
+
 async function safeFetchText(
   url: string,
   fetchImpl: typeof fetch,
   accept = 'text/plain, text/markdown, text/html, application/json;q=0.9, */*;q=0.8',
   timeoutMs = 15_000,
 ): Promise<{ ok: boolean; status: number; text: string; contentType: string }> {
-  validatePublicHttpUrl(url);
-  const res = await fetchImpl(url, {
-    method: 'GET',
-    headers: {
-      'User-Agent': USER_AGENT,
-      Accept: accept,
-    },
-    redirect: 'follow',
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  const isRealNetworkFetch = fetchImpl === fetch;
+  let currentUrl = validatePublicHttpUrl(url);
 
-  if (res.url) {
-    validatePublicHttpUrl(res.url);
+  for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+    if (isRealNetworkFetch) {
+      await assertPublicHostDns(currentUrl);
+    }
+
+    const res = await fetchImpl(currentUrl.toString(), {
+      method: 'GET',
+      headers: {
+        'User-Agent': USER_AGENT,
+        Accept: accept,
+      },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      if (!location) {
+        return { ok: false, status: res.status, text: '', contentType: '' };
+      }
+      if (hop === MAX_REDIRECT_HOPS) {
+        throw new Error('重定向次数过多，已中止抓取');
+      }
+      currentUrl = validatePublicHttpUrl(new URL(location, currentUrl).toString());
+      continue;
+    }
+
+    if (res.url) {
+      validatePublicHttpUrl(res.url);
+    }
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok) {
+      return { ok: false, status: res.status, text: '', contentType };
+    }
+
+    const text = await readBoundedResponseText(res);
+    return {
+      ok: true,
+      status: res.status,
+      text,
+      contentType,
+    };
   }
 
-  const contentType = res.headers.get('content-type') || '';
-  if (!res.ok) {
-    return { ok: false, status: res.status, text: '', contentType };
-  }
-
-  const buf = Buffer.from(await res.arrayBuffer());
-  const clipped = buf.byteLength > MAX_RESPONSE_BYTES ? buf.subarray(0, MAX_RESPONSE_BYTES) : buf;
-  return {
-    ok: true,
-    status: res.status,
-    text: clipped.toString('utf8'),
-    contentType,
-  };
+  throw new Error('重定向次数过多，已中止抓取');
 }
 
 async function ingestGitHubRepo(

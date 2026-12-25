@@ -1,6 +1,6 @@
 import type { AccentToken, BentoSpan, KnowledgeCard } from '@learning-os/shared';
 
-export interface TacticalFootprint {
+export interface CardGridFootprint {
   span: BentoSpan;
   w: number;
   h: number;
@@ -8,7 +8,7 @@ export interface TacticalFootprint {
   area: number;
 }
 
-export const TACTICAL_FOOTPRINTS: Record<BentoSpan, TacticalFootprint> = {
+export const CARD_GRID_FOOTPRINTS: Record<BentoSpan, CardGridFootprint> = {
   square: { span: 'square', w: 1, h: 1, label: '1×1', area: 1 },
   wide: { span: 'wide', w: 2, h: 1, label: '2×1', area: 2 },
   tall: { span: 'tall', w: 1, h: 2, label: '1×2', area: 2 },
@@ -26,8 +26,8 @@ export const ACCENT_CYCLE: AccentToken[] = [
   'lilac',
 ];
 
-export function getFootprint(span: BentoSpan): TacticalFootprint {
-  return TACTICAL_FOOTPRINTS[span] ?? TACTICAL_FOOTPRINTS.square;
+export function getFootprint(span: BentoSpan): CardGridFootprint {
+  return CARD_GRID_FOOTPRINTS[span] ?? CARD_GRID_FOOTPRINTS.square;
 }
 
 export function cycleBentoSpan(span: BentoSpan): BentoSpan {
@@ -55,7 +55,7 @@ export function cycleCardAccent(accent: AccentToken): AccentToken {
   return ACCENT_CYCLE[(idx + 1) % ACCENT_CYCLE.length];
 }
 
-export function getTacticalSpanClasses(span: BentoSpan): string {
+export function getCardGridSpanClasses(span: BentoSpan): string {
   switch (span) {
     case 'feature':
       return 'col-span-2 row-span-2';
@@ -70,12 +70,12 @@ export function getTacticalSpanClasses(span: BentoSpan): string {
 }
 
 /**
- * Deterministic 2D Bin-Packing (first-fit gap-filling on a `cols`-column tactical grid).
- * - Any card with `pinned === true` stays STRICTLY anchored at its exact current slot index!
+ * Deterministic 2D Bin-Packing (first-fit gap-filling on a `cols`-column card grid).
+ * - Any card with `pinned === true` stays strictly anchored at its exact current slot index.
  * - Unpinned cards are packed compactly around pinned anchors (2×2 -> 1×2/2×1 -> 1×1),
  *   minimizing empty holes under CSS `grid-flow-dense`.
  */
-export function packBackpackCardIds(
+export function packCardGridIds(
   cards: KnowledgeCard[],
   cols = 3
 ): string[] {
@@ -162,7 +162,6 @@ export function packBackpackCardIds(
 
     if (remaining.length === 0) break;
 
-    // Find the earliest free (row, col) cell where at least one remaining unpinned card fits
     let pickedIdx = -1;
     let placedRow = -1;
     let placedCol = -1;
@@ -197,7 +196,6 @@ export function packBackpackCardIds(
     result.push(picked.id);
   }
 
-  // Append any leftovers defensively
   for (const leftover of remaining) {
     result.push(leftover.id);
   }
@@ -207,7 +205,7 @@ export function packBackpackCardIds(
 
 /**
  * Moves an unpinned source card into an unpinned target card's position while keeping
- * EVERY pinned card strictly anchored at its exact original index!
+ * every pinned card strictly anchored at its exact original index.
  * Returns null if the move is blocked (e.g. source or target is pinned).
  */
 export function reorderByTargetSlot(

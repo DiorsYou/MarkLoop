@@ -329,7 +329,7 @@ function StickyTile({
                 text: text.trim(),
               });
             }}
-            title="把这张便签交给 OS Harness AI：自由做成卡片/互动小工具/插件并自动挂接直达入口！"
+            title="交给 AI 整理成卡片、互动小工具或知识库，并自动挂接直达入口"
             className="inline-flex items-center gap-0.5 rounded-md border-[1.5px] border-[var(--ink)] fill-cream px-1.5 py-0.5 text-[10px] font-black hover:bg-[var(--fill-mint)] hover:-translate-y-0.5 transition-all"
           >
             <Sparkles className="w-2.5 h-2.5 stroke-[2.4]" />
@@ -456,7 +456,7 @@ export function OSHome() {
     void runOSCommand({
       stickyId: sticky.id,
       mode: 'auto',
-      message: `请把我的便签《${sticky.title}》落地实现：${bodyDesc}。你可以自由选择新建插件、原生漫画精读卡、互动 HTML 小工具或学习计划，并务必调用 update_sticky_note 把这张便签（id: ${sticky.id}）挂接到新生成的入口上！`,
+      message: `请把我的便签《${sticky.title}》落地整理：${bodyDesc}。你可以根据内容选择新建知识库、精读卡片、互动 HTML 小工具或学习计划，并调用 update_sticky_note 把这张便签（id: ${sticky.id}）挂接到新生成的入口上。`,
     });
   };
 
@@ -476,9 +476,9 @@ export function OSHome() {
 
       {/* Main 7/12 + 5/12 Sketchbook Desktop */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 flex-1 min-h-0">
-        {/* LEFT 7/12: Today's Checklist + FSRS Due Review + Bottom 3-Column Hand-Drawn Stickies */}
+        {/* LEFT 7/12: Today's Checklist + Spaced Review + Bottom 3-Column Hand-Drawn Stickies */}
         <section className="lg:col-span-7 flex flex-col gap-2.5 min-h-0">
-          {/* Today's Study Checklist & FSRS Due Counter */}
+          {/* Today's Study Checklist & Due Review Counter */}
           <div className="ink-box flex-1 min-h-0 flex flex-col p-3 gap-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -650,7 +650,7 @@ export function OSHome() {
                   {stickies.length}
                 </span>
                 <span className="hidden sm:inline text-xs font-semibold text-[var(--ink-muted)]">
-                  可钉在桌面 · 可挂接直达入口 · 可直接交给 AI 造物
+                  可钉在桌面 · 可挂接直达入口 · 可交给 AI 整理生成
                 </span>
               </div>
               <button
@@ -730,8 +730,8 @@ export function OSHome() {
                       你的手账书架还是崭新空白页
                     </h3>
                     <p className="text-xs font-bold leading-relaxed text-[var(--ink-soft)]">
-                      导入本地 PDF / EPUB / 笔记 / 网址，让 AI 自动拆成漫画手账卡；也可以直接在上方{' '}
-                      <span className="hl-yellow">OS Harness 指令台</span> 输入想学的内容让 AI 帮你建！
+                      导入本地 PDF / EPUB / 笔记 / 网址，让 AI 自动整理成学习卡片；也可以直接在上方{' '}
+                      <span className="hl-yellow">AI 指令台</span> 输入想学的内容。
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -848,8 +848,8 @@ export function OSHome() {
               />
               <span className="text-xs font-extrabold truncate">
                 {settings?.primary.hasApiKey || settings?.primary.provider === 'ollama'
-                  ? `引擎就绪：${settings.primary.provider} · ${settings.primary.model}`
-                  : '离线演示模式 · 点击配置 DeepSeek API 释放真 Agent'}
+                  ? `模型就绪：${settings.primary.provider} · ${settings.primary.model}`
+                  : '当前为离线演示模式 · 点击配置 API 密钥以启用在线模型'}
               </span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">

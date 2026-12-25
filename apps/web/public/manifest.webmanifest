@@ -1,7 +1,7 @@
 {
   "name": "圈圈划划 · MarkLoop",
   "short_name": "圈圈划划",
-  "description": "圈圈划划 (MarkLoop) — 本地优先 AI 伴读学习台与可透视 Agent Harness",
+  "description": "圈圈划划 (MarkLoop) — 本地优先的个人学习工作台与 AI 伴读助手",
   "start_url": "/",
   "display": "standalone",
   "orientation": "any",

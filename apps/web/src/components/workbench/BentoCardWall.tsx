@@ -55,11 +55,11 @@ import { PluginIcon } from '../icons/PluginIcons';
 import {
   cycleBentoSpan,
   cycleCardAccent,
+  getCardGridSpanClasses,
   getFootprint,
-  getTacticalSpanClasses,
-  packBackpackCardIds,
+  packCardGridIds,
   rotateBentoSpan,
-} from './backpack';
+} from './cardGrid';
 import { getCardRendererMeta } from './renderers';
 
 interface BentoCardWallProps {
@@ -261,7 +261,7 @@ function BentoCardTile({
   const dueNow = isCardDueNow(card);
   const isPinned = Boolean(card.pinned);
   const footprint = getFootprint(card.bentoSpan);
-  const spanClasses = getTacticalSpanClasses(card.bentoSpan);
+  const spanClasses = getCardGridSpanClasses(card.bentoSpan);
   const showSwapOverlay =
     isAnyDragging && isOverSlot && !isDragging && !isPinned && !draggingCardPinned;
   const showLockedOverlay =
@@ -299,7 +299,7 @@ function BentoCardTile({
                 : ''
       }`}
     >
-      {/* Top Row: Kind Badge + Minutes + Tactical Controls */}
+      {/* Top Row: Kind Badge + Minutes + Card Grid Controls */}
       <div className="flex items-center justify-between gap-1 min-w-0">
         <div className="flex items-center gap-1 min-w-0">
           <span
@@ -314,7 +314,7 @@ function BentoCardTile({
           </span>
         </div>
 
-        {/* Tactical Backpack Controls: Pin, Size Pill, Rotate, Accent Dot, Lock/Delete */}
+        {/* Card Grid Controls: Pin, Size Pill, Rotate, Accent Dot, Lock/Delete */}
         <div
           onPointerDown={stopDrag}
           onClick={stopDrag}
@@ -323,7 +323,7 @@ function BentoCardTile({
           <button
             type="button"
             onClick={onTogglePin}
-            title={isPinned ? '取消钉住（解锁）' : '钉住此格（整理背包不动 · 防误删）'}
+            title={isPinned ? '取消钉住（解锁）' : '钉住此格（自动整理不动 · 防误删）'}
             aria-label={isPinned ? '取消钉住此卡片' : '钉住此卡片'}
             className={`p-0.5 rounded border transition-all cursor-pointer ${
               isPinned
@@ -549,7 +549,7 @@ export function BentoCardWall({
   const [unlinkingId, setUnlinkingId] = useState<string | null>(null);
   const [importingHtml, setImportingHtml] = useState(false);
 
-  // Tactical Backpack state: inline 2-click delete confirmation + auto-pack toast
+  // Card grid state: inline 2-click delete confirmation + auto-pack toast
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [packing, setPacking] = useState(false);
   const [packToast, setPackToast] = useState<string | null>(null);
@@ -646,16 +646,16 @@ export function BentoCardWall({
     }, 3000);
   };
 
-  const handleAutoPackBackpack = async () => {
+  const handleAutoPackGrid = async () => {
     if (packing || sortedCards.length <= 1) return;
     setPacking(true);
     try {
       const containerW = gridContainerRef.current?.clientWidth ?? 420;
       const cols = !mobileLayout && containerW >= 380 ? 3 : 2;
-      const packedIds = packBackpackCardIds(sortedCards, cols);
+      const packedIds = packCardGridIds(sortedCards, cols);
       await reorderCards(plugin.id, packedIds);
 
-      setPackToast('背包已紧致整理');
+      setPackToast('网格已整理');
       if (packToastTimerRef.current !== null) {
         window.clearTimeout(packToastTimerRef.current);
       }
@@ -1079,7 +1079,7 @@ export function BentoCardWall({
         className="hidden"
       />
 
-      {/* Compact Bento Wall Top Bar + Tactical Auto-Pack + Quick Import/Link Ribbon */}
+      {/* Compact Bento Wall Top Bar + Auto-Pack + Quick Import/Link Ribbon */}
       <div className="ink-box fill-paper px-2.5 py-2 shrink-0">
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-2 min-w-0">
@@ -1111,12 +1111,12 @@ export function BentoCardWall({
               <button
                 type="button"
                 disabled={packing}
-                onClick={() => void handleAutoPackBackpack()}
-                title="自动 2D 紧致排版（填补空隙、按 2×2 / 2×1 / 1×2 / 1×1 整理背包）"
+                onClick={() => void handleAutoPackGrid()}
+                title="按 2×2 / 2×1 / 1×2 / 1×1 自动整理卡片网格排版"
                 className="ink-btn fill-cream px-2 py-1.5 text-[11px] font-black inline-flex items-center gap-1 shrink-0 cursor-pointer"
               >
                 <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">{packing ? '整理中…' : '一键整理背包'}</span>
+                <span className="hidden sm:inline">{packing ? '整理中…' : '自动整理'}</span>
               </button>
             )}
 
@@ -1709,7 +1709,7 @@ export function BentoCardWall({
         </div>
       )}
 
-      {/* NotebookLM Multi-Source Library Strip (Per-Source Checkboxes + Web Badges + Reindex) */}
+      {/* Multi-Source Reference Library Strip (Per-Source Checkboxes + Web Badges + Reindex) */}
       {(linkedRefs.length > 0 || references.length > 0 || refNotice) && (
         <div className="rounded-xl border-2 border-current fill-paper px-2.5 py-2 space-y-1.5 shrink-0 shadow-[2px_2px_0_var(--shadow-ink)]">
           <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -1889,7 +1889,7 @@ export function BentoCardWall({
         </div>
       )}
 
-      {/* Tactical Backpack Inventory Grid (1×1 / 2×1 / 1×2 / 2×2 Dense Slot Grid) */}
+      {/* Resizable Dense Card Grid (1×1 / 2×1 / 1×2 / 2×2 Slots) */}
       <div
         ref={gridContainerRef}
         style={{
@@ -1902,7 +1902,7 @@ export function BentoCardWall({
       >
         {sortedCards.length === 0 ? (
           <div className="ink-box fill-paper p-6 text-center space-y-2">
-            <div className="text-sm font-black">背包里还没有知识卡片</div>
+            <div className="text-sm font-black">还没有知识卡片</div>
             <button
               type="button"
               onClick={() => openCreatorPanel(references.length > 0 ? 'ai-extract' : 'manual')}

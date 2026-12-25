@@ -1,38 +1,39 @@
 # MarkLoop (圈圈划划)
 
-> Open-source, local-first AI Learning OS, NotebookLM alternative, and transparent Mini Agent Harness desktop application (Electron + React + Hono + Node.js) styled as a Clean Manga Pencil-Ink sketchbook.
+> Open-source, local-first personal learning workspace and standalone Electron desktop application with an integrated AI study assistant (Electron + React + Hono + Node.js).
 
 Repository: https://github.com/DiorsYou/MarkLoop
 License: MIT
 
-## One-Line Summary
-MarkLoop (圈圈划划) lets learners study any subject (AI/Agent engineering, algorithms, textbooks, research papers, GitHub repos, long video courses, finance, languages) completely locally with their own API keys (BYOK), zero-copy multi-source folders & web libraries with SQLite FTS5 citations, interactive AI-forged HTML sandboxes, Coding-Agent-style interrupt/steer & `/` Learning Skills, FSRS spaced repetition, and always-on-top desktop sticky notes.
+## Summary
+MarkLoop (圈圈划划) is a local-first study workspace where notebooks, cards, plans, sticky notes, and indexed references are stored locally on disk. Users bring their own model API keys (BYOK) and study from Markdown cards, interactive HTML widgets, local videos with subtitles, linked local files/folders, and imported web/GitHub snapshots.
 
-## Key Differentiators
-- **Local-First & Zero Server**: All user data stays in a local `vault/` directory; LAN QR code syncs mobile PWA over local Wi-Fi on port `3456`.
-- **Transparent Mini Agent Harness (16 Audited Tools + X-Ray)**: Live token budget, byte-identical static prefix for KV-cache hits, automatic compaction, Tier 0/1/2 Permission Gate, and live inline tool activity pills.
-- **NotebookLM-Grade Multi-Source Library**: Zero-copy mount of huge local folders/books (`PDF`, `EPUB`, `DOCX`, `XLSX`, `CSV`, `HTML`, `MD`, `SRT`, `MP4`) + SSRF-safe ingestion of webpages, `llms.txt` / `llms-full.txt`, and GitHub repos + hybrid `node:sqlite` FTS5 / BM25 `LibraryIndex` + `search_library` tool + per-source checkboxes + Strict Grounding inline `[n: source · location]` citations.
-- **Coding-Agent Interaction**: Real `AbortSignal` mid-stream stop (`Esc`) and interrupt-and-steer (`Enter`), pluggable `/` Learning Skills (`SkillRegistry` + custom `vault/skills/*.md`), and `@` context mentions (`@card`, `@reference`, `@sticky`).
-- **Dynamic 1M+ Model Capability Auto-Detect**: Reads `/v1/models` physical limits (`limit.context`, `context_length`, `max_model_len`) and native multimodal vision (`modalities.input`), supporting DeepSeek, OpenAI-compatible gateways, OpenAI, Anthropic Claude, Google Gemini, and local Ollama.
-- **Tactical Backpack Bento Grid & Always-on-Top Stickies**: Discrete `1x1`/`2x1`/`1x2`/`2x2` card slots, live `R` key rotation while dragging, slot `Pin` locking, 2D bin-packing auto-pack, and 3-level sticky notes including Windows always-on-top floating sticky windows.
+## Core Capabilities
+- **Local-First Storage & LAN Access**: Data is persisted in a local `vault/` directory (or `<exeDir>/MarkLoopData/vault` in desktop portable mode); a local QR code allows mobile browsers on the same Wi-Fi network to connect on port `3456`.
+- **Resizable 3-Column Workbench & Card Grid**: Reading/interactive pane, AI chat pane, and a flexible card grid supporting `1x1`, `2x1`, `1x2`, `2x2` footprints, `R` key rotation while dragging, card pin locks, drag-to-reorder, and 2D grid auto-packing.
+- **Multi-Source Reference Library**: Zero-copy mounting of local files and folders (`PDF`, `EPUB`, `DOCX`, `XLSX`, `CSV`, `HTML`, `MD`, `SRT`, `MP4`) with incremental `toc`, `search`, and `chunk` reading; SSRF-safe offline import for webpages, `llms.txt`, and GitHub repositories; hybrid SQLite FTS5 / BM25 cross-source search (`search_library`); per-source enable/disable toggles and strict reference-grounded answers with inline `[n: source · location]` citations.
+- **Transparent & Interruptible AI Study Assistant**: Mid-stream abort (`Esc`) and interrupt-and-steer (`Enter`), pluggable `/` slash commands (`SkillRegistry` + custom `vault/skills/*.md`), `@` mentions (`@card`, `@reference`, `@sticky`), 16 audited workspace tools (`ToolRegistry`), and an X-Ray panel showing token budget, prefix cache stability, and tool traces.
+- **Model Capability Detection**: Queries `/v1/models` to detect context window limits and native multimodal vision input across DeepSeek, OpenAI-compatible gateways, OpenAI, Anthropic Claude, Google Gemini, and local Ollama.
+- **Sticky Notes & Spaced Repetition**: Daily checklist, FSRS spaced repetition scheduling, and 3-level sticky notes (pinned list with portal links, workbench drawer, and always-on-top floating desktop windows).
 
-## Architecture & Extensibility Seams
-- `packages/shared/src/index.ts`: End-to-end TypeScript contracts (`KnowledgePluginManifest`, `KnowledgeCard`, `LearningSkillDefinition`, `ModelCapabilityInfo`, `SourceCitation`, `DesktopBridge`).
-- `apps/server/src/vault/store.ts`: File-based `VaultStore`, FSRS v4 scheduling, zero-copy reference links, web snapshots, source enable/disable state.
-- `apps/server/src/harness/tools.ts`: Decoupled `ToolRegistry` (16 built-in tools; ready for MCP server tool registration).
-- `apps/server/src/harness/skills.ts`: Decoupled `SkillRegistry` (9 built-in Learning Skills + dynamic `vault/skills/*.md` loader).
-- `apps/server/src/harness/reference-extractor.ts` & `extract_file.py`: Pluggable `ExtractorRegistry` with token-safe `toc`, `search`, and `chunk` modes.
-- `apps/server/src/harness/library-index.ts`: Cross-source hybrid SQLite FTS5 + BM25 `LibraryIndex`.
-- `apps/server/src/harness/web-ingestor.ts`: SSRF-guarded URL / `llms.txt` / GitHub repository offline snapshot ingestor.
-- `apps/server/src/llm/router.ts`: Multi-provider BYOK model router + dynamic capability & native vision resolver.
-- `apps/web/src/components/workbench/renderers.ts`: Pluggable `cardRendererRegistry` (`markdown`, `interactive-html`, `video-companion`).
-- `apps/desktop/main.cjs`: Standalone Electron desktop shell with in-process server, native OS file/folder pickers, and always-on-top floating stickies.
+## Architecture Overview
+- `packages/shared/src/index.ts`: Shared TypeScript contracts (`KnowledgePluginManifest`, `KnowledgeCard`, `LearningSkillDefinition`, `ModelCapabilityInfo`, `SourceCitation`, `DesktopBridge`).
+- `apps/server/src/vault/store.ts`: File-based `VaultStore`, FSRS scheduling, zero-copy linked references, web snapshots, and source toggles.
+- `apps/server/src/harness/tools.ts`: `ToolRegistry` (16 audited workspace tools).
+- `apps/server/src/harness/skills.ts`: `SkillRegistry` (9 built-in commands + dynamic `vault/skills/*.md` loader).
+- `apps/server/src/harness/reference-extractor.ts` & `extract_file.py`: Pluggable file extraction (`toc`, `search`, `chunk`).
+- `apps/server/src/harness/library-index.ts`: Hybrid SQLite FTS5 + BM25 cross-source index.
+- `apps/server/src/harness/web-ingestor.ts`: SSRF-guarded URL / `llms.txt` / GitHub snapshot importer.
+- `apps/server/src/llm/router.ts`: Multi-provider BYOK model router and capability resolver.
+- `apps/web/src/components/workbench/renderers.ts`: Card renderer registry (`markdown`, `interactive-html`, `video-companion`).
+- `apps/desktop/main.cjs`: Electron desktop wrapper with in-process server, native file/folder pickers, portable data mode, and floating sticky windows.
 
-## Quick Commands
+## Common Commands
 - `npm install` — Install workspace dependencies
-- `npm run dev` — Run Web (`:5173`) + API (`:3456`)
-- `npm run typecheck && npm test && npm run build` — Verify types, run 30 unit tests, build production bundles
-- `npm --prefix apps/desktop install && npm run desktop:install` — Package & install standalone Windows desktop executable
+- `npm run dev` — Run web frontend (`:5173`) and local server (`:3456`)
+- `npm run typecheck && npm test && npm run build` — Run type checks, tests, and production builds
+- `npm --prefix apps/desktop install && npm run desktop:pack` — Build standalone Windows desktop executable
+- `node apps/desktop/scripts/install-local.mjs --dir D:\MarkLoop --portable` — Install desktop app in portable mode
 
 ## Documentation
 - [English README](./README.md)

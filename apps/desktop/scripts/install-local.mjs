@@ -47,7 +47,17 @@ fs.mkdirSync(targetDir, { recursive: true });
 // Preserve portable user data (MarkLoopData/ and portable.flag) across in-place upgrades
 for (const entry of fs.readdirSync(targetDir)) {
   if (entry === 'MarkLoopData' || entry === 'portable.flag') continue;
-  fs.rmSync(path.join(targetDir, entry), { recursive: true, force: true });
+  try {
+    fs.rmSync(path.join(targetDir, entry), { recursive: true, force: true });
+  } catch (err) {
+    if (err && (err.code === 'EBUSY' || err.code === 'EPERM')) {
+      console.error(
+        `[desktop:install] Target file is in use (${entry}). Close any running "圈圈划划" window and retry.`,
+      );
+      process.exit(1);
+    }
+    throw err;
+  }
 }
 
 function copyDirRecursive(src, dst) {

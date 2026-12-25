@@ -51,8 +51,8 @@ async function main() {
     logLevel: 'info',
     banner: {
       js: [
-        "import { createRequire as __folioBundleCreateRequire } from 'node:module';",
-        'const require = __folioBundleCreateRequire(import.meta.url);',
+        "import { createRequire as __markloopBundleCreateRequire } from 'node:module';",
+        'const require = __markloopBundleCreateRequire(import.meta.url);',
       ].join('\n'),
     },
   });

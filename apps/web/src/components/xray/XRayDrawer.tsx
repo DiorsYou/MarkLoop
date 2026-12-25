@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Activity, Cpu, Database, Layers, ShieldAlert, Sparkles, X } from 'lucide-react';
 import type { HarnessTraceEvent } from '@learning-os/shared';
@@ -57,6 +57,18 @@ export function XRayDrawer() {
   const contextBudget = useOSStore((s) => s.contextBudget);
   const traces = useOSStore((s) => s.traces);
 
+  useEffect(() => {
+    if (!xrayOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setXrayOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [xrayOpen, setXrayOpen]);
+
   const totalBarBase = contextBudget
     ? Math.max(
         contextBudget.systemTokens +
@@ -97,9 +109,9 @@ export function XRayDrawer() {
                   <Activity className="w-4 h-4 stroke-[2.5]" />
                 </span>
                 <div>
-                  <h2 className="text-base font-black tracking-tight">Harness X-Ray 透视窗</h2>
+                  <h2 className="text-base font-black tracking-tight">X-Ray 运行透视</h2>
                   <p className="text-[11px] font-bold text-[var(--ink-soft)]">
-                    上下文账本 · 前缀缓存 · 实时 Agent 执行轨迹
+                    上下文占用 · 前缀缓存 · 工具调用轨迹
                   </p>
                 </div>
               </div>
@@ -220,7 +232,7 @@ export function XRayDrawer() {
                   </>
                 ) : (
                   <div className="rounded-xl border-2 border-dashed border-[var(--ink-muted)] p-3 text-xs font-bold text-[var(--ink-soft)]">
-                    向左侧工作台 Agent 发起任意提问后，这里会实时亮起 System / Card / Compare / History 的精确 Token 占比与 DeepSeek 前缀缓存状态。
+                    发起对话后，这里会实时展示 System / Card / Compare / History 的 Token 占比与前缀缓存命中状态。
                   </div>
                 )}
               </div>

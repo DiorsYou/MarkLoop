@@ -453,7 +453,7 @@ describe('ExtractorRegistry & Universal Reference File Extraction', () => {
         "  { idx: 1, stage: 1, cat: '滑动窗口', num: 3, title: '无重复字符的最长子串', diff: '中等', hint: '右指针扩窗，遇重复左指针缩窗' },",
         "  { idx: 2, stage: 1, cat: '滑动窗口', num: 209, title: '长度最小的子数组', diff: '中等', hint: '维护当前窗口和' },",
         "  { idx: 3, stage: 2, cat: '二分查找', num: 704, title: '二分查找', diff: '简单', hint: '左闭右闭区间' },",
-        "  { idx: 4, stage: 3, cat: '动态规划', num: 322, title: '零钱兑换', diff: '中等', hint: '完全背包最小硬币数' }",
+        "  { idx: 4, stage: 3, cat: '动态规划', num: 322, title: '零钱兑换', diff: '中等', hint: '状态转移求最少硬币数' }",
         '];',
         '</script></body></html>',
       ].join('\n'),
@@ -1081,13 +1081,13 @@ describe('AgentLoop, ToolRegistry, Forger, Chunk Notes & Hono API Integration', 
       fs.mkdirSync(path.join(fakeWebDir, 'assets'), { recursive: true });
       fs.writeFileSync(
         path.join(fakeWebDir, 'index.html'),
-        '<!doctype html><html><head><title>Folio Sketch OS</title></head><body><div id="root"></div></body></html>',
+        '<!doctype html><html><head><title>圈圈划划</title></head><body><div id="root"></div></body></html>',
         'utf8',
       );
       fs.writeFileSync(path.join(fakeWebDir, 'assets', 'bundle.js'), 'console.log("ok");', 'utf8');
       fs.writeFileSync(
         path.join(fakeWebDir, 'manifest.webmanifest'),
-        JSON.stringify({ name: 'Folio Sketch OS' }),
+        JSON.stringify({ name: '圈圈划划 · MarkLoop' }),
         'utf8',
       );
 
@@ -1096,7 +1096,7 @@ describe('AgentLoop, ToolRegistry, Forger, Chunk Notes & Hono API Integration', 
       const rootRes = await app.request('/');
       expect(rootRes.status).toBe(200);
       expect(rootRes.headers.get('content-type')).toContain('text/html');
-      expect(await rootRes.text()).toContain('Folio Sketch OS');
+      expect(await rootRes.text()).toContain('圈圈划划');
 
       const jsRes = await app.request('/assets/bundle.js');
       expect(jsRes.status).toBe(200);
@@ -1585,6 +1585,12 @@ describe('AgentLoop, ToolRegistry, Forger, Chunk Notes & Hono API Integration', 
 
     const mockFetch = (async (input: string | URL | Request) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === 'https://example.com/redirect-to-local') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'http://127.0.0.1:3456/api/settings' },
+        });
+      }
       if (url === 'https://example.com/guide') {
         return new Response(
           '<html><head><title>KV Cache 详解</title><style>body{}</style></head><body><nav>menu</nav><main><h1>KV Cache 原理</h1><p>前缀复用可大幅降低首字延迟。</p><script>evil()</script></main><footer>copy</footer></body></html>',
@@ -1623,6 +1629,10 @@ describe('AgentLoop, ToolRegistry, Forger, Chunk Notes & Hono API Integration', 
       }
       return new Response('Not found', { status: 404 });
     }) as typeof fetch;
+
+    await expect(
+      ingestWebSource({ url: 'https://example.com/redirect-to-local', fetchImpl: mockFetch }),
+    ).rejects.toThrow(/SSRF/);
 
     const webRes = await ingestWebSource({ url: 'https://example.com/guide', fetchImpl: mockFetch });
     expect(webRes.sourceKind).toBe('webpage');
@@ -1698,7 +1708,7 @@ describe('AgentLoop, ToolRegistry, Forger, Chunk Notes & Hono API Integration', 
     });
     expect(ssrfUrlRes.status).toBe(400);
 
-    // Strict grounding injects NotebookLM rules while keeping static prefix byte-identical
+    // Strict grounding injects source citation rules while keeping static prefix byte-identical
     const engine = new ContextEngine();
     const normalBuilt = await engine.buildContext({
       settings: store.getSettings(),
