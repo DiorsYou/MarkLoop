@@ -53,6 +53,25 @@ function resolveWritableUserDataDir() {
     return explicit;
   }
 
+  // Portable mode: if `portable.flag` or `MarkLoopData/` exists beside the packaged executable,
+  // keep ALL Electron userData, caches, boot logs, and vault strictly beside the executable.
+  if (app.isPackaged) {
+    const exeDir = path.dirname(process.execPath);
+    const portableFlag = path.join(exeDir, 'portable.flag');
+    const portableDataDir = path.join(exeDir, 'MarkLoopData');
+    if (fs.existsSync(portableFlag) || fs.existsSync(portableDataDir)) {
+      try {
+        fs.mkdirSync(portableDataDir, { recursive: true });
+        const probe = path.join(portableDataDir, `.write-probe-${process.pid}`);
+        fs.writeFileSync(probe, 'ok', 'utf8');
+        fs.rmSync(probe, { force: true });
+        return portableDataDir;
+      } catch {
+        // Fall through to standard candidates if executable directory is read-only
+      }
+    }
+  }
+
   const candidates = [];
   if (process.env.APPDATA && process.env.APPDATA.trim()) {
     candidates.push(path.join(process.env.APPDATA.trim(), 'MarkLoop'));
