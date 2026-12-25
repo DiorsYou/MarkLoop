@@ -288,7 +288,33 @@ describe('VaultStore', () => {
     expect(defaultSettings.primary.provider).toBe('deepseek');
     expect(defaultSettings.primary.model).toBe('deepseek-chat');
     expect(defaultSettings.reasoner.model).toBe('deepseek-reasoner');
+    expect(defaultSettings.reasoner.enabled).toBe(false);
+    expect(store.getPublicSettings().reasoner.enabled).toBe(false);
     expect(defaultSettings.primary.baseUrl).toBe('https://api.deepseek.com/v1');
+
+    // Enabling separate reasoner slot persists and stays enabled across unrelated updates
+    const enabledReasoner = store.updateSettings({
+      reasoner: {
+        enabled: true,
+        provider: 'deepseek',
+        apiKey: '',
+        baseUrl: 'https://api.deepseek.com/v1',
+        model: 'deepseek-reasoner',
+      },
+    });
+    expect(enabledReasoner.reasoner.enabled).toBe(true);
+    expect(store.updateSettings({ theme: 'sketch-light' }).reasoner.enabled).toBe(true);
+    expect(
+      store.updateSettings({
+        reasoner: {
+          enabled: false,
+          provider: 'deepseek',
+          apiKey: '',
+          baseUrl: 'https://api.deepseek.com/v1',
+          model: 'deepseek-reasoner',
+        },
+      }).reasoner.enabled,
+    ).toBe(false);
     expect(defaultSettings.compactionThresholdPct).toBe(75);
     expect(defaultSettings.maxContextTokens).toBe(128000);
     expect(defaultSettings.permissionGateEnabled).toBe(true);

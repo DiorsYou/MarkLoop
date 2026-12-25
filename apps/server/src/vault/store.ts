@@ -1,0 +1,2625 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createEmptyCard, fsrs, Rating, State, type Card, type Grade } from 'ts-fsrs';
+import type {
+  AppSettings,
+  ChatMessage,
+  CustomToolDefinition,
+  FSRSCardState,
+  KnowledgeCard,
+  KnowledgePluginManifest,
+  KnowledgePluginWithCards,
+  ModelEndpointConfig,
+  ProviderKind,
+  PublicSettings,
+  RemoteAccessConfig,
+  StickyNote,
+  StudyPlanItem,
+  TranscriptionConfig,
+} from '@learning-os/shared';
+import { createSeedData } from '../data/seed.js';
+
+export interface VaultStoreOptions {
+  vaultDir?: string;
+  rootDir?: string;
+  seedDemo?: boolean;
+}
+
+interface SqliteStatementLike {
+  run(...params: unknown[]): unknown;
+  all(...params: unknown[]): Array<Record<string, unknown>>;
+}
+
+interface SqliteDatabaseLike {
+  exec(sql: string): void;
+  prepare(sql: string): SqliteStatementLike;
+  close(): void;
+}
+
+export interface ReferenceFileMeta {
+  id: string;
+  pluginId: string;
+  filename: string;
+  ext: string;
+  sizeBytes: number;
+  uploadedAt: string;
+}
+
+export interface ReferenceFileSaved extends ReferenceFileMeta {
+  diskPath: string;
+}
+
+export interface ReferenceFileHandle {
+  id: string;
+  filename: string;
+  ext: string;
+  diskPath: string;
+}
+
+export type WebSourceKind = 'webpage' | 'llms-txt' | 'github';
+
+export interface WebSourceMeta {
+  id: string;
+  filename: string;
+  url: string;
+  sourceKind: WebSourceKind;
+  fetchedAt: string;
+  pageCount?: number;
+}
+
+export interface SaveWebReferenceInput {
+  filename: string;
+  content: string;
+  url: string;
+  sourceKind: WebSourceKind;
+  pageCount?: number;
+}
+
+interface SourcesStateFile {
+  disabledNames: string[];
+}
+
+export interface LinkedReference {
+  id: string;
+  label: string;
+  localPath: string;
+  kind: 'file' | 'directory';
+  linkedAt: string;
+}
+
+export interface ReferenceItem {
+  id?: string;
+  name: string;
+  size: number;
+  ext: string;
+  source: 'uploaded' | 'linked' | 'web';
+  localPath?: string;
+  linkId?: string;
+  modifiedAt?: string;
+  enabled: boolean;
+  sourceUrl?: string;
+  sourceKind?: WebSourceKind;
+  pageCount?: number;
+}
+
+export interface ResolvedReferenceFile {
+  absPath: string;
+  name: string;
+  source: 'uploaded' | 'linked' | 'web';
+}
+
+interface StoredReferenceEntry extends ReferenceFileMeta {
+  storedName: string;
+}
+
+interface StoredSettings extends Partial<AppSettings> {
+  _cleared?: {
+    primary?: boolean;
+    reasoner?: boolean;
+    vision?: boolean;
+    transcription?: boolean;
+    remoteAccess?: boolean;
+  };
+}
+
+type EndpointPatch = Partial<ModelEndpointConfig> & {
+  clearApiKey?: boolean;
+  enabled?: boolean;
+};
+
+type TranscriptionPatch = Partial<TranscriptionConfig> & {
+  clearApiKey?: boolean;
+};
+
+type RemoteAccessPatch = Partial<RemoteAccessConfig> & {
+  clearAccessToken?: boolean;
+};
+
+type SettingsPatch = Partial<
+  Omit<AppSettings, 'primary' | 'reasoner' | 'vision' | 'transcription' | 'remoteAccess'>
+> & {
+  primary?: EndpointPatch;
+  reasoner?: EndpointPatch;
+  vision?: EndpointPatch;
+  transcription?: TranscriptionPatch;
+  remoteAccess?: RemoteAccessPatch;
+};
+
+const STARTER_PLUGIN_ORDER: Record<string, number> = {
+  'plug-harness': 0,
+  'plug-finance': 1,
+  'plug-video': 2,
+  'plug-english': 3,
+  'plug-algo': 4,
+};
+
+const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,119}$/;
+const SAFE_TOOL_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_-]{1,63}$/;
+const SAFE_EXT_RE = /^\.[a-z0-9]{1,12}$/;
+const CLEAR_KEY_SENTINEL = '__CLEAR__';
+const OPENCODE_DEFAULT_BASE_URL = 'https://opencode.ai/zen/go/v1';
+
+const SUPPORTED_LINKED_EXTS = new Set([
+  '.pdf',
+  '.epub',
+  '.docx',
+  '.xlsx',
+  '.xls',
+  '.csv',
+  '.html',
+  '.htm',
+  '.md',
+  '.txt',
+  '.srt',
+  '.vtt',
+  '.json',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.mp3',
+  '.wav',
+  '.m4a',
+  '.ogg',
+  '.flac',
+  '.mp4',
+  '.avi',
+  '.mkv',
+  '.mov',
+  '.webm',
+]);
+
+const SKIPPED_SCAN_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '.tmp',
+  'dist',
+  'build',
+  '.next',
+  '.turbo',
+  '__pycache__',
+  '$recycle.bin',
+  'system volume information',
+]);
+
+const MAX_LINKED_DIR_DEPTH = 2;
+const MAX_LINKED_DIR_FILES = 150;
+const MAX_CONTEXT_TOKENS_CAP = 2_000_000;
+const DEFAULT_MAX_CONTEXT_TOKENS = 128_000;
+
+const INTERNAL_REF_FILES = new Set([
+  '_links.json',
+  '_web_sources.json',
+  '_sources_state.json',
+  'index.json',
+  'library.sqlite',
+  'library.sqlite-wal',
+  'library.sqlite-shm',
+  'library.sqlite-journal',
+  'library-index.json',
+]);
+
+function isContextBudgetMode(
+  value: unknown,
+): value is NonNullable<AppSettings['contextBudgetMode']> {
+  return value === 'agile' || value === 'deep' || value === 'max' || value === 'custom';
+}
+
+function sanitizeWebSnapshotFilename(raw: string): string {
+  const base = path
+    .basename(raw || 'web-snapshot.md')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 110);
+  if (!base || base === '.' || base === '..') return 'web-snapshot.md';
+  const ext = path.extname(base).toLowerCase();
+  if (!ext || !SAFE_EXT_RE.test(ext)) {
+    return `${base.replace(/\.+$/, '') || 'web-snapshot'}.md`;
+  }
+  return base;
+}
+
+function normalizePathForCompare(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isPathInsideDir(targetPath: string, baseDir: string): boolean {
+  const rel = path.relative(path.resolve(baseDir), path.resolve(targetPath));
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function isRealPathInsideDir(targetPath: string, baseDir: string): boolean {
+  if (!isPathInsideDir(targetPath, baseDir)) return false;
+  try {
+    const realTarget = fs.realpathSync(targetPath);
+    const realBase = fs.realpathSync(baseDir);
+    return isPathInsideDir(realTarget, realBase);
+  } catch {
+    return false;
+  }
+}
+
+const fsrsScheduler = fsrs();
+
+const RATING_MAP: Record<1 | 2 | 3 | 4, Grade> = {
+  1: Rating.Again,
+  2: Rating.Hard,
+  3: Rating.Good,
+  4: Rating.Easy,
+};
+
+function defaultVaultDir(): string {
+  const envDir =
+    process.env.LEARNING_OS_VAULT_DIR?.trim() || process.env.VAULT_DIR?.trim();
+  if (envDir) {
+    return path.resolve(envDir);
+  }
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  return path.resolve(currentDir, '../../../../vault');
+}
+
+function assertSafeId(id: string, label: string): string {
+  const trimmed = id.trim();
+  if (!SAFE_ID_RE.test(trimmed)) {
+    throw new Error(`Invalid ${label}: "${id}"`);
+  }
+  return trimmed;
+}
+
+function slugifyId(prefix: string, raw: string): string {
+  const ascii = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 28);
+  const rand = crypto.randomBytes(3).toString('hex');
+  return ascii ? `${prefix}-${ascii}-${rand}` : `${prefix}-${rand}`;
+}
+
+function generateId(prefix: string): string {
+  const ts = Date.now().toString(36);
+  const rand = crypto.randomBytes(3).toString('hex');
+  return `${prefix}-${ts}-${rand}`;
+}
+
+function createInitialFsrsState(now = new Date()): FSRSCardState {
+  const empty = createEmptyCard(now);
+  return {
+    due: empty.due.toISOString(),
+    stability: empty.stability,
+    difficulty: empty.difficulty,
+    elapsedDays: empty.elapsed_days,
+    scheduledDays: empty.scheduled_days,
+    reps: empty.reps,
+    lapses: empty.lapses,
+    state: Number(empty.state),
+  };
+}
+
+function toFsrsLibCard(state: FSRSCardState): Card {
+  const dueDate = state.due ? new Date(state.due) : new Date();
+  const base = createEmptyCard(Number.isNaN(dueDate.getTime()) ? new Date() : dueDate);
+  return {
+    ...base,
+    due: base.due,
+    stability: Number.isFinite(state.stability) ? state.stability : base.stability,
+    difficulty: Number.isFinite(state.difficulty) ? state.difficulty : base.difficulty,
+    elapsed_days: Number.isFinite(state.elapsedDays) ? state.elapsedDays : base.elapsed_days,
+    scheduled_days: Number.isFinite(state.scheduledDays) ? state.scheduledDays : base.scheduled_days,
+    reps: Number.isFinite(state.reps) ? state.reps : base.reps,
+    lapses: Number.isFinite(state.lapses) ? state.lapses : base.lapses,
+    state: (Number.isFinite(state.state) ? state.state : State.New) as State,
+    last_review: state.lastReview ? new Date(state.lastReview) : undefined,
+  };
+}
+
+function fromFsrsLibCard(card: Card): FSRSCardState {
+  const dueIso = card.due instanceof Date ? card.due.toISOString() : new Date(card.due).toISOString();
+  const result: FSRSCardState = {
+    due: dueIso,
+    stability: card.stability,
+    difficulty: card.difficulty,
+    elapsedDays: card.elapsed_days,
+    scheduledDays: card.scheduled_days,
+    reps: card.reps,
+    lapses: card.lapses,
+    state: Number(card.state),
+  };
+  if (card.last_review) {
+    result.lastReview =
+      card.last_review instanceof Date
+        ? card.last_review.toISOString()
+        : new Date(card.last_review).toISOString();
+  }
+  return result;
+}
+
+function extractSearchableText(card: KnowledgeCard): string {
+  const parts: string[] = [];
+  if (card.renderKind === 'interactive-html') {
+    const visibleHtml = card.content
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    parts.push(visibleHtml);
+  } else {
+    parts.push(card.content);
+  }
+
+  if (card.videoMeta?.notes?.length) {
+    for (const note of card.videoMeta.notes) {
+      parts.push(`${note.timeLabel} ${note.title} ${note.summary}`);
+    }
+  }
+  if (card.videoMeta?.transcript?.length) {
+    for (const seg of card.videoMeta.transcript) {
+      parts.push(seg.text);
+    }
+  }
+  return parts.join('\n').trim();
+}
+
+function maskApiKey(raw: string): { hasApiKey: boolean; apiKeyMasked: string } {
+  const key = raw.trim();
+  if (!key) {
+    return { hasApiKey: false, apiKeyMasked: '' };
+  }
+  if (key.length <= 8) {
+    return { hasApiKey: true, apiKeyMasked: `${key.slice(0, 2)}****` };
+  }
+  return {
+    hasApiKey: true,
+    apiKeyMasked: `${key.slice(0, 4)}****${key.slice(-4)}`,
+  };
+}
+
+function isProviderKind(value: unknown): value is ProviderKind {
+  return (
+    value === 'deepseek' ||
+    value === 'openai-compatible' ||
+    value === 'openai' ||
+    value === 'anthropic' ||
+    value === 'google' ||
+    value === 'ollama'
+  );
+}
+
+function readJsonFile<T>(filePath: string): T | null {
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function isTranscriptionProvider(value: unknown): value is TranscriptionConfig['provider'] {
+  return value === 'openai-compatible' || value === 'local-whisper';
+}
+
+function writeTextFileAtomic(filePath: string, payload: string): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(
+    dir,
+    `.${path.basename(filePath)}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`,
+  );
+  try {
+    fs.writeFileSync(tmpPath, payload, 'utf8');
+    fs.renameSync(tmpPath, filePath);
+  } catch {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // Ignore cleanup error.
+    }
+    fs.writeFileSync(filePath, payload, 'utf8');
+  }
+}
+
+function writeJsonFile(filePath: string, data: unknown): void {
+  writeTextFileAtomic(filePath, `${JSON.stringify(data, null, 2)}\n`);
+}
+
+function buildFtsQuery(raw: string): string | null {
+  const terms = raw
+    .trim()
+    .split(/\s+/)
+    .map((t) => t.replace(/["'*^():-]/g, '').trim())
+    .filter((t) => t.length >= 2);
+  if (terms.length === 0) return null;
+  return terms.map((t) => `"${t}"*`).join(' AND ');
+}
+
+export class VaultStore {
+  private readonly vaultDir: string;
+  private readonly pluginsDir: string;
+  private readonly chatsDir: string;
+  private readonly snapshotsDir: string;
+  private readonly referencesDir: string;
+  private readonly toolsDir: string;
+  private readonly plansFile: string;
+  private readonly stickiesFile: string;
+  private readonly settingsFile: string;
+  private readonly sqliteFile: string;
+  private readonly seedDemo: boolean;
+
+  private db: SqliteDatabaseLike | null = null;
+  private ftsEnabled = false;
+  private initialized = false;
+
+  constructor(dirOrOptions?: string | VaultStoreOptions) {
+    const opts: VaultStoreOptions =
+      typeof dirOrOptions === 'string' ? { vaultDir: dirOrOptions } : dirOrOptions || {};
+    const resolvedDir = opts.vaultDir || opts.rootDir || defaultVaultDir();
+    this.seedDemo =
+      typeof opts.seedDemo === 'boolean' ? opts.seedDemo : process.env.VITEST === 'true';
+
+    this.vaultDir = path.resolve(resolvedDir);
+    this.pluginsDir = path.join(this.vaultDir, 'plugins');
+    this.chatsDir = path.join(this.vaultDir, 'chats');
+    this.snapshotsDir = path.join(this.vaultDir, 'snapshots');
+    this.referencesDir = path.join(this.vaultDir, 'references');
+    this.toolsDir = path.join(this.vaultDir, 'tools');
+    this.plansFile = path.join(this.vaultDir, 'plans.json');
+    this.stickiesFile = path.join(this.vaultDir, 'stickies.json');
+    this.settingsFile = path.join(this.vaultDir, 'settings.json');
+    this.sqliteFile = path.join(this.vaultDir, 'index.sqlite');
+  }
+
+  getVaultDir(): string {
+    return this.vaultDir;
+  }
+
+  getToolsDir(): string {
+    return this.toolsDir;
+  }
+
+  private ensureDirs(): void {
+    fs.mkdirSync(this.vaultDir, { recursive: true });
+    fs.mkdirSync(this.pluginsDir, { recursive: true });
+    fs.mkdirSync(this.chatsDir, { recursive: true });
+    fs.mkdirSync(this.snapshotsDir, { recursive: true });
+    fs.mkdirSync(this.referencesDir, { recursive: true });
+    fs.mkdirSync(this.toolsDir, { recursive: true });
+  }
+
+  private initSqlite(): void {
+    if (this.db) return;
+    try {
+      const req = createRequire(import.meta.url);
+      const sqliteMod = req('node:sqlite') as {
+        DatabaseSync: new (location: string) => SqliteDatabaseLike;
+      };
+      const db = new sqliteMod.DatabaseSync(this.sqliteFile);
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS cards_meta (
+          card_id TEXT PRIMARY KEY,
+          plugin_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          tag TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          content TEXT NOT NULL
+        );
+      `);
+      try {
+        db.exec(`
+          CREATE VIRTUAL TABLE IF NOT EXISTS cards_fts USING fts5(
+            card_id UNINDEXED,
+            plugin_id UNINDEXED,
+            title,
+            tag,
+            summary,
+            content
+          );
+        `);
+        this.ftsEnabled = true;
+      } catch {
+        this.ftsEnabled = false;
+      }
+      this.db = db;
+    } catch {
+      this.db = null;
+      this.ftsEnabled = false;
+    }
+  }
+
+  private indexCard(card: KnowledgeCard): void {
+    if (!this.db) return;
+    const searchableContent = extractSearchableText(card);
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO cards_meta (card_id, plugin_id, title, tag, summary, content)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(card_id) DO UPDATE SET
+             plugin_id = excluded.plugin_id,
+             title = excluded.title,
+             tag = excluded.tag,
+             summary = excluded.summary,
+             content = excluded.content`,
+        )
+        .run(card.id, card.pluginId, card.title, card.tag, card.summary, searchableContent);
+
+      if (this.ftsEnabled) {
+        this.db.prepare('DELETE FROM cards_fts WHERE card_id = ?').run(card.id);
+        this.db
+          .prepare(
+            'INSERT INTO cards_fts (card_id, plugin_id, title, tag, summary, content) VALUES (?, ?, ?, ?, ?, ?)',
+          )
+          .run(card.id, card.pluginId, card.title, card.tag, card.summary, searchableContent);
+      }
+    } catch {
+      // Fail-soft on search index writes; JSON files remain source of truth.
+    }
+  }
+
+  private removeCardFromIndex(cardId: string): void {
+    if (!this.db) return;
+    try {
+      this.db.prepare('DELETE FROM cards_meta WHERE card_id = ?').run(cardId);
+      if (this.ftsEnabled) {
+        this.db.prepare('DELETE FROM cards_fts WHERE card_id = ?').run(cardId);
+      }
+    } catch {
+      // Fail-soft.
+    }
+  }
+
+  private rebuildSearchIndex(): void {
+    if (!this.db) return;
+    try {
+      this.db.exec('DELETE FROM cards_meta;');
+      if (this.ftsEnabled) {
+        this.db.exec('DELETE FROM cards_fts;');
+      }
+      const plugins = this.listPlugins();
+      for (const plugin of plugins) {
+        for (const card of plugin.cards) {
+          this.indexCard(card);
+        }
+      }
+    } catch {
+      // Fail-soft.
+    }
+  }
+
+  private pluginManifestPath(pluginId: string): string {
+    const safePluginId = assertSafeId(pluginId, 'pluginId');
+    return path.join(this.pluginsDir, safePluginId, 'manifest.json');
+  }
+
+  private pluginCardsDir(pluginId: string): string {
+    const safePluginId = assertSafeId(pluginId, 'pluginId');
+    return path.join(this.pluginsDir, safePluginId, 'cards');
+  }
+
+  private cardFilePath(pluginId: string, cardId: string): string {
+    const safePluginId = assertSafeId(pluginId, 'pluginId');
+    const safeCardId = assertSafeId(cardId, 'cardId');
+    return path.join(this.pluginsDir, safePluginId, 'cards', `${safeCardId}.json`);
+  }
+
+  private chatFilePath(cardId: string): string {
+    const safeCardId = assertSafeId(cardId, 'cardId');
+    return path.join(this.chatsDir, `${safeCardId}.json`);
+  }
+
+  private saveCardSnapshot(card: KnowledgeCard, reason: 'update' | 'delete'): string {
+    this.ensureDirs();
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const rand = crypto.randomBytes(2).toString('hex');
+    const filename = `${card.pluginId}__${card.id}__${reason}__${stamp}_${rand}.json`;
+    const filePath = path.join(this.snapshotsDir, filename);
+    writeJsonFile(filePath, {
+      snapshotAt: new Date().toISOString(),
+      reason,
+      pluginId: card.pluginId,
+      cardId: card.id,
+      card,
+    });
+    return filePath;
+  }
+
+  private hasAnyPluginsOnDisk(): boolean {
+    if (!fs.existsSync(this.pluginsDir)) return false;
+    const entries = fs.readdirSync(this.pluginsDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const manifestPath = path.join(this.pluginsDir, entry.name, 'manifest.json');
+      if (fs.existsSync(manifestPath)) return true;
+    }
+    return false;
+  }
+
+  async init(): Promise<void> {
+    this.ensureDirs();
+    this.initSqlite();
+
+    if (!this.hasAnyPluginsOnDisk() && this.seedDemo) {
+      this.seedDemoWorkspace();
+    } else {
+      if (!fs.existsSync(this.plansFile)) {
+        writeJsonFile(this.plansFile, []);
+      }
+      if (!fs.existsSync(this.stickiesFile)) {
+        writeJsonFile(this.stickiesFile, []);
+      }
+      this.rebuildSearchIndex();
+    }
+
+    this.initialized = true;
+  }
+
+  seedDemoWorkspace(): {
+    plugins: KnowledgePluginWithCards[];
+    plans: StudyPlanItem[];
+    stickies: StickyNote[];
+  } {
+    this.ensureDirs();
+    if (!this.db) {
+      this.initSqlite();
+    }
+
+    const seed = createSeedData();
+    for (const plugin of seed.plugins) {
+      const { cards, ...manifest } = plugin;
+      const manifestPath = this.pluginManifestPath(manifest.id);
+      if (!fs.existsSync(manifestPath)) {
+        writeJsonFile(manifestPath, manifest);
+      }
+      fs.mkdirSync(this.pluginCardsDir(manifest.id), { recursive: true });
+      for (const card of cards) {
+        const cardPath = this.cardFilePath(manifest.id, card.id);
+        if (!fs.existsSync(cardPath)) {
+          writeJsonFile(cardPath, card);
+        }
+      }
+    }
+
+    const existingPlans = this.listPlans();
+    if (existingPlans.length === 0) {
+      writeJsonFile(this.plansFile, seed.plans);
+    }
+
+    const existingStickies = this.readRawStickies();
+    if (existingStickies.length === 0) {
+      writeJsonFile(this.stickiesFile, seed.stickies);
+    }
+
+    this.rebuildSearchIndex();
+    return {
+      plugins: this.listPlugins(),
+      plans: this.listPlans(),
+      stickies: this.listStickies(),
+    };
+  }
+
+  close(): void {
+    if (this.db) {
+      try {
+        this.db.close();
+      } catch {
+        // Ignore close errors.
+      }
+      this.db = null;
+      this.ftsEnabled = false;
+    }
+  }
+
+  listSnapshots(pluginId?: string, cardId?: string): string[] {
+    if (!fs.existsSync(this.snapshotsDir)) return [];
+    const prefix =
+      pluginId && cardId
+        ? `${pluginId}__${cardId}__`
+        : pluginId
+          ? `${pluginId}__`
+          : '';
+    return fs
+      .readdirSync(this.snapshotsDir)
+      .filter((name) => name.endsWith('.json') && (!prefix || name.startsWith(prefix)))
+      .sort();
+  }
+
+  // -------------------- Plugins --------------------
+
+  listPlugins(): KnowledgePluginWithCards[] {
+    if (!fs.existsSync(this.pluginsDir)) return [];
+    const entries = fs.readdirSync(this.pluginsDir, { withFileTypes: true });
+    const plugins: KnowledgePluginWithCards[] = [];
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (!SAFE_ID_RE.test(entry.name)) continue;
+      const plugin = this.getPlugin(entry.name);
+      if (plugin) plugins.push(plugin);
+    }
+
+    plugins.sort((a, b) => {
+      const rankA = STARTER_PLUGIN_ORDER[a.id];
+      const rankB = STARTER_PLUGIN_ORDER[b.id];
+      if (rankA !== undefined && rankB !== undefined) return rankA - rankB;
+      if (rankA !== undefined) return -1;
+      if (rankB !== undefined) return 1;
+      return (a.createdAt || '').localeCompare(b.createdAt || '');
+    });
+
+    return plugins;
+  }
+
+  getPlugin(pluginId: string): KnowledgePluginWithCards | null {
+    if (!SAFE_ID_RE.test(pluginId.trim())) return null;
+    const manifest = readJsonFile<KnowledgePluginManifest>(this.pluginManifestPath(pluginId));
+    if (!manifest || typeof manifest.id !== 'string' || typeof manifest.name !== 'string') {
+      return null;
+    }
+
+    const cardsDir = this.pluginCardsDir(pluginId);
+    const cards: KnowledgeCard[] = [];
+    if (fs.existsSync(cardsDir)) {
+      const files = fs.readdirSync(cardsDir);
+      for (const file of files) {
+        if (!file.endsWith('.json')) continue;
+        const card = readJsonFile<KnowledgeCard>(path.join(cardsDir, file));
+        if (card && typeof card.id === 'string' && typeof card.title === 'string') {
+          cards.push(card);
+        }
+      }
+    }
+
+    cards.sort((a, b) => {
+      const orderDiff = (a.order ?? 0) - (b.order ?? 0);
+      if (orderDiff !== 0) return orderDiff;
+      return (a.createdAt || '').localeCompare(b.createdAt || '');
+    });
+
+    return {
+      ...manifest,
+      cards,
+    };
+  }
+
+  createPlugin(
+    input: Omit<KnowledgePluginManifest, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
+  ): KnowledgePluginManifest {
+    this.ensureDirs();
+    const id = input.id
+      ? assertSafeId(input.id, 'pluginId')
+      : slugifyId('plug', input.shortName || input.name);
+    const now = new Date().toISOString();
+    const manifest: KnowledgePluginManifest = {
+      id,
+      name: input.name,
+      shortName: input.shortName,
+      tagline: input.tagline,
+      icon: input.icon,
+      accent: input.accent,
+      tutorPersona: input.tutorPersona,
+      systemPrompt: input.systemPrompt,
+      createdAt: now,
+      updatedAt: now,
+    };
+    writeJsonFile(this.pluginManifestPath(id), manifest);
+    fs.mkdirSync(this.pluginCardsDir(id), { recursive: true });
+    return manifest;
+  }
+
+  // -------------------- Cards --------------------
+
+  getCard(pluginId: string, cardId: string): KnowledgeCard | null {
+    if (!SAFE_ID_RE.test(pluginId.trim()) || !SAFE_ID_RE.test(cardId.trim())) return null;
+    const card = readJsonFile<KnowledgeCard>(this.cardFilePath(pluginId, cardId));
+    if (!card || typeof card.id !== 'string' || typeof card.title !== 'string') return null;
+    return card;
+  }
+
+  createCard(
+    pluginId: string,
+    input: Omit<KnowledgeCard, 'id' | 'pluginId' | 'fsrs' | 'order' | 'createdAt' | 'updatedAt'> & {
+      id?: string;
+    },
+  ): KnowledgeCard {
+    const safePluginId = assertSafeId(pluginId, 'pluginId');
+    const plugin = this.getPlugin(safePluginId);
+    if (!plugin) {
+      throw new Error(`Plugin not found: ${safePluginId}`);
+    }
+
+    const id = input.id ? assertSafeId(input.id, 'cardId') : generateId('card');
+    const maxOrder = plugin.cards.reduce((max, c) => Math.max(max, c.order), -1);
+    const now = new Date().toISOString();
+
+    const card: KnowledgeCard = {
+      id,
+      pluginId: safePluginId,
+      title: input.title,
+      tag: input.tag,
+      bentoSpan: input.bentoSpan,
+      accent: input.accent,
+      estimatedMinutes: input.estimatedMinutes,
+      summary: input.summary,
+      renderKind: input.renderKind,
+      content: input.content,
+      ...(input.highlights !== undefined ? { highlights: input.highlights } : {}),
+      ...(input.videoMeta !== undefined ? { videoMeta: input.videoMeta } : {}),
+      ...(input.pinned !== undefined ? { pinned: Boolean(input.pinned) } : {}),
+      fsrs: createInitialFsrsState(),
+      order: maxOrder + 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    writeJsonFile(this.cardFilePath(safePluginId, id), card);
+    this.touchPluginUpdatedAt(safePluginId, now);
+    this.indexCard(card);
+    return card;
+  }
+
+  updateCard(pluginId: string, cardId: string, patch: Partial<KnowledgeCard>): KnowledgeCard | null {
+    const existing = this.getCard(pluginId, cardId);
+    if (!existing) return null;
+
+    this.saveCardSnapshot(existing, 'update');
+
+    const now = new Date().toISOString();
+    const updated: KnowledgeCard = {
+      ...existing,
+      ...patch,
+      id: existing.id,
+      pluginId: existing.pluginId,
+      createdAt: existing.createdAt,
+      updatedAt: now,
+    };
+
+    writeJsonFile(this.cardFilePath(existing.pluginId, existing.id), updated);
+    this.touchPluginUpdatedAt(existing.pluginId, now);
+    this.indexCard(updated);
+    return updated;
+  }
+
+  reorderCards(pluginId: string, orderedCardIds: string[]): KnowledgeCard[] {
+    const plugin = this.getPlugin(pluginId);
+    if (!plugin) return [];
+
+    const byId = new Map<string, KnowledgeCard>(plugin.cards.map((c) => [c.id, c]));
+    const ordered: KnowledgeCard[] = [];
+    const seen = new Set<string>();
+
+    for (const id of orderedCardIds) {
+      if (seen.has(id)) continue;
+      const card = byId.get(id);
+      if (card) {
+        ordered.push(card);
+        seen.add(id);
+      }
+    }
+
+    for (const card of plugin.cards) {
+      if (!seen.has(card.id)) {
+        ordered.push(card);
+        seen.add(card.id);
+      }
+    }
+
+    const now = new Date().toISOString();
+    const result: KnowledgeCard[] = [];
+    for (let idx = 0; idx < ordered.length; idx++) {
+      const card = ordered[idx];
+      if (card.order !== idx) {
+        const updated: KnowledgeCard = { ...card, order: idx, updatedAt: now };
+        writeJsonFile(this.cardFilePath(plugin.id, updated.id), updated);
+        result.push(updated);
+      } else {
+        result.push(card);
+      }
+    }
+
+    this.touchPluginUpdatedAt(plugin.id, now);
+    return result;
+  }
+
+  reviewCard(pluginId: string, cardId: string, rating: 1 | 2 | 3 | 4): KnowledgeCard | null {
+    const existing = this.getCard(pluginId, cardId);
+    if (!existing) return null;
+
+    const grade = RATING_MAP[rating];
+    if (!grade) {
+      throw new Error(`Invalid FSRS rating: ${String(rating)}`);
+    }
+
+    const now = new Date();
+    const libCard = toFsrsLibCard(existing.fsrs);
+    const scheduling = fsrsScheduler.repeat(libCard, now);
+    const nextFsrs = fromFsrsLibCard(scheduling[grade].card);
+
+    const updated: KnowledgeCard = {
+      ...existing,
+      fsrs: nextFsrs,
+      updatedAt: now.toISOString(),
+    };
+
+    writeJsonFile(this.cardFilePath(existing.pluginId, existing.id), updated);
+    return updated;
+  }
+
+  deleteCard(pluginId: string, cardId: string): boolean {
+    const existing = this.getCard(pluginId, cardId);
+    if (!existing) return false;
+
+    this.saveCardSnapshot(existing, 'delete');
+    const filePath = this.cardFilePath(existing.pluginId, existing.id);
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+    this.removeCardFromIndex(existing.id);
+    this.touchPluginUpdatedAt(existing.pluginId, new Date().toISOString());
+    return true;
+  }
+
+  searchCards(query: string): KnowledgeCard[] {
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+
+    if (!this.db && this.initialized) {
+      this.initSqlite();
+    }
+
+    const matchedRefs: Array<{ pluginId: string; cardId: string }> = [];
+    const seenIds = new Set<string>();
+
+    const pushRef = (pluginId: unknown, cardId: unknown) => {
+      if (typeof pluginId !== 'string' || typeof cardId !== 'string') return;
+      if (seenIds.has(cardId)) return;
+      seenIds.add(cardId);
+      matchedRefs.push({ pluginId, cardId });
+    };
+
+    if (this.db) {
+      // 1. FTS5 search for tokenized / prefix relevance
+      if (this.ftsEnabled) {
+        const ftsExpr = buildFtsQuery(trimmed);
+        if (ftsExpr) {
+          try {
+            const rows = this.db
+              .prepare(
+                `SELECT plugin_id, card_id FROM cards_fts
+                 WHERE cards_fts MATCH ?
+                 ORDER BY bm25(cards_fts)
+                 LIMIT 50`,
+              )
+              .all(ftsExpr);
+            for (const row of rows) {
+              pushRef(row.plugin_id, row.card_id);
+            }
+          } catch {
+            // Fall through to LIKE query.
+          }
+        }
+      }
+
+      // 2. LIKE query over cards_meta (essential for 1-2 char CJK substring queries!)
+      try {
+        const terms = trimmed.split(/\s+/).filter(Boolean);
+        const clauses = terms.map(
+          () =>
+            '(LOWER(title) LIKE LOWER(?) OR LOWER(tag) LIKE LOWER(?) OR LOWER(summary) LIKE LOWER(?) OR LOWER(content) LIKE LOWER(?))',
+        );
+        const params: string[] = [];
+        for (const t of terms) {
+          const pattern = `%${t}%`;
+          params.push(pattern, pattern, pattern, pattern);
+        }
+        const rows = this.db
+          .prepare(
+            `SELECT plugin_id, card_id FROM cards_meta
+             WHERE ${clauses.join(' AND ')}
+             LIMIT 50`,
+          )
+          .all(...params);
+        for (const row of rows) {
+          pushRef(row.plugin_id, row.card_id);
+        }
+      } catch {
+        // Fall through to in-memory search below.
+      }
+
+      if (matchedRefs.length > 0) {
+        const results: KnowledgeCard[] = [];
+        for (const ref of matchedRefs) {
+          const card = this.getCard(ref.pluginId, ref.cardId);
+          if (card) results.push(card);
+        }
+        return results;
+      }
+    }
+
+    // 3. Fail-soft in-memory fallback (works even if SQLite disabled or DB empty)
+    const lowerTerms = trimmed.toLowerCase().split(/\s+/).filter(Boolean);
+    const allPlugins = this.listPlugins();
+    const fallbackResults: KnowledgeCard[] = [];
+    for (const plugin of allPlugins) {
+      for (const card of plugin.cards) {
+        const haystack = [
+          card.title,
+          card.tag,
+          card.summary,
+          extractSearchableText(card),
+        ]
+          .join('\n')
+          .toLowerCase();
+        if (lowerTerms.every((term) => haystack.includes(term))) {
+          fallbackResults.push(card);
+        }
+      }
+    }
+    return fallbackResults;
+  }
+
+  private touchPluginUpdatedAt(pluginId: string, nowIso: string): void {
+    const manifestPath = this.pluginManifestPath(pluginId);
+    const manifest = readJsonFile<KnowledgePluginManifest>(manifestPath);
+    if (!manifest) return;
+    writeJsonFile(manifestPath, { ...manifest, updatedAt: nowIso });
+  }
+
+  // -------------------- Study Plans --------------------
+
+  listPlans(): StudyPlanItem[] {
+    const plans = readJsonFile<StudyPlanItem[]>(this.plansFile);
+    return Array.isArray(plans) ? plans : [];
+  }
+
+  createPlan(input: Omit<StudyPlanItem, 'id' | 'createdAt'>): StudyPlanItem {
+    this.ensureDirs();
+    const plans = this.listPlans();
+    const item: StudyPlanItem = {
+      id: generateId('plan'),
+      text: input.text,
+      done: Boolean(input.done),
+      estimatedMinutes: input.estimatedMinutes,
+      ...(input.pluginId !== undefined ? { pluginId: input.pluginId } : {}),
+      ...(input.cardId !== undefined ? { cardId: input.cardId } : {}),
+      ...(input.dueDate !== undefined ? { dueDate: input.dueDate } : {}),
+      createdAt: new Date().toISOString(),
+    };
+    plans.push(item);
+    writeJsonFile(this.plansFile, plans);
+    return item;
+  }
+
+  updatePlan(id: string, patch: Partial<StudyPlanItem>): StudyPlanItem | null {
+    const plans = this.listPlans();
+    const idx = plans.findIndex((p) => p.id === id);
+    if (idx === -1) return null;
+
+    const existing = plans[idx];
+    const updated: StudyPlanItem = {
+      ...existing,
+      ...patch,
+      id: existing.id,
+      createdAt: existing.createdAt,
+    };
+    plans[idx] = updated;
+    writeJsonFile(this.plansFile, plans);
+    return updated;
+  }
+
+  deletePlan(id: string): boolean {
+    const plans = this.listPlans();
+    const next = plans.filter((p) => p.id !== id);
+    if (next.length === plans.length) return false;
+    writeJsonFile(this.plansFile, next);
+    return true;
+  }
+
+  // -------------------- Sticky Notes --------------------
+
+  private readRawStickies(): StickyNote[] {
+    const stickies = readJsonFile<StickyNote[]>(this.stickiesFile);
+    return Array.isArray(stickies) ? stickies : [];
+  }
+
+  listStickies(): StickyNote[] {
+    return this.readRawStickies()
+      .map((item, idx) => ({ item, idx }))
+      .sort((a, b) => {
+        const pinDiff = Number(Boolean(b.item.pinned)) - Number(Boolean(a.item.pinned));
+        if (pinDiff !== 0) return pinDiff;
+        const timeDiff = (b.item.updatedAt || '').localeCompare(a.item.updatedAt || '');
+        if (timeDiff !== 0) return timeDiff;
+        return b.idx - a.idx;
+      })
+      .map((entry) => entry.item);
+  }
+
+  createSticky(input: Omit<StickyNote, 'id' | 'createdAt' | 'updatedAt'>): StickyNote {
+    this.ensureDirs();
+    const stickies = this.readRawStickies();
+    const now = new Date().toISOString();
+    const sticky: StickyNote = {
+      id: generateId('sticky'),
+      title: input.title,
+      text: input.text,
+      accent: input.accent,
+      ...(input.pluginId !== undefined ? { pluginId: input.pluginId } : {}),
+      ...(input.cardId !== undefined ? { cardId: input.cardId } : {}),
+      ...(input.pinned !== undefined ? { pinned: Boolean(input.pinned) } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
+    stickies.push(sticky);
+    writeJsonFile(this.stickiesFile, stickies);
+    return sticky;
+  }
+
+  updateSticky(id: string, patch: Partial<StickyNote>): StickyNote | null {
+    const stickies = this.readRawStickies();
+    const idx = stickies.findIndex((s) => s.id === id);
+    if (idx === -1) return null;
+
+    const existing = stickies[idx];
+    const updated: StickyNote = {
+      ...existing,
+      ...patch,
+      ...(patch.pinned !== undefined ? { pinned: Boolean(patch.pinned) } : {}),
+      id: existing.id,
+      createdAt: existing.createdAt,
+      updatedAt: new Date().toISOString(),
+    };
+    stickies[idx] = updated;
+    writeJsonFile(this.stickiesFile, stickies);
+    return updated;
+  }
+
+  deleteSticky(id: string): boolean {
+    const stickies = this.readRawStickies();
+    const next = stickies.filter((s) => s.id !== id);
+    if (next.length === stickies.length) return false;
+    writeJsonFile(this.stickiesFile, next);
+    return true;
+  }
+
+  // -------------------- Chat History --------------------
+
+  getChatHistory(cardId: string): ChatMessage[] {
+    if (!SAFE_ID_RE.test(cardId.trim())) return [];
+    const history = readJsonFile<ChatMessage[]>(this.chatFilePath(cardId));
+    return Array.isArray(history) ? history : [];
+  }
+
+  appendChatMessage(cardId: string, msg: Omit<ChatMessage, 'id' | 'timestamp'>): ChatMessage {
+    this.ensureDirs();
+    const safeCardId = assertSafeId(cardId, 'cardId');
+    const history = this.getChatHistory(safeCardId);
+    const created: ChatMessage = {
+      id: generateId('msg'),
+      role: msg.role,
+      content: msg.content,
+      timestamp: new Date().toISOString(),
+      ...(msg.comparedCardTitle !== undefined ? { comparedCardTitle: msg.comparedCardTitle } : {}),
+      ...(msg.modelUsed !== undefined ? { modelUsed: msg.modelUsed } : {}),
+    };
+    history.push(created);
+    writeJsonFile(this.chatFilePath(safeCardId), history);
+    return created;
+  }
+
+  clearChatHistory(cardId: string): void {
+    if (!SAFE_ID_RE.test(cardId.trim())) return;
+    const filePath = this.chatFilePath(cardId);
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+  }
+
+  // -------------------- Reference Files --------------------
+
+  private pluginReferencesDir(pluginId: string): string {
+    const safePluginId = assertSafeId(pluginId, 'pluginId');
+    return path.join(this.referencesDir, safePluginId);
+  }
+
+  getReferencesDir(pluginId: string): string {
+    return this.pluginReferencesDir(pluginId);
+  }
+
+  private pluginReferencesIndexPath(pluginId: string): string {
+    return path.join(this.pluginReferencesDir(pluginId), 'index.json');
+  }
+
+  private pluginReferencesLinksPath(pluginId: string): string {
+    return path.join(this.pluginReferencesDir(pluginId), '_links.json');
+  }
+
+  private pluginWebSourcesPath(pluginId: string): string {
+    return path.join(this.pluginReferencesDir(pluginId), '_web_sources.json');
+  }
+
+  private pluginSourcesStatePath(pluginId: string): string {
+    return path.join(this.pluginReferencesDir(pluginId), '_sources_state.json');
+  }
+
+  private readDisabledReferenceSet(pluginId: string): Set<string> {
+    const raw = readJsonFile<SourcesStateFile>(this.pluginSourcesStatePath(pluginId));
+    if (!raw || !Array.isArray(raw.disabledNames)) return new Set();
+    return new Set(
+      raw.disabledNames
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => item.trim())
+        .filter(Boolean),
+    );
+  }
+
+  private readWebSources(pluginId: string): WebSourceMeta[] {
+    const raw = readJsonFile<WebSourceMeta[]>(this.pluginWebSourcesPath(pluginId));
+    return Array.isArray(raw) ? raw : [];
+  }
+
+  saveWebReference(pluginId: string, input: SaveWebReferenceInput): ReferenceItem {
+    this.ensureDirs();
+    const safePluginId = assertSafeId(pluginId, 'pluginId');
+    const refDir = this.pluginReferencesDir(safePluginId);
+    fs.mkdirSync(refDir, { recursive: true });
+
+    const webSources = this.readWebSources(safePluginId);
+    const normalizedUrl = input.url.trim();
+    const existingByUrlIdx = webSources.findIndex((item) => item.url === normalizedUrl);
+
+    let finalFilename: string;
+    if (existingByUrlIdx !== -1) {
+      finalFilename = webSources[existingByUrlIdx].filename;
+    } else {
+      const candidate = sanitizeWebSnapshotFilename(input.filename);
+      const takenNames = new Set<string>([
+        ...INTERNAL_REF_FILES,
+        ...webSources.map((w) => w.filename.toLowerCase()),
+      ]);
+      if (!takenNames.has(candidate.toLowerCase()) && !fs.existsSync(path.join(refDir, candidate))) {
+        finalFilename = candidate;
+      } else {
+        const ext = path.extname(candidate) || '.md';
+        const stem = candidate.slice(0, candidate.length - ext.length);
+        const suffix = crypto.randomBytes(2).toString('hex');
+        finalFilename = `${stem}-${suffix}${ext}`;
+      }
+    }
+
+    const diskPath = path.join(refDir, finalFilename);
+    if (!isPathInsideDir(diskPath, refDir)) {
+      throw new Error(`Invalid web snapshot filename: "${input.filename}"`);
+    }
+
+    const contentStr = String(input.content ?? '');
+    fs.writeFileSync(diskPath, contentStr, 'utf8');
+
+    const fetchedAt = new Date().toISOString();
+    const record: WebSourceMeta = {
+      id: existingByUrlIdx !== -1 ? webSources[existingByUrlIdx].id : generateId('web'),
+      filename: finalFilename,
+      url: normalizedUrl,
+      sourceKind: input.sourceKind,
+      fetchedAt,
+      ...(typeof input.pageCount === 'number' && Number.isFinite(input.pageCount)
+        ? { pageCount: input.pageCount }
+        : {}),
+    };
+
+    if (existingByUrlIdx !== -1) {
+      webSources[existingByUrlIdx] = record;
+    } else {
+      webSources.push(record);
+    }
+    writeJsonFile(this.pluginWebSourcesPath(safePluginId), webSources);
+
+    const disabledSet = this.readDisabledReferenceSet(safePluginId);
+    return {
+      id: record.id,
+      name: record.filename,
+      size: Buffer.byteLength(contentStr, 'utf8'),
+      ext: path.extname(record.filename).toLowerCase() || '.md',
+      source: 'web',
+      modifiedAt: record.fetchedAt,
+      enabled: !disabledSet.has(record.filename),
+      sourceUrl: record.url,
+      sourceKind: record.sourceKind,
+      ...(record.pageCount !== undefined ? { pageCount: record.pageCount } : {}),
+    };
+  }
+
+  setReferenceEnabled(pluginId: string, refName: string, enabled: boolean): ReferenceItem[] {
+    this.ensureDirs();
+    const safePluginId = assertSafeId(pluginId, 'pluginId');
+    const target = (refName || '').trim();
+    if (!target) {
+      return this.listReferences(safePluginId);
+    }
+
+    const refDir = this.pluginReferencesDir(safePluginId);
+    fs.mkdirSync(refDir, { recursive: true });
+
+    const disabledSet = this.readDisabledReferenceSet(safePluginId);
+    if (enabled) {
+      disabledSet.delete(target);
+    } else {
+      disabledSet.add(target);
+    }
+
+    writeJsonFile(this.pluginSourcesStatePath(safePluginId), {
+      disabledNames: Array.from(disabledSet).sort(),
+    });
+
+    return this.listReferences(safePluginId);
+  }
+
+  listLinkedReferences(pluginId: string): LinkedReference[] {
+    if (!SAFE_ID_RE.test(pluginId.trim())) return [];
+    const safePluginId = pluginId.trim();
+    const raw = readJsonFile<LinkedReference[]>(this.pluginReferencesLinksPath(safePluginId));
+    return Array.isArray(raw) ? raw : [];
+  }
+
+  addLinkedReference(pluginId: string, localPath: string): LinkedReference {
+    this.ensureDirs();
+    const safePluginId = assertSafeId(pluginId, 'pluginId');
+    if (typeof localPath !== 'string' || localPath.includes('\0')) {
+      throw new Error('Invalid localPath');
+    }
+    const cleaned = localPath.trim().replace(/^["']|["']$/g, '').trim();
+    if (!cleaned) {
+      throw new Error('localPath is required');
+    }
+
+    const resolved = path.resolve(cleaned);
+    if (!fs.existsSync(resolved)) {
+      throw new Error(`Local path not found: ${resolved}`);
+    }
+
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile() && !stat.isDirectory()) {
+      throw new Error(`Unsupported local path type: ${resolved}`);
+    }
+
+    const existing = this.listLinkedReferences(safePluginId);
+    const targetNorm = normalizePathForCompare(resolved);
+    const duplicate = existing.find(
+      (item) => normalizePathForCompare(item.localPath) === targetNorm,
+    );
+    if (duplicate) {
+      return duplicate;
+    }
+
+    const label = path.basename(resolved) || resolved;
+    const created: LinkedReference = {
+      id: generateId('link'),
+      label,
+      localPath: resolved,
+      kind: stat.isDirectory() ? 'directory' : 'file',
+      linkedAt: new Date().toISOString(),
+    };
+
+    existing.push(created);
+    writeJsonFile(this.pluginReferencesLinksPath(safePluginId), existing);
+    return created;
+  }
+
+  removeLinkedReference(pluginId: string, linkId: string): boolean {
+    if (!SAFE_ID_RE.test(pluginId.trim()) || !linkId.trim()) return false;
+    const safePluginId = pluginId.trim();
+    const existing = this.listLinkedReferences(safePluginId);
+    const next = existing.filter((item) => item.id !== linkId.trim());
+    if (next.length === existing.length) return false;
+    writeJsonFile(this.pluginReferencesLinksPath(safePluginId), next);
+    return true;
+  }
+
+  private scanLinkedDirectory(link: LinkedReference): ReferenceItem[] {
+    const rootDir = path.resolve(link.localPath);
+    if (!fs.existsSync(rootDir)) return [];
+
+    const results: ReferenceItem[] = [];
+    const walk = (currentDir: string, depth: number): void => {
+      if (results.length >= MAX_LINKED_DIR_FILES) return;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(currentDir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+
+      for (const entry of entries) {
+        if (results.length >= MAX_LINKED_DIR_FILES) return;
+        if (!entry.name || entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
+        const fullPath = path.join(currentDir, entry.name);
+
+        if (entry.isDirectory()) {
+          if (depth >= MAX_LINKED_DIR_DEPTH) continue;
+          if (SKIPPED_SCAN_DIRS.has(entry.name.toLowerCase())) continue;
+          if (!isRealPathInsideDir(fullPath, rootDir)) continue;
+          walk(fullPath, depth + 1);
+          continue;
+        }
+
+        if (!entry.isFile()) continue;
+        const ext = path.extname(entry.name).toLowerCase();
+        if (!SUPPORTED_LINKED_EXTS.has(ext)) continue;
+        if (!isRealPathInsideDir(fullPath, rootDir)) continue;
+
+        try {
+          const stat = fs.statSync(fullPath);
+          const relPosix = path.relative(rootDir, fullPath).split(path.sep).join('/');
+          results.push({
+            id: `${link.id}:${relPosix}`,
+            name: `${link.label}/${relPosix}`,
+            size: stat.size,
+            ext,
+            source: 'linked',
+            localPath: fullPath,
+            linkId: link.id,
+            modifiedAt: stat.mtime.toISOString(),
+            enabled: true,
+          });
+        } catch {
+          // Skip unreadable files gracefully.
+        }
+      }
+    };
+
+    walk(rootDir, 0);
+    return results;
+  }
+
+  listReferences(pluginId: string): ReferenceItem[] {
+    if (!SAFE_ID_RE.test(pluginId.trim())) return [];
+    const safePluginId = pluginId.trim();
+    const refDir = this.pluginReferencesDir(safePluginId);
+    const items: ReferenceItem[] = [];
+    const usedNames = new Set<string>();
+    const knownManagedFiles = new Set<string>(INTERNAL_REF_FILES);
+    const disabledSet = this.readDisabledReferenceSet(safePluginId);
+
+    const makeUniqueName = (candidate: string, disambiguator: string): string => {
+      if (!usedNames.has(candidate)) {
+        usedNames.add(candidate);
+        return candidate;
+      }
+      const ext = path.extname(candidate);
+      const stem = ext ? candidate.slice(0, -ext.length) : candidate;
+      const alt = `${stem} (${disambiguator})${ext}`;
+      usedNames.add(alt);
+      return alt;
+    };
+
+    // Track web snapshot filenames first so untracked raw scan doesn't misclassify them as uploaded
+    const webSources = this.readWebSources(safePluginId);
+    for (const ws of webSources) {
+      knownManagedFiles.add(ws.filename);
+    }
+
+    // 1. Uploaded files tracked in index.json
+    const uploadedEntries = readJsonFile<StoredReferenceEntry[]>(
+      this.pluginReferencesIndexPath(safePluginId),
+    );
+    if (Array.isArray(uploadedEntries)) {
+      for (const entry of uploadedEntries) {
+        knownManagedFiles.add(entry.storedName);
+        const diskPath = path.join(refDir, entry.storedName);
+        if (!fs.existsSync(diskPath)) continue;
+        let size = entry.sizeBytes;
+        let modifiedAt = entry.uploadedAt;
+        try {
+          const stat = fs.statSync(diskPath);
+          size = stat.size;
+          modifiedAt = stat.mtime.toISOString();
+        } catch {
+          // Keep metadata fallback.
+        }
+        const name = makeUniqueName(entry.filename, entry.id.slice(-4));
+        items.push({
+          id: entry.id,
+          name,
+          size,
+          ext: entry.ext,
+          source: 'uploaded',
+          modifiedAt,
+          enabled: !disabledSet.has(name),
+        });
+      }
+    }
+
+    // 2. Web snapshots tracked in _web_sources.json
+    for (const ws of webSources) {
+      const diskPath = path.join(refDir, ws.filename);
+      if (!fs.existsSync(diskPath)) continue;
+      let size = 0;
+      let modifiedAt = ws.fetchedAt;
+      try {
+        const stat = fs.statSync(diskPath);
+        if (!stat.isFile()) continue;
+        size = stat.size;
+        modifiedAt = ws.fetchedAt || stat.mtime.toISOString();
+      } catch {
+        continue;
+      }
+      const name = makeUniqueName(ws.filename, ws.id.slice(-4));
+      items.push({
+        id: ws.id,
+        name,
+        size,
+        ext: path.extname(ws.filename).toLowerCase() || '.md',
+        source: 'web',
+        modifiedAt,
+        enabled: !disabledSet.has(name),
+        sourceUrl: ws.url,
+        sourceKind: ws.sourceKind,
+        ...(ws.pageCount !== undefined ? { pageCount: ws.pageCount } : {}),
+      });
+    }
+
+    // Also pick up any untracked raw uploaded files dropped in vault/references/<pluginId>/ (excluding internal files)
+    if (fs.existsSync(refDir)) {
+      try {
+        const rawEntries = fs.readdirSync(refDir, { withFileTypes: true });
+        for (const dirent of rawEntries) {
+          if (!dirent.isFile() || dirent.isSymbolicLink()) continue;
+          if (
+            dirent.name.startsWith('.') ||
+            dirent.name.endsWith('.tmp') ||
+            knownManagedFiles.has(dirent.name) ||
+            INTERNAL_REF_FILES.has(dirent.name)
+          ) {
+            continue;
+          }
+          const fullPath = path.join(refDir, dirent.name);
+          const stat = fs.statSync(fullPath);
+          const name = makeUniqueName(dirent.name, 'raw');
+          items.push({
+            id: dirent.name,
+            name,
+            size: stat.size,
+            ext: path.extname(dirent.name).toLowerCase(),
+            source: 'uploaded',
+            modifiedAt: stat.mtime.toISOString(),
+            enabled: !disabledSet.has(name),
+          });
+        }
+      } catch {
+        // Ignore scan failure.
+      }
+    }
+
+    // 3. Zero-copy linked local files and directories from _links.json
+    const links = this.listLinkedReferences(safePluginId);
+    for (const link of links) {
+      if (!fs.existsSync(link.localPath)) continue;
+      if (link.kind === 'file') {
+        try {
+          const stat = fs.statSync(link.localPath);
+          if (!stat.isFile()) continue;
+          const name = makeUniqueName(link.label, link.id.slice(-4));
+          items.push({
+            id: link.id,
+            name,
+            size: stat.size,
+            ext: path.extname(link.localPath).toLowerCase(),
+            source: 'linked',
+            localPath: link.localPath,
+            linkId: link.id,
+            modifiedAt: stat.mtime.toISOString(),
+            enabled: !disabledSet.has(name),
+          });
+        } catch {
+          // Skip inaccessible file.
+        }
+      } else if (link.kind === 'directory') {
+        const scanned = this.scanLinkedDirectory(link);
+        for (const fileItem of scanned) {
+          fileItem.name = makeUniqueName(fileItem.name, link.id.slice(-4));
+          fileItem.enabled = !disabledSet.has(fileItem.name);
+          items.push(fileItem);
+        }
+      }
+    }
+
+    return items;
+  }
+
+  resolveReferenceFile(pluginId: string, refName: string): ResolvedReferenceFile | null {
+    if (!SAFE_ID_RE.test(pluginId.trim())) return null;
+    const safePluginId = pluginId.trim();
+    if (typeof refName !== 'string' || refName.includes('\0')) return null;
+    const rawQuery = refName.trim();
+    if (!rawQuery) return null;
+
+    // Block obvious traversal attempts and internal metadata files
+    const normalizedQuery = rawQuery.replace(/\\/g, '/');
+    const segments = normalizedQuery.split('/');
+    if (segments.some((seg) => seg === '..')) {
+      return null;
+    }
+    if (INTERNAL_REF_FILES.has(rawQuery) || INTERNAL_REF_FILES.has(path.basename(normalizedQuery))) {
+      return null;
+    }
+
+    const refDir = path.resolve(this.pluginReferencesDir(safePluginId));
+
+    // 1. Check uploaded files (tracked by index.json)
+    const uploadedEntries = readJsonFile<StoredReferenceEntry[]>(
+      this.pluginReferencesIndexPath(safePluginId),
+    );
+    if (Array.isArray(uploadedEntries)) {
+      const matched = uploadedEntries.find(
+        (e) => e.filename === rawQuery || e.id === rawQuery || e.storedName === rawQuery,
+      );
+      if (matched) {
+        const absPath = path.resolve(refDir, matched.storedName);
+        if (fs.existsSync(absPath) && isRealPathInsideDir(absPath, refDir)) {
+          return {
+            absPath,
+            name: matched.filename,
+            source: 'uploaded',
+          };
+        }
+      }
+    }
+
+    // 2. Check web snapshot files (tracked by _web_sources.json)
+    const webSources = this.readWebSources(safePluginId);
+    if (webSources.length > 0) {
+      const matchedWeb = webSources.find(
+        (w) => w.filename === rawQuery || w.id === rawQuery || w.url === rawQuery,
+      );
+      if (matchedWeb) {
+        const absPath = path.resolve(refDir, matchedWeb.filename);
+        if (fs.existsSync(absPath) && isRealPathInsideDir(absPath, refDir)) {
+          return {
+            absPath,
+            name: matchedWeb.filename,
+            source: 'web',
+          };
+        }
+      }
+    }
+
+    // 3. Safe single-segment raw uploaded file check (never internal files or symlinks escaping refDir)
+    if (
+      !normalizedQuery.includes('/') &&
+      !path.isAbsolute(rawQuery) &&
+      !rawQuery.startsWith('.') &&
+      !rawQuery.endsWith('.tmp') &&
+      !INTERNAL_REF_FILES.has(rawQuery)
+    ) {
+      const candidate = path.resolve(refDir, rawQuery);
+      if (fs.existsSync(candidate) && isRealPathInsideDir(candidate, refDir)) {
+        try {
+          if (fs.statSync(candidate).isFile()) {
+            return { absPath: candidate, name: rawQuery, source: 'uploaded' };
+          }
+        } catch {
+          // Ignore.
+        }
+      }
+    }
+
+    // 4. Check linked references (exact display name, id, linkId, and unambiguous basename)
+    const allRefs = this.listReferences(safePluginId);
+    const linkedRefs = allRefs.filter(
+      (item): item is ReferenceItem & { localPath: string } =>
+        item.source === 'linked' && typeof item.localPath === 'string',
+    );
+
+    const exactLinked = linkedRefs.find(
+      (item) =>
+        item.name === normalizedQuery ||
+        item.id === rawQuery ||
+        (item.linkId === rawQuery && !item.id?.includes(':')),
+    );
+
+    const lowerQuery = normalizedQuery.toLowerCase();
+    const ciLinked =
+      exactLinked ||
+      linkedRefs.find((item) => item.name.toLowerCase() === lowerQuery);
+
+    let chosen = ciLinked;
+    if (!chosen && !normalizedQuery.includes('/')) {
+      const basenameMatches = linkedRefs.filter(
+        (item) => path.basename(item.name).toLowerCase() === lowerQuery,
+      );
+      if (basenameMatches.length === 1) {
+        chosen = basenameMatches[0];
+      }
+    }
+
+    if (chosen && fs.existsSync(chosen.localPath)) {
+      try {
+        if (chosen.linkId) {
+          const parentLink = this.listLinkedReferences(safePluginId).find(
+            (l) => l.id === chosen.linkId,
+          );
+          if (parentLink?.kind === 'directory' && !isRealPathInsideDir(chosen.localPath, parentLink.localPath)) {
+            return null;
+          }
+        }
+        if (fs.statSync(chosen.localPath).isFile()) {
+          return {
+            absPath: chosen.localPath,
+            name: chosen.name,
+            source: 'linked',
+          };
+        }
+      } catch {
+        return null;
+      }
+    }
+
+    return null;
+  }
+
+  saveReferenceFile(pluginId: string, filename: string, data: Buffer): ReferenceFileSaved {
+    this.ensureDirs();
+    const safePluginId = assertSafeId(pluginId, 'pluginId');
+    const refDir = this.pluginReferencesDir(safePluginId);
+    fs.mkdirSync(refDir, { recursive: true });
+
+    const baseName = path
+      .basename(filename || 'reference.bin')
+      .replace(/[\r\n\0]/g, '')
+      .trim();
+    const cleanFilename = baseName || 'reference.bin';
+    const rawExt = path.extname(cleanFilename).toLowerCase();
+    const ext = SAFE_EXT_RE.test(rawExt) ? rawExt : '';
+
+    const id = generateId('ref');
+    const storedName = `${id}${ext}`;
+    const diskPath = path.join(refDir, storedName);
+    fs.writeFileSync(diskPath, data);
+
+    const uploadedAt = new Date().toISOString();
+    const entry: StoredReferenceEntry = {
+      id,
+      pluginId: safePluginId,
+      filename: cleanFilename,
+      ext,
+      sizeBytes: data.byteLength,
+      uploadedAt,
+      storedName,
+    };
+
+    const indexPath = this.pluginReferencesIndexPath(safePluginId);
+    const existing = readJsonFile<StoredReferenceEntry[]>(indexPath);
+    const list = Array.isArray(existing) ? existing : [];
+    list.push(entry);
+    writeJsonFile(indexPath, list);
+
+    return {
+      id: entry.id,
+      pluginId: entry.pluginId,
+      filename: entry.filename,
+      ext: entry.ext,
+      sizeBytes: entry.sizeBytes,
+      uploadedAt: entry.uploadedAt,
+      diskPath,
+    };
+  }
+
+  listReferenceFiles(pluginId: string): ReferenceFileMeta[] {
+    if (!SAFE_ID_RE.test(pluginId.trim())) return [];
+    const safePluginId = pluginId.trim();
+    const refDir = this.pluginReferencesDir(safePluginId);
+    const entries = readJsonFile<StoredReferenceEntry[]>(this.pluginReferencesIndexPath(safePluginId));
+    if (!Array.isArray(entries)) return [];
+
+    const results: ReferenceFileMeta[] = [];
+    for (const entry of entries) {
+      const diskPath = path.join(refDir, entry.storedName);
+      if (!fs.existsSync(diskPath)) continue;
+      results.push({
+        id: entry.id,
+        pluginId: entry.pluginId,
+        filename: entry.filename,
+        ext: entry.ext,
+        sizeBytes: entry.sizeBytes,
+        uploadedAt: entry.uploadedAt,
+      });
+    }
+    return results;
+  }
+
+  getReferenceFile(pluginId: string, fileId: string): ReferenceFileHandle | null {
+    if (!SAFE_ID_RE.test(pluginId.trim()) || !SAFE_ID_RE.test(fileId.trim())) return null;
+    const safePluginId = pluginId.trim();
+    const safeFileId = fileId.trim();
+    const refDir = this.pluginReferencesDir(safePluginId);
+    const entries = readJsonFile<StoredReferenceEntry[]>(this.pluginReferencesIndexPath(safePluginId));
+    if (!Array.isArray(entries)) return null;
+
+    const entry = entries.find((item) => item.id === safeFileId);
+    if (!entry) return null;
+    const diskPath = path.join(refDir, entry.storedName);
+    if (!fs.existsSync(diskPath)) return null;
+
+    return {
+      id: entry.id,
+      filename: entry.filename,
+      ext: entry.ext,
+      diskPath,
+    };
+  }
+
+  // -------------------- Custom Tools (vault/tools/) --------------------
+
+  private customToolJsonPath(id: string): string {
+    const safeId = assertSafeId(id, 'toolId');
+    return path.join(this.toolsDir, `${safeId}.json`);
+  }
+
+  getCustomToolScriptPath(id: string): string {
+    const safeId = assertSafeId(id, 'toolId');
+    return path.join(this.toolsDir, `${safeId}.py`);
+  }
+
+  listCustomTools(): CustomToolDefinition[] {
+    if (!fs.existsSync(this.toolsDir)) return [];
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(this.toolsDir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+
+    const tools: CustomToolDefinition[] = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.isSymbolicLink()) continue;
+      if (!entry.name.endsWith('.json') || entry.name.startsWith('.')) continue;
+      const fullPath = path.join(this.toolsDir, entry.name);
+      if (!isRealPathInsideDir(fullPath, this.toolsDir)) continue;
+      const parsed = readJsonFile<CustomToolDefinition>(fullPath);
+      if (
+        !parsed ||
+        typeof parsed.id !== 'string' ||
+        typeof parsed.name !== 'string' ||
+        typeof parsed.description !== 'string' ||
+        typeof parsed.scriptCode !== 'string'
+      ) {
+        continue;
+      }
+      tools.push({
+        id: parsed.id,
+        name: parsed.name,
+        description: parsed.description,
+        parametersSchema:
+          parsed.parametersSchema && typeof parsed.parametersSchema === 'object'
+            ? parsed.parametersSchema
+            : { type: 'object', properties: {} },
+        scriptCode: parsed.scriptCode,
+        ...(Array.isArray(parsed.allowedPaths)
+          ? { allowedPaths: parsed.allowedPaths.filter((p): p is string => typeof p === 'string') }
+          : {}),
+        enabled: parsed.enabled !== false,
+        approvedAt: parsed.approvedAt || parsed.createdAt || new Date().toISOString(),
+        createdAt: parsed.createdAt || parsed.approvedAt || new Date().toISOString(),
+        updatedAt: parsed.updatedAt || parsed.createdAt || new Date().toISOString(),
+      });
+    }
+
+    tools.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+    return tools;
+  }
+
+  getCustomTool(idOrName: string): CustomToolDefinition | null {
+    const query = (idOrName || '').trim();
+    if (!query || query.includes('\0')) return null;
+
+    if (SAFE_ID_RE.test(query)) {
+      const jsonPath = path.join(this.toolsDir, `${query}.json`);
+      if (fs.existsSync(jsonPath) && isRealPathInsideDir(jsonPath, this.toolsDir)) {
+        const parsed = readJsonFile<CustomToolDefinition>(jsonPath);
+        if (
+          parsed &&
+          typeof parsed.id === 'string' &&
+          typeof parsed.name === 'string' &&
+          typeof parsed.scriptCode === 'string'
+        ) {
+          return {
+            ...parsed,
+            enabled: parsed.enabled !== false,
+            parametersSchema:
+              parsed.parametersSchema && typeof parsed.parametersSchema === 'object'
+                ? parsed.parametersSchema
+                : { type: 'object', properties: {} },
+          };
+        }
+      }
+    }
+
+    return this.listCustomTools().find((t) => t.id === query || t.name === query) || null;
+  }
+
+  saveCustomTool(tool: CustomToolDefinition): CustomToolDefinition {
+    this.ensureDirs();
+    const safeId = assertSafeId(tool.id, 'tool.id');
+    const safeName = (tool.name || '').trim();
+    if (!SAFE_TOOL_NAME_RE.test(safeName)) {
+      throw new Error(`Invalid tool name: "${tool.name}"`);
+    }
+    if (typeof tool.scriptCode !== 'string' || !tool.scriptCode.trim()) {
+      throw new Error('tool.scriptCode is required');
+    }
+
+    const now = new Date().toISOString();
+    const normalized: CustomToolDefinition = {
+      id: safeId,
+      name: safeName,
+      description: String(tool.description || '').trim() || safeName,
+      parametersSchema:
+        tool.parametersSchema && typeof tool.parametersSchema === 'object'
+          ? tool.parametersSchema
+          : { type: 'object', properties: {} },
+      scriptCode: tool.scriptCode,
+      ...(Array.isArray(tool.allowedPaths)
+        ? { allowedPaths: tool.allowedPaths.filter((p): p is string => typeof p === 'string') }
+        : {}),
+      enabled: tool.enabled !== false,
+      approvedAt: tool.approvedAt || now,
+      createdAt: tool.createdAt || now,
+      updatedAt: now,
+    };
+
+    writeJsonFile(this.customToolJsonPath(safeId), normalized);
+    writeTextFileAtomic(this.getCustomToolScriptPath(safeId), normalized.scriptCode);
+    return normalized;
+  }
+
+  updateCustomTool(
+    id: string,
+    patch: Partial<
+      Pick<
+        CustomToolDefinition,
+        'enabled' | 'description' | 'scriptCode' | 'parametersSchema' | 'allowedPaths'
+      >
+    >,
+  ): CustomToolDefinition | null {
+    if (!SAFE_ID_RE.test((id || '').trim())) return null;
+    const existing = this.getCustomTool(id.trim());
+    if (!existing || existing.id !== id.trim()) return null;
+
+    const updated: CustomToolDefinition = {
+      ...existing,
+      ...(typeof patch.enabled === 'boolean' ? { enabled: patch.enabled } : {}),
+      ...(typeof patch.description === 'string' && patch.description.trim()
+        ? { description: patch.description.trim() }
+        : {}),
+      ...(typeof patch.scriptCode === 'string' && patch.scriptCode.trim()
+        ? { scriptCode: patch.scriptCode }
+        : {}),
+      ...(patch.parametersSchema && typeof patch.parametersSchema === 'object'
+        ? { parametersSchema: patch.parametersSchema }
+        : {}),
+      ...(Array.isArray(patch.allowedPaths)
+        ? { allowedPaths: patch.allowedPaths.filter((p): p is string => typeof p === 'string') }
+        : {}),
+      id: existing.id,
+      name: existing.name,
+      createdAt: existing.createdAt,
+      approvedAt: existing.approvedAt,
+      updatedAt: new Date().toISOString(),
+    };
+
+    writeJsonFile(this.customToolJsonPath(updated.id), updated);
+    if (patch.scriptCode !== undefined || !fs.existsSync(this.getCustomToolScriptPath(updated.id))) {
+      writeTextFileAtomic(this.getCustomToolScriptPath(updated.id), updated.scriptCode);
+    }
+    return updated;
+  }
+
+  deleteCustomTool(id: string): boolean {
+    if (!SAFE_ID_RE.test((id || '').trim())) return false;
+    const safeId = id.trim();
+    const jsonPath = this.customToolJsonPath(safeId);
+    const pyPath = this.getCustomToolScriptPath(safeId);
+    if (!fs.existsSync(jsonPath)) return false;
+
+    try {
+      fs.unlinkSync(jsonPath);
+    } catch {
+      return false;
+    }
+    try {
+      if (fs.existsSync(pyPath)) fs.unlinkSync(pyPath);
+    } catch {
+      // Ignore optional .py cleanup error.
+    }
+    return true;
+  }
+
+  // -------------------- Settings --------------------
+
+  generateRemoteAccessToken(): string {
+    const token = crypto.randomBytes(24).toString('base64url');
+    const current = this.getSettings();
+    this.updateSettings({
+      remoteAccess: {
+        enabled: current.remoteAccess?.enabled ?? false,
+        publicUrl: current.remoteAccess?.publicUrl ?? '',
+        accessToken: token,
+      },
+    });
+    return token;
+  }
+
+  private getOcApiKey(): string {
+    return (process.env.oc_api || process.env.OC_API || '').trim();
+  }
+
+  private buildDefaultSettings(): AppSettings {
+    const ocApi = this.getOcApiKey();
+    const deepseekKey = process.env.DEEPSEEK_API_KEY?.trim() || '';
+    const deepseekBaseUrl =
+      process.env.DEEPSEEK_BASE_URL?.trim() || 'https://api.deepseek.com/v1';
+    const primaryModel = process.env.DEEPSEEK_PRIMARY_MODEL?.trim() || 'deepseek-chat';
+    const reasonerModel = process.env.DEEPSEEK_REASONER_MODEL?.trim() || 'deepseek-reasoner';
+
+    const useOcDefault = Boolean(ocApi);
+    const ocBaseUrl = process.env.OC_BASE_URL?.trim() || OPENCODE_DEFAULT_BASE_URL;
+    const ocPrimaryModel = process.env.OC_PRIMARY_MODEL?.trim() || 'deepseek-v4.1-flash';
+    const ocReasonerModel = process.env.OC_REASONER_MODEL?.trim() || 'deepseek-v4-pro';
+
+    const visionProviderRaw = process.env.VISION_PROVIDER?.trim();
+    const visionProvider: ProviderKind = isProviderKind(visionProviderRaw)
+      ? visionProviderRaw
+      : 'openai-compatible';
+    const visionApiKey = process.env.VISION_API_KEY?.trim() || '';
+    const visionBaseUrl = process.env.VISION_BASE_URL?.trim() || '';
+    const visionModel = process.env.VISION_MODEL?.trim() || '';
+
+    const transcriptionProviderRaw = process.env.TRANSCRIPTION_PROVIDER?.trim();
+    const transcriptionProvider: TranscriptionConfig['provider'] = isTranscriptionProvider(
+      transcriptionProviderRaw,
+    )
+      ? transcriptionProviderRaw
+      : 'openai-compatible';
+    const transcriptionApiKey = process.env.TRANSCRIPTION_API_KEY?.trim() || '';
+    const transcriptionBaseUrl =
+      process.env.TRANSCRIPTION_BASE_URL?.trim() || 'https://api.openai.com/v1';
+    const transcriptionModel = process.env.TRANSCRIPTION_MODEL?.trim() || 'whisper-1';
+
+    const remoteToken = process.env.MARKLOOP_REMOTE_TOKEN?.trim() || '';
+    const remotePublicUrl = process.env.MARKLOOP_PUBLIC_URL?.trim() || '';
+
+    return {
+      theme: 'sketch-light',
+      primary: useOcDefault
+        ? {
+            provider: 'openai-compatible',
+            apiKey: ocApi,
+            baseUrl: ocBaseUrl,
+            model: ocPrimaryModel,
+          }
+        : {
+            provider: 'deepseek',
+            apiKey: deepseekKey,
+            baseUrl: deepseekBaseUrl,
+            model: primaryModel,
+          },
+      reasoner: useOcDefault
+        ? {
+            enabled: false,
+            provider: 'openai-compatible',
+            apiKey: ocApi,
+            baseUrl: ocBaseUrl,
+            model: ocReasonerModel,
+          }
+        : {
+            enabled: false,
+            provider: 'deepseek',
+            apiKey: deepseekKey,
+            baseUrl: deepseekBaseUrl,
+            model: reasonerModel,
+          },
+      vision: {
+        enabled: Boolean(visionApiKey && visionModel),
+        provider: visionProvider,
+        apiKey: visionApiKey,
+        baseUrl: visionBaseUrl,
+        model: visionModel,
+      },
+      transcription: {
+        enabled: Boolean(transcriptionApiKey && transcriptionModel),
+        provider: transcriptionProvider,
+        apiKey: transcriptionApiKey,
+        baseUrl: transcriptionBaseUrl,
+        model: transcriptionModel,
+      },
+      remoteAccess: {
+        enabled: Boolean(remoteToken),
+        publicUrl: remotePublicUrl,
+        accessToken: remoteToken,
+      },
+      compactionThresholdPct: 75,
+      maxContextTokens: DEFAULT_MAX_CONTEXT_TOKENS,
+      permissionGateEnabled: true,
+    };
+  }
+
+  getSettings(): AppSettings {
+    const defaults = this.buildDefaultSettings();
+    const stored = readJsonFile<StoredSettings>(this.settingsFile);
+    if (!stored) return defaults;
+
+    const cleared = stored._cleared || {};
+    const ocApi = this.getOcApiKey();
+
+    const storedPrimaryKey = stored.primary?.apiKey?.trim() || '';
+    const storedReasonerKey = stored.reasoner?.apiKey?.trim() || '';
+    const storedVisionKey = stored.vision?.apiKey?.trim() || '';
+    const storedTranscriptionKey = stored.transcription?.apiKey?.trim() || '';
+    const storedRemoteToken = stored.remoteAccess?.accessToken?.trim() || '';
+
+    const primaryUsesEnvFallback = !storedPrimaryKey && !cleared.primary;
+    const shouldUpgradePrimaryToOc =
+      primaryUsesEnvFallback &&
+      Boolean(ocApi) &&
+      (!stored.primary?.provider ||
+        (stored.primary.provider === 'deepseek' &&
+          (!stored.primary.baseUrl || stored.primary.baseUrl.includes('deepseek.com'))));
+
+    const primaryProvider = shouldUpgradePrimaryToOc
+      ? defaults.primary.provider
+      : isProviderKind(stored.primary?.provider)
+        ? stored.primary.provider
+        : defaults.primary.provider;
+    const primaryBaseUrl = shouldUpgradePrimaryToOc
+      ? defaults.primary.baseUrl
+      : stored.primary?.baseUrl?.trim() || defaults.primary.baseUrl;
+    const primaryApiKey = cleared.primary
+      ? ''
+      : storedPrimaryKey || defaults.primary.apiKey;
+
+    const reasonerUsesEnvFallback = !storedReasonerKey && !cleared.reasoner;
+    const shouldUpgradeReasonerToOc =
+      reasonerUsesEnvFallback &&
+      Boolean(ocApi) &&
+      (!stored.reasoner?.provider ||
+        (stored.reasoner.provider === 'deepseek' &&
+          (!stored.reasoner.baseUrl || stored.reasoner.baseUrl.includes('deepseek.com'))));
+
+    const reasonerProvider = shouldUpgradeReasonerToOc
+      ? defaults.reasoner.provider
+      : isProviderKind(stored.reasoner?.provider)
+        ? stored.reasoner.provider
+        : defaults.reasoner.provider;
+    const reasonerBaseUrl = shouldUpgradeReasonerToOc
+      ? defaults.reasoner.baseUrl
+      : stored.reasoner?.baseUrl?.trim() || defaults.reasoner.baseUrl;
+    let reasonerApiKey = cleared.reasoner
+      ? ''
+      : storedReasonerKey || defaults.reasoner.apiKey;
+
+    if (
+      !reasonerApiKey &&
+      !cleared.reasoner &&
+      primaryApiKey &&
+      reasonerProvider === primaryProvider &&
+      (primaryProvider === 'deepseek' || reasonerBaseUrl === primaryBaseUrl)
+    ) {
+      reasonerApiKey = primaryApiKey;
+    }
+
+    const visionProvider = isProviderKind(stored.vision?.provider)
+      ? stored.vision.provider
+      : defaults.vision.provider;
+    const visionApiKey = cleared.vision
+      ? ''
+      : storedVisionKey || defaults.vision.apiKey;
+
+    const defaultTranscription = defaults.transcription!;
+    const transcriptionProvider: TranscriptionConfig['provider'] = isTranscriptionProvider(
+      stored.transcription?.provider,
+    )
+      ? stored.transcription.provider
+      : defaultTranscription.provider;
+    const transcriptionApiKey = cleared.transcription
+      ? ''
+      : storedTranscriptionKey || defaultTranscription.apiKey;
+
+    const defaultRemote = defaults.remoteAccess!;
+    const remoteAccessToken = cleared.remoteAccess
+      ? ''
+      : storedRemoteToken || defaultRemote.accessToken;
+
+    return {
+      theme: stored.theme === 'chalk-dark' ? 'chalk-dark' : 'sketch-light',
+      primary: {
+        provider: primaryProvider,
+        apiKey: primaryApiKey,
+        baseUrl: primaryBaseUrl,
+        model:
+          shouldUpgradePrimaryToOc &&
+          (!stored.primary?.model?.trim() || stored.primary.model.trim() === 'deepseek-chat')
+            ? defaults.primary.model
+            : stored.primary?.model?.trim() || defaults.primary.model,
+      },
+      reasoner: {
+        enabled:
+          typeof stored.reasoner?.enabled === 'boolean' ? stored.reasoner.enabled : false,
+        provider: reasonerProvider,
+        apiKey: reasonerApiKey,
+        baseUrl: reasonerBaseUrl,
+        model:
+          shouldUpgradeReasonerToOc &&
+          (!stored.reasoner?.model?.trim() || stored.reasoner.model.trim() === 'deepseek-reasoner')
+            ? defaults.reasoner.model
+            : stored.reasoner?.model?.trim() || defaults.reasoner.model,
+      },
+      vision: {
+        enabled:
+          typeof stored.vision?.enabled === 'boolean'
+            ? stored.vision.enabled
+            : defaults.vision.enabled,
+        provider: visionProvider,
+        apiKey: visionApiKey,
+        baseUrl: stored.vision?.baseUrl ?? defaults.vision.baseUrl,
+        model: stored.vision?.model ?? defaults.vision.model,
+      },
+      transcription: {
+        enabled:
+          typeof stored.transcription?.enabled === 'boolean'
+            ? stored.transcription.enabled
+            : defaultTranscription.enabled,
+        provider: transcriptionProvider,
+        apiKey: transcriptionApiKey,
+        baseUrl: stored.transcription?.baseUrl ?? defaultTranscription.baseUrl,
+        model: stored.transcription?.model ?? defaultTranscription.model,
+      },
+      remoteAccess: {
+        enabled:
+          typeof stored.remoteAccess?.enabled === 'boolean'
+            ? stored.remoteAccess.enabled
+            : defaultRemote.enabled,
+        publicUrl: (stored.remoteAccess?.publicUrl ?? defaultRemote.publicUrl).trim(),
+        accessToken: remoteAccessToken,
+      },
+      compactionThresholdPct:
+        typeof stored.compactionThresholdPct === 'number' &&
+        Number.isFinite(stored.compactionThresholdPct)
+          ? Math.min(95, Math.max(30, stored.compactionThresholdPct))
+          : defaults.compactionThresholdPct,
+      maxContextTokens:
+        typeof stored.maxContextTokens === 'number' && Number.isFinite(stored.maxContextTokens)
+          ? Math.min(MAX_CONTEXT_TOKENS_CAP, Math.max(4000, Math.round(stored.maxContextTokens)))
+          : defaults.maxContextTokens,
+      permissionGateEnabled:
+        typeof stored.permissionGateEnabled === 'boolean'
+          ? stored.permissionGateEnabled
+          : defaults.permissionGateEnabled,
+      ...(typeof stored.primaryModelContextLimit === 'number' &&
+      Number.isFinite(stored.primaryModelContextLimit) &&
+      stored.primaryModelContextLimit > 0
+        ? {
+            primaryModelContextLimit: Math.min(
+              MAX_CONTEXT_TOKENS_CAP,
+              Math.max(4000, Math.round(stored.primaryModelContextLimit)),
+            ),
+          }
+        : {}),
+      ...(typeof stored.primarySupportsVision === 'boolean'
+        ? { primarySupportsVision: stored.primarySupportsVision }
+        : {}),
+      ...(isContextBudgetMode(stored.contextBudgetMode)
+        ? { contextBudgetMode: stored.contextBudgetMode }
+        : {}),
+      ...(typeof stored.strictSourceGrounding === 'boolean'
+        ? { strictSourceGrounding: stored.strictSourceGrounding }
+        : {}),
+    };
+  }
+
+  getPublicSettings(): PublicSettings {
+    const s = this.getSettings();
+    const primaryMask = maskApiKey(s.primary.apiKey);
+    const reasonerMask = maskApiKey(s.reasoner.apiKey);
+    const visionMask = maskApiKey(s.vision.apiKey);
+    const transcriptionCfg = s.transcription!;
+    const transcriptionMask = maskApiKey(transcriptionCfg.apiKey);
+    const remoteCfg = s.remoteAccess!;
+    const remoteMask = maskApiKey(remoteCfg.accessToken);
+
+    return {
+      theme: s.theme,
+      primary: {
+        provider: s.primary.provider,
+        baseUrl: s.primary.baseUrl,
+        model: s.primary.model,
+        ...primaryMask,
+      },
+      reasoner: {
+        enabled: Boolean(s.reasoner.enabled),
+        provider: s.reasoner.provider,
+        baseUrl: s.reasoner.baseUrl,
+        model: s.reasoner.model,
+        ...reasonerMask,
+      },
+      vision: {
+        enabled: s.vision.enabled,
+        provider: s.vision.provider,
+        baseUrl: s.vision.baseUrl,
+        model: s.vision.model,
+        ...visionMask,
+      },
+      transcription: {
+        enabled: transcriptionCfg.enabled,
+        provider: transcriptionCfg.provider,
+        baseUrl: transcriptionCfg.baseUrl,
+        model: transcriptionCfg.model,
+        ...transcriptionMask,
+      },
+      remoteAccess: {
+        enabled: remoteCfg.enabled,
+        publicUrl: remoteCfg.publicUrl,
+        hasAccessToken: remoteMask.hasApiKey,
+        accessTokenMasked: remoteMask.apiKeyMasked,
+      },
+      compactionThresholdPct: s.compactionThresholdPct,
+      maxContextTokens: s.maxContextTokens,
+      permissionGateEnabled: s.permissionGateEnabled,
+      ...(s.primaryModelContextLimit !== undefined
+        ? { primaryModelContextLimit: s.primaryModelContextLimit }
+        : {}),
+      ...(s.primarySupportsVision !== undefined
+        ? { primarySupportsVision: s.primarySupportsVision }
+        : {}),
+      ...(s.contextBudgetMode !== undefined ? { contextBudgetMode: s.contextBudgetMode } : {}),
+      ...(s.strictSourceGrounding !== undefined
+        ? { strictSourceGrounding: s.strictSourceGrounding }
+        : {}),
+    };
+  }
+
+  updateSettings(patch: Partial<AppSettings>): PublicSettings {
+    this.ensureDirs();
+    const current = this.getSettings();
+    const prevStored = readJsonFile<StoredSettings>(this.settingsFile);
+    const cleared = { ...(prevStored?._cleared || {}) };
+    const typedPatch = patch as SettingsPatch;
+
+    const mergeEndpoint = (
+      existing: ModelEndpointConfig,
+      prevStoredKey: string,
+      incoming: EndpointPatch | undefined,
+      slot: 'primary' | 'reasoner' | 'vision',
+    ): ModelEndpointConfig => {
+      if (!incoming) {
+        return {
+          ...existing,
+          apiKey: prevStoredKey,
+        };
+      }
+      const explicitlyCleared =
+        incoming.clearApiKey === true ||
+        incoming.apiKey === CLEAR_KEY_SENTINEL ||
+        (incoming.apiKey as unknown) === null;
+
+      let nextApiKey = prevStoredKey;
+      if (explicitlyCleared) {
+        nextApiKey = '';
+        cleared[slot] = true;
+      } else if (
+        typeof incoming.apiKey === 'string' &&
+        incoming.apiKey.trim().length > 0 &&
+        !incoming.apiKey.includes('****')
+      ) {
+        nextApiKey = incoming.apiKey.trim();
+        cleared[slot] = false;
+      }
+
+      return {
+        provider: isProviderKind(incoming.provider) ? incoming.provider : existing.provider,
+        apiKey: nextApiKey,
+        baseUrl:
+          typeof incoming.baseUrl === 'string'
+            ? incoming.baseUrl.trim()
+            : existing.baseUrl,
+        model:
+          typeof incoming.model === 'string' ? incoming.model.trim() : existing.model,
+      };
+    };
+
+    const nextPrimary = mergeEndpoint(
+      current.primary,
+      prevStored?.primary?.apiKey?.trim() || '',
+      typedPatch.primary,
+      'primary',
+    );
+    const nextReasoner = mergeEndpoint(
+      current.reasoner,
+      prevStored?.reasoner?.apiKey?.trim() || '',
+      typedPatch.reasoner,
+      'reasoner',
+    );
+    const nextVisionBase = mergeEndpoint(
+      current.vision,
+      prevStored?.vision?.apiKey?.trim() || '',
+      typedPatch.vision,
+      'vision',
+    );
+
+    const curTranscription = current.transcription!;
+    const prevTranscriptionKey = prevStored?.transcription?.apiKey?.trim() || '';
+    const incTranscription = typedPatch.transcription;
+    let nextTranscriptionKey = prevTranscriptionKey;
+    if (incTranscription) {
+      const clearT =
+        incTranscription.clearApiKey === true ||
+        incTranscription.apiKey === CLEAR_KEY_SENTINEL ||
+        (incTranscription.apiKey as unknown) === null;
+      if (clearT) {
+        nextTranscriptionKey = '';
+        cleared.transcription = true;
+      } else if (
+        typeof incTranscription.apiKey === 'string' &&
+        incTranscription.apiKey.trim().length > 0 &&
+        !incTranscription.apiKey.includes('****')
+      ) {
+        nextTranscriptionKey = incTranscription.apiKey.trim();
+        cleared.transcription = false;
+      }
+    }
+    const nextTranscription: TranscriptionConfig = {
+      enabled:
+        typeof incTranscription?.enabled === 'boolean'
+          ? incTranscription.enabled
+          : curTranscription.enabled,
+      provider: isTranscriptionProvider(incTranscription?.provider)
+        ? incTranscription.provider
+        : curTranscription.provider,
+      apiKey: nextTranscriptionKey,
+      baseUrl:
+        typeof incTranscription?.baseUrl === 'string'
+          ? incTranscription.baseUrl.trim()
+          : curTranscription.baseUrl,
+      model:
+        typeof incTranscription?.model === 'string'
+          ? incTranscription.model.trim()
+          : curTranscription.model,
+    };
+
+    const curRemote = current.remoteAccess!;
+    const prevRemoteToken = prevStored?.remoteAccess?.accessToken?.trim() || '';
+    const incRemote = typedPatch.remoteAccess;
+    let nextRemoteToken = prevRemoteToken;
+    if (incRemote) {
+      const clearR =
+        incRemote.clearAccessToken === true ||
+        incRemote.accessToken === CLEAR_KEY_SENTINEL ||
+        (incRemote.accessToken as unknown) === null;
+      if (clearR) {
+        nextRemoteToken = '';
+        cleared.remoteAccess = true;
+      } else if (
+        typeof incRemote.accessToken === 'string' &&
+        incRemote.accessToken.trim().length > 0 &&
+        !incRemote.accessToken.includes('****')
+      ) {
+        nextRemoteToken = incRemote.accessToken.trim();
+        cleared.remoteAccess = false;
+      }
+    }
+    const nextRemoteAccess: RemoteAccessConfig = {
+      enabled:
+        typeof incRemote?.enabled === 'boolean' ? incRemote.enabled : curRemote.enabled,
+      publicUrl:
+        typeof incRemote?.publicUrl === 'string'
+          ? incRemote.publicUrl.trim()
+          : curRemote.publicUrl,
+      accessToken: nextRemoteToken,
+    };
+
+    const nextStored: StoredSettings = {
+      theme:
+        typedPatch.theme === 'chalk-dark' || typedPatch.theme === 'sketch-light'
+          ? typedPatch.theme
+          : current.theme,
+      primary: nextPrimary,
+      reasoner: {
+        ...nextReasoner,
+        enabled:
+          typeof typedPatch.reasoner?.enabled === 'boolean'
+            ? typedPatch.reasoner.enabled
+            : Boolean(current.reasoner.enabled),
+      },
+      vision: {
+        ...nextVisionBase,
+        enabled:
+          typeof typedPatch.vision?.enabled === 'boolean'
+            ? typedPatch.vision.enabled
+            : current.vision.enabled,
+      },
+      transcription: nextTranscription,
+      remoteAccess: nextRemoteAccess,
+      compactionThresholdPct:
+        typeof typedPatch.compactionThresholdPct === 'number' &&
+        Number.isFinite(typedPatch.compactionThresholdPct)
+          ? Math.min(95, Math.max(30, typedPatch.compactionThresholdPct))
+          : current.compactionThresholdPct,
+      maxContextTokens:
+        typeof typedPatch.maxContextTokens === 'number' &&
+        Number.isFinite(typedPatch.maxContextTokens)
+          ? Math.min(
+              MAX_CONTEXT_TOKENS_CAP,
+              Math.max(4000, Math.round(typedPatch.maxContextTokens)),
+            )
+          : current.maxContextTokens,
+      permissionGateEnabled:
+        typeof typedPatch.permissionGateEnabled === 'boolean'
+          ? typedPatch.permissionGateEnabled
+          : current.permissionGateEnabled,
+      ...(typeof typedPatch.primaryModelContextLimit === 'number' &&
+      Number.isFinite(typedPatch.primaryModelContextLimit) &&
+      typedPatch.primaryModelContextLimit > 0
+        ? {
+            primaryModelContextLimit: Math.min(
+              MAX_CONTEXT_TOKENS_CAP,
+              Math.max(4000, Math.round(typedPatch.primaryModelContextLimit)),
+            ),
+          }
+        : current.primaryModelContextLimit !== undefined
+          ? { primaryModelContextLimit: current.primaryModelContextLimit }
+          : {}),
+      ...(typeof typedPatch.primarySupportsVision === 'boolean'
+        ? { primarySupportsVision: typedPatch.primarySupportsVision }
+        : current.primarySupportsVision !== undefined
+          ? { primarySupportsVision: current.primarySupportsVision }
+          : {}),
+      ...(isContextBudgetMode(typedPatch.contextBudgetMode)
+        ? { contextBudgetMode: typedPatch.contextBudgetMode }
+        : current.contextBudgetMode !== undefined
+          ? { contextBudgetMode: current.contextBudgetMode }
+          : {}),
+      ...(typeof typedPatch.strictSourceGrounding === 'boolean'
+        ? { strictSourceGrounding: typedPatch.strictSourceGrounding }
+        : current.strictSourceGrounding !== undefined
+          ? { strictSourceGrounding: current.strictSourceGrounding }
+          : {}),
+      _cleared: cleared,
+    };
+
+    writeJsonFile(this.settingsFile, nextStored);
+    return this.getPublicSettings();
+  }
+}
+
+export function createVaultStore(dirOrOptions?: string | VaultStoreOptions): VaultStore {
+  return new VaultStore(dirOrOptions);
+}
+
+export const vaultStore = createVaultStore();

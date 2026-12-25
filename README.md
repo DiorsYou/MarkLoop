@@ -27,7 +27,7 @@ A local-first personal learning workspace and desktop app with an integrated AI 
 
 - **Subject Workspaces & Resizable Card Grid**
   - Organize study materials by subject inside a resizable 3-column workbench: reading/interactive view on the left, AI assistant in the middle, and a flexible card grid on the right.
-  - Cards support Markdown with inline highlighter marks, sandboxed interactive HTML widgets (with persistent local state), and video companion notes.
+  - Cards support Markdown with inline highlighter marks, interactive HTML cards (with persistent local state), and video companion notes.
   - Adjust card grid sizes (`1×1`, `2×1`, `1×2`, `2×2`), rotate card orientation (`R` while dragging), pin important cards in place (preventing accidental moves or deletion), drag to reorder, and tidy empty grid gaps with one click.
 
 - **Local Multimedia & Online Reference Library**
@@ -49,7 +49,7 @@ A local-first personal learning workspace and desktop app with an integrated AI 
 - **Plans, Sticky Notes, Spaced Repetition & Remote Access**
   - Home screen includes a freeform AI command bar (`Ctrl+K`), daily checklist, and sticky notes that can be pinned, linked directly to any workspace or card, or popped out into always-on-top desktop windows.
   - Built-in spaced repetition review scheduling powered by FSRS.
-  - Runs in the browser, as a standalone Windows Electron desktop app (including portable mode with all data stored beside the executable), over your local Wi-Fi network via QR code, or through a reverse proxy / tunnel (such as Cloudflare Tunnel) protected by a remote access token.
+  - Runs in the browser, as a standalone Windows Electron desktop app (including portable mode with all data stored beside the executable), over local Wi-Fi via QR code, or remotely over your own external URL (e.g., Tailscale, Cloudflare Tunnel, or a reverse proxy) protected by an access password.
 
 ## Project Structure
 

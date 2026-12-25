@@ -264,11 +264,13 @@ const agentChatSchema = z.object({
   interruptedPreviousText: z.string().optional(),
   enabledRefNames: z.array(z.string()).optional(),
   strictGrounding: z.boolean().optional(),
+  reasoningEffort: z.enum(['low', 'medium', 'high']).optional(),
 });
 
 const osCommandSchema = z.object({
   message: z.string().min(1),
   mode: z.enum(['auto', 'reasoner']).optional().default('auto'),
+  reasoningEffort: z.enum(['low', 'medium', 'high']).optional(),
   stickyId: z.string().min(1).optional(),
   pluginId: z.string().min(1).optional(),
   cardId: z.string().min(1).optional(),

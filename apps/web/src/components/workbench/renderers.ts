@@ -47,8 +47,8 @@ const cardRendererMetaMap: Record<string, CardRendererMeta> = {
   },
   'interactive-html': {
     kind: 'interactive-html',
-    label: '活沙盒',
-    shortLabel: '活沙盒',
+    label: '互动卡片',
+    shortLabel: '互动卡',
     badgeFill: 'fill-mint',
     icon: Layers,
   },

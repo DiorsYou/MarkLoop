@@ -315,7 +315,7 @@ export function App() {
   const [stickyPopoverOpen, setStickyPopoverOpen] = useState(false);
   const [stickyFilter, setStickyFilter] = useState<'pinned' | 'all'>('pinned');
   const [authGateOpen, setAuthGateOpen] = useState(false);
-  const [authGateMessage, setAuthGateMessage] = useState('请输入电脑端设置的远程访问口令以继续使用');
+  const [authGateMessage, setAuthGateMessage] = useState('请输入电脑端设置的访问密码以继续使用');
   const [authTokenInput, setAuthTokenInput] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -324,7 +324,7 @@ export function App() {
     const onAuthRequired = (ev: Event) => {
       const detail = (ev as CustomEvent<{ message?: string }>).detail;
       setAuthGateMessage(
-        detail?.message || '当前通过远程地址访问，请输入你在电脑端设置的访问口令',
+        detail?.message || '当前从外部地址访问，请输入电脑端设置的访问密码',
       );
       setAuthGateOpen(true);
     };
@@ -341,7 +341,7 @@ export function App() {
     try {
       const res = await verifyRemoteToken(cleaned);
       if (!res.ok) {
-        setAuthError(res.error || '口令不正确，请检查后重试');
+        setAuthError(res.error || '密码不正确，请检查后重试');
         return;
       }
       setStoredRemoteToken(cleaned);
@@ -727,7 +727,7 @@ export function App() {
                   <Lock className="w-5 h-5 stroke-[2.5]" />
                 </span>
                 <div>
-                  <h2 className="text-base font-black tracking-tight">远程访问口令验证</h2>
+                  <h2 className="text-base font-black tracking-tight">外出访问密码验证</h2>
                   <p className="text-xs font-bold text-[var(--ink-soft)]">{authGateMessage}</p>
                 </div>
               </div>
@@ -738,7 +738,7 @@ export function App() {
                   autoFocus
                   value={authTokenInput}
                   onChange={(e) => setAuthTokenInput(e.target.value)}
-                  placeholder="粘贴或输入远程访问口令..."
+                  placeholder="输入访问密码..."
                   className="ink-input w-full px-3 py-2 text-sm"
                 />
 
@@ -749,7 +749,7 @@ export function App() {
                 )}
 
                 <p className="text-[11px] font-bold text-[var(--ink-muted)]">
-                  口令保存在当前浏览器本地存储中；如需查看或重置，请在电脑端打开「设置 → 远程访问与手机连接」。
+                  密码保存在当前浏览器本地；如需查看或重置，请在电脑端打开「设置 → 手机与外出连接」。
                 </p>
 
                 <div className="flex items-center justify-end gap-2">

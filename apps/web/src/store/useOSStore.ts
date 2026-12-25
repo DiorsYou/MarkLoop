@@ -121,8 +121,8 @@ const DEFAULT_SKILLS: LearningSkillDefinition[] = [
   {
     id: 'builtin-deep',
     command: '/deep',
-    name: 'R1 深度推演',
-    description: '调用 Reasoner 深度模型做严谨推导、边界条件与复杂度证明',
+    name: '深度思考推演',
+    description: '进入深度思考模式，做严谨推导、边界条件与复杂度证明',
     category: 'analyze',
     preferredMode: 'reasoner',
     promptTemplate:
@@ -446,6 +446,7 @@ export interface OSStoreState {
     mentionedStickyIds?: string[];
     enabledRefNames?: string[];
     strictGrounding?: boolean;
+    reasoningEffort?: 'low' | 'medium' | 'high';
   }) => Promise<void>;
   addCard: (
     pluginId: string,
@@ -878,7 +879,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         osCommandState: {
           ...s.osCommandState,
           running: false,
-          error: err instanceof Error ? err.message : 'OS Harness 执行中断',
+          error: err instanceof Error ? err.message : '指令执行中断',
         },
       }));
     } finally {
@@ -1014,6 +1015,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
             opts.enabledRefNames !== undefined ? opts.enabledRefNames : undefined,
           strictGrounding:
             typeof opts.strictGrounding === 'boolean' ? opts.strictGrounding : undefined,
+          reasoningEffort: opts.reasoningEffort,
           interruptedPreviousText,
         },
         {

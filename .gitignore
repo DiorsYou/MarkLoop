@@ -1,8 +1,9 @@
 node_modules/
 dist/
 .tmp/
-vault/
-samples/
+/vault/
+/apps/server/vault/
+/samples/
 .env
 .env.*
 !.env.example

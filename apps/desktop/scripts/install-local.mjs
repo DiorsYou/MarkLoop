@@ -44,6 +44,28 @@ if (!targetDir) {
 
 fs.mkdirSync(targetDir, { recursive: true });
 
+// Pre-flight lock check BEFORE deleting any file so an active window never leaves a half-deleted install
+const lockProbes = [
+  path.join(targetDir, '圈圈划划.exe'),
+  path.join(targetDir, 'd3dcompiler_47.dll'),
+  path.join(targetDir, 'resources', 'app.asar'),
+];
+for (const probePath of lockProbes) {
+  if (!fs.existsSync(probePath)) continue;
+  try {
+    const fd = fs.openSync(probePath, 'r+');
+    fs.closeSync(fd);
+  } catch (err) {
+    if (err && (err.code === 'EBUSY' || err.code === 'EPERM')) {
+      console.error(
+        `[desktop:install] Target file is in use (${path.basename(probePath)}). Close any running "圈圈划划" window and retry.`,
+      );
+      process.exit(1);
+    }
+    throw err;
+  }
+}
+
 // Preserve portable user data (MarkLoopData/ and portable.flag) across in-place upgrades
 for (const entry of fs.readdirSync(targetDir)) {
   if (entry === 'MarkLoopData' || entry === 'portable.flag') continue;

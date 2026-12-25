@@ -93,10 +93,10 @@ export const BUILTIN_LEARNING_SKILLS: LearningSkillDefinition[] = [
     id: 'skill-review',
     command: '/review',
     name: '薄弱点复盘',
-    description: '结合活沙盒遥测、FSRS 复习状态与划重点给出下三步复盘方案',
+    description: '结合互动卡片状态、FSRS 复习进度与划重点给出下三步复盘方案',
     category: 'analyze',
     promptTemplate:
-      '请综合审视当前卡片的 FSRS 复习进度、用户荧光笔划重点、活沙盒实时遥测数据（如有）以及用户 `@` 引用的便签/资料，精准诊断目前最值得投入时间的 1–2 个薄弱环节，并给出具体可落地的「接下来 3 步复盘动作」（必要时可主动建议用 `/plan` 排入清单）。',
+      '请综合审视当前卡片的 FSRS 复习进度、用户荧光笔划重点、互动卡片实时状态数据（如有）以及用户 `@` 引用的便签/资料，精准诊断目前最值得投入时间的 1–2 个薄弱环节，并给出具体可落地的「接下来 3 步复盘动作」（必要时可主动建议用 `/plan` 排入清单）。',
   },
   {
     id: 'skill-clear',

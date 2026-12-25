@@ -194,7 +194,7 @@ export interface DesktopCaptureSource {
 export interface AppSettings {
   theme: 'sketch-light' | 'chalk-dark';
   primary: ModelEndpointConfig;
-  reasoner: ModelEndpointConfig;
+  reasoner: ModelEndpointConfig & { enabled?: boolean };
   vision: ModelEndpointConfig & { enabled: boolean };
   transcription?: TranscriptionConfig;
   remoteAccess?: RemoteAccessConfig;
@@ -214,7 +214,11 @@ export interface AppSettings {
 export interface PublicSettings {
   theme: AppSettings['theme'];
   primary: Omit<ModelEndpointConfig, 'apiKey'> & { hasApiKey: boolean; apiKeyMasked: string };
-  reasoner: Omit<ModelEndpointConfig, 'apiKey'> & { hasApiKey: boolean; apiKeyMasked: string };
+  reasoner: Omit<ModelEndpointConfig, 'apiKey'> & {
+    enabled?: boolean;
+    hasApiKey: boolean;
+    apiKeyMasked: string;
+  };
   vision: Omit<ModelEndpointConfig, 'apiKey'> & {
     enabled: boolean;
     hasApiKey: boolean;
@@ -299,11 +303,14 @@ export interface AgentChatRequest {
   enabledRefNames?: string[];
   /** Strict source grounding: answer strictly from selected sources with [n: source · loc] citations */
   strictGrounding?: boolean;
+  /** Optional reasoning / thinking effort level for unified cloud reasoning models */
+  reasoningEffort?: 'low' | 'medium' | 'high';
 }
 
 export interface OSCommandRequest {
   message: string;
   mode?: 'auto' | 'reasoner';
+  reasoningEffort?: 'low' | 'medium' | 'high';
   stickyId?: string;
   pluginId?: string;
   cardId?: string;

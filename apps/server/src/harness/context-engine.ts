@@ -73,8 +73,8 @@ export function buildStableSystemPrefix(plugin: KnowledgePluginManifest): string
     '你是 圈圈划划 (MarkLoop) 内置的专属学习导师 Agent。',
     '',
     '## 全局教学与 Harness 准则（Stable Prefix）',
-    '1. 表达清晰直接、重点突出，善用 **粗体**、分点清单和简洁类比，避免空泛说教。',
-    '2. 当用户操作了「活沙盒交互组件（Widget Telemetry）」时，先结合他们当前调节的具体数值进行诊断与解释。',
+    '1. 表达清晰直接、重点突出，按手账笔记格式排版：短小清晰的标题与分点清单，在最关键的 1–3 处核心结论上克制使用 `==荧光笔重点==` 标记；代码示例标注语言标签（如 ```python），概念对比优先用简洁表格，避免空泛说教。',
+    '2. 当用户操作了「互动卡片组件（Widget Telemetry）」时，先结合他们当前调节的具体数值进行诊断与解释。',
     '3. 当用户拖入「对比卡片（Compare Card）」时，明确对比两张知识卡片的异同、适用边界与联结关系。',
     '4. 当涉及网课时间戳与画面解析时，紧扣当前时间点前后字幕与 Vision Bridge 提取的视觉信息。',
     '5. 当插件存在用户上传或本地零拷贝挂载的参考资料（PDF/EPUB/Word/Excel/HTML/Markdown/SRT/图片/音视频）时，先调用 `inspect_reference_file` 的 `mode="toc"` 获取目录与元数据，再按需用 `mode="search"` 定位关键词所在页/章节/偏移，最后用 `mode="chunk"`（指定 `pageStart`/`pageEnd` 或 `offset`/`maxChars`）只读取目标片段。读取完成后可自主组合 `create_card`、`update_card`、`create_plan_item`、`pin_sticky_note` 整理知识。',
@@ -118,6 +118,7 @@ export interface ReferenceContextItem {
 function buildCardContextBlock(params: {
   card: KnowledgeCard;
   mode: AgentChatRequest['mode'];
+  reasoningEffort?: AgentChatRequest['reasoningEffort'];
   widgetTelemetry?: Record<string, unknown>;
   videoTimestampSec?: number;
   visionDescription?: string | null;
@@ -133,6 +134,7 @@ function buildCardContextBlock(params: {
   const {
     card,
     mode,
+    reasoningEffort,
     widgetTelemetry,
     videoTimestampSec,
     visionDescription,
@@ -149,6 +151,12 @@ function buildCardContextBlock(params: {
 
   parts.push(`## 当前学习模式\n${MODE_INSTRUCTIONS[mode]}`);
 
+  if (reasoningEffort === 'low') {
+    parts.push('## 思考强度【轻】\n请直接、简洁作答，直奔核心结论，减少不必要的展开。');
+  } else if (reasoningEffort === 'high') {
+    parts.push('## 思考强度【深】\n请充分推演关键步骤、隐含假设与边界反例后再给出精炼结论。');
+  }
+
   if (activeSkill && activeSkill.promptTemplate.trim()) {
     parts.push(
       `[激活学习技能 ${activeSkill.command} · ${activeSkill.name}]\n${activeSkill.promptTemplate.trim()}`,
@@ -157,7 +165,7 @@ function buildCardContextBlock(params: {
 
   const contentPreview =
     card.renderKind === 'interactive-html'
-      ? `（该卡片为交互式 HTML 活沙盒组件，摘要：${card.summary}；源码片段：\n${truncateText(card.content, 1800)}）`
+      ? `（该卡片为交互式 HTML 互动卡片组件，摘要：${card.summary}；源码片段：\n${truncateText(card.content, 1800)}）`
       : truncateText(card.content, 6000);
 
   parts.push(
@@ -178,7 +186,7 @@ function buildCardContextBlock(params: {
 
   if (widgetTelemetry && Object.keys(widgetTelemetry).length > 0) {
     parts.push(
-      `## 活沙盒实时遥测（Live Widget Telemetry）\n\`\`\`json\n${JSON.stringify(widgetTelemetry, null, 2)}\n\`\`\``,
+      `## 互动卡片实时状态（Live Widget Telemetry）\n\`\`\`json\n${JSON.stringify(widgetTelemetry, null, 2)}\n\`\`\``,
     );
   }
 
@@ -367,6 +375,7 @@ export interface BuildContextInput {
   mentionedRefNames?: string[];
   mentionedStickies?: StickyNote[];
   interruptedPreviousText?: string;
+  reasoningEffort?: AgentChatRequest['reasoningEffort'];
   allowRemoteCompaction?: boolean;
   onTrace?: (event: HarnessTraceEvent) => void | Promise<void>;
 }
@@ -393,6 +402,7 @@ export class ContextEngine {
       history,
       userMessage,
       mode,
+      reasoningEffort,
       widgetTelemetry,
       videoTimestampSec,
       visionDescription,
@@ -417,6 +427,7 @@ export class ContextEngine {
     const cardBlock = buildCardContextBlock({
       card,
       mode,
+      reasoningEffort,
       widgetTelemetry,
       videoTimestampSec,
       visionDescription,

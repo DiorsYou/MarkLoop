@@ -16,6 +16,7 @@ import type {
 import { createVaultStore, type VaultStore } from '../src/vault/store.js';
 import {
   buildProviderHeaders,
+  buildReasoningProviderOptions,
   doesPrimarySupportVision,
   fetchAvailableModels,
   isOpenCodeUrl,
@@ -192,11 +193,46 @@ describe('LLM Router & OpenCode Go Support', () => {
     expect(primary?.provider).toBe('deepseek');
     expect(primary?.modelName).toBe('deepseek-chat');
 
-    // Reasoner inherits primary DeepSeek API key when sharing provider
-    const reasoner = resolveLanguageModel(withDeepSeek, 'reasoner');
+    // Default (reasoner.enabled !== true): seamlessly routes 'reasoner' role to primary model
+    const reasonerFallback = resolveLanguageModel(withDeepSeek, 'reasoner');
+    expect(reasonerFallback).not.toBeNull();
+    expect(reasonerFallback?.provider).toBe('deepseek');
+    expect(reasonerFallback?.modelName).toBe('deepseek-chat');
+
+    // When separate reasoner slot is explicitly enabled with a model, routes to it & inherits primary key
+    const withSeparateReasoner = makeBaseSettings({
+      primary: {
+        provider: 'deepseek',
+        apiKey: 'sk-test-deepseek-key',
+        baseUrl: 'https://api.deepseek.com/v1',
+        model: 'deepseek-chat',
+      },
+      reasoner: {
+        enabled: true,
+        provider: 'deepseek',
+        apiKey: '',
+        baseUrl: 'https://api.deepseek.com/v1',
+        model: 'deepseek-reasoner',
+      },
+    });
+    const reasoner = resolveLanguageModel(withSeparateReasoner, 'reasoner');
     expect(reasoner).not.toBeNull();
     expect(reasoner?.provider).toBe('deepseek');
     expect(reasoner?.modelName).toBe('deepseek-reasoner');
+
+    // When separate reasoner is enabled but model is blank, gracefully falls back to primary
+    const withBlankReasonerModel = makeBaseSettings({
+      primary: withSeparateReasoner.primary,
+      reasoner: {
+        enabled: true,
+        provider: 'deepseek',
+        apiKey: '',
+        baseUrl: 'https://api.deepseek.com/v1',
+        model: '',
+      },
+    });
+    const blankFallback = resolveLanguageModel(withBlankReasonerModel, 'reasoner');
+    expect(blankFallback?.modelName).toBe('deepseek-chat');
 
     // OpenCode Go injects x-opencode-session header
     expect(isOpenCodeUrl('https://opencode.ai/zen/go/v1')).toBe(true);
@@ -245,6 +281,27 @@ describe('LLM Router & OpenCode Go Support', () => {
     const resVision = await testEndpointConnection(offline, 'vision');
     expect(resVision.ok).toBe(false);
     expect(resVision.role).toBe('vision');
+
+    const resReasonerDisabled = await testEndpointConnection(offline, 'reasoner');
+    expect(resReasonerDisabled.ok).toBe(false);
+    expect(resReasonerDisabled.role).toBe('reasoner');
+    expect(resReasonerDisabled.message).toContain('尚未启用');
+
+    const resReasonerEnabledNoKey = await testEndpointConnection(
+      makeBaseSettings({
+        reasoner: {
+          enabled: true,
+          provider: 'deepseek',
+          apiKey: '',
+          baseUrl: 'https://api.deepseek.com/v1',
+          model: 'deepseek-reasoner',
+        },
+      }),
+      'reasoner',
+    );
+    expect(resReasonerEnabledNoKey.ok).toBe(false);
+    expect(resReasonerEnabledNoKey.role).toBe('reasoner');
+    expect(resReasonerEnabledNoKey.message).toContain('API Key');
 
     const modelsRes = await fetchAvailableModels(offline, 'primary');
     expect(modelsRes.ok).toBe(false);
@@ -2233,5 +2290,117 @@ token = os.environ.get("oc_api")
     expect(netJson.publicUrl).toBe('https://study.example.com');
     expect(netJson.remoteAuthEnabled).toBe(true);
     expect(netJson.qrSvg).toContain('<svg');
+  });
+
+  it('forwards per-turn reasoningEffort cleanly via providerOptions, dynamic context guidance, and chat/os-command SSE endpoints', async () => {
+    const ocResolved = resolveLanguageModel(
+      makeBaseSettings({
+        primary: {
+          provider: 'openai-compatible',
+          apiKey: 'oc-key',
+          baseUrl: 'https://opencode.ai/zen/go/v1',
+          model: 'deepseek-v4.1-flash',
+        },
+      }),
+      'primary',
+    )!;
+    expect(buildReasoningProviderOptions(ocResolved, undefined)).toBeUndefined();
+    expect(buildReasoningProviderOptions(ocResolved, 'high')).toEqual({
+      'openai-compatible': { reasoningEffort: 'high' },
+    });
+
+    const openaiResolved = resolveLanguageModel(
+      makeBaseSettings({
+        primary: {
+          provider: 'openai',
+          apiKey: 'sk-openai',
+          baseUrl: 'https://api.openai.com/v1',
+          model: 'o3-mini',
+        },
+      }),
+      'primary',
+    )!;
+    expect(buildReasoningProviderOptions(openaiResolved, 'low')).toEqual({
+      openai: { reasoningEffort: 'low' },
+    });
+
+    const claudeResolved = resolveLanguageModel(
+      makeBaseSettings({
+        primary: {
+          provider: 'anthropic',
+          apiKey: 'sk-ant',
+          baseUrl: '',
+          model: 'claude-3-7-sonnet-latest',
+        },
+      }),
+      'primary',
+    )!;
+    expect(buildReasoningProviderOptions(claudeResolved, 'low')).toBeUndefined();
+    expect(buildReasoningProviderOptions(claudeResolved, 'high')).toEqual({
+      anthropic: { thinking: { type: 'enabled', budgetTokens: 8192 } },
+    });
+
+    // Dynamic context guidance preserves static KV-cache prefix byte-for-byte
+    const plugin = store.listPlugins()[0];
+    const card = plugin.cards[0];
+    const engine = new ContextEngine();
+    const lowCtx = await engine.buildContext({
+      settings: store.getSettings(),
+      plugin,
+      card,
+      history: [],
+      userMessage: '总结核心',
+      mode: 'explain',
+      reasoningEffort: 'low',
+      allowRemoteCompaction: false,
+    });
+    const highCtx = await engine.buildContext({
+      settings: store.getSettings(),
+      plugin,
+      card,
+      history: [],
+      userMessage: '总结核心',
+      mode: 'explain',
+      reasoningEffort: 'high',
+      allowRemoteCompaction: false,
+    });
+    expect(lowCtx.systemPrefix).toBe(highCtx.systemPrefix);
+    expect(JSON.stringify(lowCtx.messages)).toContain('思考强度【轻】');
+    expect(JSON.stringify(highCtx.messages)).toContain('思考强度【深】');
+
+    // Both POST /api/agent/chat and POST /api/agent/os-command accept & trace reasoningEffort
+    const app = createApp(store);
+    const chatRes = await app.request('/api/agent/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pluginId: plugin.id,
+        cardId: card.id,
+        message: '深入拆解边界条件',
+        mode: 'explain',
+        reasoningEffort: 'high',
+      }),
+    });
+    expect(chatRes.status).toBe(200);
+    const chatEvents = parseSseEvents(await chatRes.text());
+    const chatStart = chatEvents.find(
+      (e) => e.event === 'trace' && (e.data as { type?: string }).type === 'loop_start',
+    );
+    expect((chatStart?.data as { detail?: { reasoningEffort?: string } })?.detail?.reasoningEffort).toBe('high');
+
+    const osRes = await app.request('/api/agent/os-command', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: '帮我规划今日复习',
+        reasoningEffort: 'low',
+      }),
+    });
+    expect(osRes.status).toBe(200);
+    const osEvents = parseSseEvents(await osRes.text());
+    const osStart = osEvents.find(
+      (e) => e.event === 'trace' && (e.data as { type?: string }).type === 'loop_start',
+    );
+    expect((osStart?.data as { detail?: { reasoningEffort?: string } })?.detail?.reasoningEffort).toBe('low');
   });
 });

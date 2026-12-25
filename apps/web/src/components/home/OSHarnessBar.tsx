@@ -1,22 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import {
   Activity,
   AlertCircle,
   ArrowUpRight,
-  Brain,
   CheckCircle2,
   CornerDownLeft,
   FilePlus2,
   FolderPlus,
+  Gauge,
   HardDrive,
   Loader2,
   Sparkles,
   Square,
   X,
-  Zap,
 } from 'lucide-react';
 import {
   isDesktopApp,
@@ -24,6 +21,7 @@ import {
   pickDesktopFolder,
 } from '../../lib/desktop';
 import { useOSStore } from '../../store/useOSStore';
+import { SketchMarkdown } from '../common/SketchMarkdown';
 import { PluginIcon } from '../icons/PluginIcons';
 
 const STARTER_INTENTS: Array<{ label: string; prompt: string }> = [
@@ -44,6 +42,20 @@ const STARTER_INTENTS: Array<{ label: string; prompt: string }> = [
   },
 ];
 
+type ReasoningEffort = 'low' | 'medium' | 'high';
+
+const EFFORT_CYCLE: ReasoningEffort[] = ['low', 'medium', 'high'];
+const EFFORT_LABEL: Record<ReasoningEffort, string> = {
+  low: '思考: 轻',
+  medium: '思考: 中',
+  high: '思考: 深',
+};
+const EFFORT_FILL: Record<ReasoningEffort, string> = {
+  low: 'bg-[var(--bg-surface)]',
+  medium: 'fill-sky',
+  high: 'fill-lilac',
+};
+
 function getPathLeaf(p: string): string {
   const trimmed = p.replace(/[\\/]+$/, '');
   const parts = trimmed.split(/[\\/]/);
@@ -52,16 +64,26 @@ function getPathLeaf(p: string): string {
 
 export function OSHarnessBar() {
   const osCommandState = useOSStore((s) => s.osCommandState);
+  const settings = useOSStore((s) => s.settings);
   const runOSCommand = useOSStore((s) => s.runOSCommand);
   const abortOSCommand = useOSStore((s) => s.abortOSCommand);
   const clearOSCommand = useOSStore((s) => s.clearOSCommand);
   const openPlugin = useOSStore((s) => s.openPlugin);
   const setXrayOpen = useOSStore((s) => s.setXrayOpen);
 
+  const primaryModelName = settings?.primary.model?.trim() || '';
+
   const [input, setInput] = useState('');
-  const [mode, setMode] = useState<'auto' | 'reasoner'>('auto');
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('medium');
   const [localPaths, setLocalPaths] = useState<string[]>([]);
   const [isComposing, setIsComposing] = useState(false);
+
+  const cycleEffort = () => {
+    setReasoningEffort((prev) => {
+      const idx = EFFORT_CYCLE.indexOf(prev);
+      return EFFORT_CYCLE[(idx + 1) % EFFORT_CYCLE.length];
+    });
+  };
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const desktopMode = isDesktopApp();
@@ -111,7 +133,8 @@ export function OSHarnessBar() {
     }
     await runOSCommand({
       message: text,
-      mode,
+      mode: 'auto',
+      reasoningEffort,
       localPaths: attached,
     });
   };
@@ -176,27 +199,16 @@ export function OSHarnessBar() {
             </span>
           </div>
 
-          {/* Controls: Mode Toggle + Desktop Attach + Execute / Stop / Steer */}
+          {/* Controls: Effort Pill + Desktop Attach + Execute / Stop / Steer */}
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => setMode((m) => (m === 'auto' ? 'reasoner' : 'auto'))}
-              title="切换快速执行（v4.1-flash）或深度推演（v4-pro）"
-              className={`ink-btn px-2 py-1.5 text-[11px] ${
-                mode === 'reasoner' ? 'fill-lilac' : 'bg-[var(--bg-surface)]'
-              }`}
+              onClick={cycleEffort}
+              title={`当前模型：${primaryModelName || '未配置'} · 点击切换思考强度（轻 / 中 / 深）`}
+              className={`ink-btn px-2 py-1.5 text-[11px] ${EFFORT_FILL[reasoningEffort]}`}
             >
-              {mode === 'reasoner' ? (
-                <>
-                  <Brain className="w-3.5 h-3.5" />
-                  <span>深度 · v4-pro</span>
-                </>
-              ) : (
-                <>
-                  <Zap className="w-3.5 h-3.5" />
-                  <span>快速 · v4.1-flash</span>
-                </>
-              )}
+              <Gauge className="w-3.5 h-3.5" />
+              <span>{EFFORT_LABEL[reasoningEffort]}</span>
             </button>
 
             {desktopMode && (
@@ -405,15 +417,11 @@ export function OSHarnessBar() {
                 {osCommandState.error}
               </div>
             ) : (
-              <div className="flex-1 min-h-0 overflow-y-auto ink-scroll rounded-xl border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)]/60 px-3 py-2 text-xs">
+              <div className="flex-1 min-h-0 overflow-y-auto ink-scroll rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-paper)] px-3.5 py-2.5 shadow-[2px_2px_0_var(--shadow-ink)]">
                 {osCommandState.reply ? (
-                  <div className="sketch-prose text-xs leading-relaxed">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                      {osCommandState.reply}
-                    </ReactMarkdown>
-                  </div>
+                  <SketchMarkdown content={osCommandState.reply} compact />
                 ) : (
-                  <span className="font-bold text-[var(--ink-muted)]">
+                  <span className="text-xs font-bold text-[var(--ink-muted)]">
                     正在处理请求并调用工具…
                   </span>
                 )}

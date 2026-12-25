@@ -133,7 +133,7 @@ export function XRayDrawer() {
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <Layers className="w-4 h-4 stroke-[2.5]" />
-                    <h3 className="text-sm font-black">Context Budget 上下文账本</h3>
+                    <h3 className="text-sm font-black">上下文占用明细</h3>
                   </div>
                   {contextBudget && (
                     <span
@@ -228,7 +228,7 @@ export function XRayDrawer() {
                         ) : (
                           <Sparkles className="w-3 h-3" />
                         )}
-                        {contextBudget.compacted ? '已触发自动上下文折叠' : 'Compaction 待命'}
+                        {contextBudget.compacted ? '已触发自动精简' : '自动精简待命'}
                       </span>
                     </div>
                   </>
@@ -244,7 +244,7 @@ export function XRayDrawer() {
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5">
                     <Cpu className="w-4 h-4 stroke-[2.5]" />
-                    <h3 className="text-sm font-black">Harness 执行轨迹</h3>
+                    <h3 className="text-sm font-black">执行记录</h3>
                   </div>
                   <span className="rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5 text-[11px] font-black">
                     {traces.length} 条事件

@@ -32,7 +32,7 @@ import * as api from '../../lib/api';
 import { isDesktopApp } from '../../lib/desktop';
 import { useOSStore } from '../../store/useOSStore';
 
-type RoleKey = 'primary' | 'reasoner' | 'vision';
+type RoleKey = 'primary' | 'vision';
 type ContextBudgetMode = 'agile' | 'deep' | 'max' | 'custom';
 
 interface EndpointDraft {
@@ -66,42 +66,36 @@ interface DiscoveredModelsState {
 
 const PROVIDER_DEFAULTS: Record<
   ProviderKind,
-  { baseUrl: string; primaryModel: string; reasonerModel: string; visionModel: string }
+  { baseUrl: string; primaryModel: string; visionModel: string }
 > = {
   deepseek: {
     baseUrl: 'https://api.deepseek.com/v1',
     primaryModel: 'deepseek-chat',
-    reasonerModel: 'deepseek-reasoner',
     visionModel: 'deepseek-chat',
   },
   'openai-compatible': {
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     primaryModel: 'qwen-plus',
-    reasonerModel: 'qwq-plus',
     visionModel: 'qwen-vl-plus',
   },
   openai: {
     baseUrl: 'https://api.openai.com/v1',
     primaryModel: 'gpt-4o-mini',
-    reasonerModel: 'o3-mini',
     visionModel: 'gpt-4o-mini',
   },
   anthropic: {
     baseUrl: 'https://api.anthropic.com/v1',
     primaryModel: 'claude-3-7-sonnet-latest',
-    reasonerModel: 'claude-3-7-sonnet-latest',
     visionModel: 'claude-3-7-sonnet-latest',
   },
   google: {
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     primaryModel: 'gemini-2.0-flash',
-    reasonerModel: 'gemini-2.5-pro-preview-03-25',
     visionModel: 'gemini-2.0-flash',
   },
   ollama: {
     baseUrl: 'http://127.0.0.1:11434/v1',
     primaryModel: 'qwen2.5:7b',
-    reasonerModel: 'deepseek-r1:8b',
     visionModel: 'qwen2.5vl:7b',
   },
 };
@@ -134,12 +128,6 @@ export function SettingsModal() {
     provider: 'deepseek',
     baseUrl: 'https://api.deepseek.com/v1',
     model: 'deepseek-chat',
-    apiKey: '',
-  });
-  const [reasoner, setReasoner] = useState<EndpointDraft>({
-    provider: 'deepseek',
-    baseUrl: 'https://api.deepseek.com/v1',
-    model: 'deepseek-reasoner',
     apiKey: '',
   });
   const [vision, setVision] = useState<EndpointDraft>({
@@ -193,12 +181,6 @@ export function SettingsModal() {
       provider: settings.primary.provider,
       baseUrl: settings.primary.baseUrl,
       model: settings.primary.model,
-      apiKey: '',
-    });
-    setReasoner({
-      provider: settings.reasoner.provider,
-      baseUrl: settings.reasoner.baseUrl,
-      model: settings.reasoner.model,
       apiKey: '',
     });
     setVision({
@@ -381,7 +363,7 @@ export function SettingsModal() {
     const safeCompaction = Math.min(95, Math.max(40, Math.round(compactionPct || 75)));
     return {
       primary: cleanSlot(primary),
-      reasoner: cleanSlot(reasoner),
+      reasoner: { enabled: false },
       vision: cleanSlot(vision, true),
       transcription: transcriptionPayload,
       compactionThresholdPct: safeCompaction,
@@ -400,10 +382,9 @@ export function SettingsModal() {
     try {
       await saveSettings(buildPayload());
       setPrimary((p) => ({ ...p, apiKey: '' }));
-      setReasoner((r) => ({ ...r, apiKey: '' }));
       setVision((v) => ({ ...v, apiKey: '' }));
       setTranscription((t) => ({ ...t, apiKey: '' }));
-      setSaveNotice('配置已保存到本地 Vault！');
+      setSaveNotice('配置已保存到本地！');
     } catch (err) {
       setSaveNotice(err instanceof Error ? `保存失败：${err.message}` : '保存失败');
     } finally {
@@ -447,9 +428,9 @@ export function SettingsModal() {
       const updated = await api.fetchSettings();
       useOSStore.setState({ settings: updated });
       await loadNetwork();
-      setRemoteNotice('已生成新口令并启用保护，请及时复制保存给手机端使用。');
+      setRemoteNotice('已生成新密码并开启保护，请及时复制保存。');
     } catch (err) {
-      setRemoteNotice(err instanceof Error ? `生成口令失败：${err.message}` : '生成口令失败');
+      setRemoteNotice(err instanceof Error ? `生成密码失败：${err.message}` : '生成密码失败');
     } finally {
       setGeneratingToken(false);
     }
@@ -460,7 +441,6 @@ export function SettingsModal() {
     try {
       await saveSettings(buildPayload());
       setPrimary((p) => ({ ...p, apiKey: '' }));
-      setReasoner((r) => ({ ...r, apiKey: '' }));
       setVision((v) => ({ ...v, apiKey: '' }));
       setTranscription((t) => ({ ...t, apiKey: '' }));
       const result = await api.testSettings(role);
@@ -483,7 +463,6 @@ export function SettingsModal() {
     try {
       await saveSettings(buildPayload());
       setPrimary((p) => ({ ...p, apiKey: '' }));
-      setReasoner((r) => ({ ...r, apiKey: '' }));
       setVision((v) => ({ ...v, apiKey: '' }));
       setTranscription((t) => ({ ...t, apiKey: '' }));
       const res = await api.fetchAvailableModels(role);
@@ -510,11 +489,7 @@ export function SettingsModal() {
     }
   };
 
-  const handleSelectModelChip = (modelId: string, shiftKey: boolean) => {
-    if (shiftKey) {
-      setReasoner((prev) => ({ ...prev, model: modelId }));
-      return;
-    }
+  const handleSelectModelChip = (modelId: string) => {
     setPrimary((prev) => ({ ...prev, model: modelId }));
     const detail = availableModels.primary?.modelDetails.find(
       (m) => m.id.toLowerCase() === modelId.toLowerCase(),
@@ -541,12 +516,6 @@ export function SettingsModal() {
         baseUrl: 'https://api.deepseek.com/v1',
         model: 'deepseek-chat',
       }));
-      setReasoner((r) => ({
-        ...r,
-        provider: 'deepseek',
-        baseUrl: 'https://api.deepseek.com/v1',
-        model: 'deepseek-reasoner',
-      }));
       setSaveNotice('已填充 DeepSeek 默认预设，点击「保存 API 配置」或「拉取可用模型」即可生效');
     } else {
       setPrimary((p) => ({
@@ -555,14 +524,8 @@ export function SettingsModal() {
         baseUrl: 'https://opencode.ai/zen/go/v1',
         model: 'deepseek-v4.1-flash',
       }));
-      setReasoner((r) => ({
-        ...r,
-        provider: 'openai-compatible',
-        baseUrl: 'https://opencode.ai/zen/go/v1',
-        model: 'deepseek-v4-pro',
-      }));
       setSaveNotice(
-        '已填充 OpenCode Go (oc_api) 预设（deepseek-v4.1-flash 1M 原生看图 / deepseek-v4-pro）！',
+        '已填充 OpenCode Go (oc_api) 预设（deepseek-v4.1-flash 1M 原生看图）！',
       );
     }
   };
@@ -583,12 +546,7 @@ export function SettingsModal() {
     provider: ProviderKind,
   ) => {
     const preset = PROVIDER_DEFAULTS[provider];
-    const model =
-      role === 'primary'
-        ? preset.primaryModel
-        : role === 'reasoner'
-          ? preset.reasonerModel
-          : preset.visionModel;
+    const model = role === 'primary' ? preset.primaryModel : preset.visionModel;
     setter((prev) => ({
       ...prev,
       provider,
@@ -621,7 +579,7 @@ export function SettingsModal() {
     return map;
   }, [availableModels.primary]);
 
-  const tunnelCmd = `cloudflared tunnel --url http://127.0.0.1:${networkInfo?.port ?? 3456}`;
+  const activePort = networkInfo?.port ?? 3456;
 
   return (
     <AnimatePresence>
@@ -665,7 +623,7 @@ export function SettingsModal() {
                   }`}
                 >
                   <QrCode className="w-3.5 h-3.5" />
-                  <span>远程访问与手机连接</span>
+                  <span>手机与外出连接</span>
                 </button>
                 <button
                   type="button"
@@ -731,7 +689,7 @@ export function SettingsModal() {
                     <div className="rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-surface)] p-2.5 space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] font-black">
-                          已发现可用模型（点击设为 Primary / Shift+点击设为 Reasoner）：
+                          已发现可用模型（点击切换对话主模型）：
                         </span>
                         <span className="text-[11px] font-bold text-[var(--ink-muted)]">
                           {availableModels.primary.models.length} 个
@@ -749,13 +707,11 @@ export function SettingsModal() {
                               <button
                                 key={m}
                                 type="button"
-                                onClick={(e) => handleSelectModelChip(m, e.shiftKey)}
+                                onClick={() => handleSelectModelChip(m)}
                                 className={`inline-flex items-center gap-1 rounded-md border-[1.5px] border-[var(--ink)] px-2 py-0.5 text-[11px] font-extrabold transition-colors ${
                                   primary.model === m
                                     ? 'fill-cream'
-                                    : reasoner.model === m
-                                      ? 'fill-lilac'
-                                      : 'bg-[var(--bg-muted)] hover:bg-[var(--fill-sky)]'
+                                    : 'bg-[var(--bg-muted)] hover:bg-[var(--fill-sky)]'
                                 }`}
                               >
                                 <span>{m}</span>
@@ -784,10 +740,10 @@ export function SettingsModal() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h3 className="text-sm font-black">
-                          1. 主对话引擎（默认 DeepSeek / OpenCode Go）
+                          1. 对话主模型
                         </h3>
                         <p className="text-[11px] font-bold text-[var(--ink-soft)]">
-                          负责日常精讲、工具调用、全库检索与前缀缓存命中，填一次 Key 全局生效
+                          负责日常精讲、工具调用、全库检索与深度推理，配置一次全局生效
                         </p>
                       </div>
                       <button
@@ -892,7 +848,7 @@ export function SettingsModal() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5">
                         <Gauge className="w-4 h-4 stroke-[2.5]" />
-                        <h3 className="text-sm font-black">上下文窗口预算（动态随模型上限）</h3>
+                        <h3 className="text-sm font-black">单次对话记忆容量（全局生效）</h3>
                       </div>
                       <span className="rounded-md border-[1.5px] border-[var(--ink)] fill-cream px-2 py-0.5 text-xs font-black">
                         {clampedMaxTokens.toLocaleString()} tok (
@@ -972,7 +928,7 @@ export function SettingsModal() {
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                       <div className="flex flex-wrap items-center gap-3">
                         <label className="flex items-center gap-1.5 text-xs font-black">
-                          <span>压缩阈值</span>
+                          <span>长对话自动精简</span>
                           <input
                             type="number"
                             min={40}
@@ -1002,92 +958,12 @@ export function SettingsModal() {
                           className="h-4 w-4 accent-[#1E1D1B]"
                         />
                         <ShieldCheck className="w-3.5 h-3.5" />
-                        <span>写工具权限审计门控</span>
+                        <span>AI 改动留痕检查</span>
                       </label>
                     </div>
                   </div>
 
-                  {/* Reasoner Slot */}
-                  <div className="rounded-xl border-2 border-[var(--ink)] fill-lilac p-3 space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-sm font-black">
-                          2. 深度推理槽位（Reasoner / R1 模式）
-                        </h3>
-                        <p className="text-[11px] font-bold text-[var(--ink-soft)]">
-                          工作台切换 <span className="hl-sky">R1 深度</span> 时自动路由至此模型；同通道可留空复用主 Key
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleTest('reasoner')}
-                        disabled={testingRole !== null}
-                        className="ink-btn fill-sky px-2.5 py-1 text-xs"
-                      >
-                        {testingRole === 'reasoner' ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Zap className="w-3.5 h-3.5" />
-                        )}
-                        <span>测试 Reasoner</span>
-                      </button>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <div>
-                        <label className="block text-[11px] font-black mb-1">Provider</label>
-                        <select
-                          value={reasoner.provider}
-                          onChange={(e) =>
-                            updateProvider(setReasoner, 'reasoner', e.target.value as ProviderKind)
-                          }
-                          className="ink-input w-full px-2 py-1.5 text-xs font-extrabold"
-                        >
-                          <option value="deepseek">DeepSeek Reasoner</option>
-                          <option value="openai">OpenAI</option>
-                          <option value="anthropic">Anthropic</option>
-                          <option value="google">Google Gemini</option>
-                          <option value="openai-compatible">OpenAI 兼容网关</option>
-                          <option value="ollama">Ollama 本地</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-black mb-1">Base URL</label>
-                        <input
-                          type="text"
-                          value={reasoner.baseUrl}
-                          onChange={(e) => setReasoner({ ...reasoner, baseUrl: e.target.value })}
-                          className="ink-input w-full px-2.5 py-1.5 text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-black mb-1">Model</label>
-                        <input
-                          type="text"
-                          value={reasoner.model}
-                          onChange={(e) => setReasoner({ ...reasoner, model: e.target.value })}
-                          className="ink-input w-full px-2.5 py-1.5 text-xs"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        type="password"
-                        value={reasoner.apiKey}
-                        onChange={(e) => setReasoner({ ...reasoner, apiKey: e.target.value })}
-                        placeholder={
-                          settings?.reasoner.hasApiKey
-                            ? `已配置 (${settings.reasoner.apiKeyMasked})，留空保持不变`
-                            : '可选独立 API Key（默认同源可留空）'
-                        }
-                        className="ink-input flex-1 min-w-[200px] px-2.5 py-1.5 text-xs"
-                      />
-                      {renderTestBadge('reasoner')}
-                    </div>
-                  </div>
-
-                  {/* Vision Slot */}
+                  {/* Optional Separate Vision Model */}
                   <div className="rounded-xl border-2 border-[var(--ink)] fill-mint p-3 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="flex items-center gap-2 cursor-pointer">
@@ -1099,83 +975,93 @@ export function SettingsModal() {
                         />
                         <span className="text-sm font-black flex items-center gap-1">
                           <Eye className="w-4 h-4" />
-                          3. 可选独立视觉槽位（Vision Slot）
+                          2. 可选独立看图模型
                         </span>
                       </label>
-                      <button
-                        type="button"
-                        onClick={() => void handleTest('vision')}
-                        disabled={testingRole !== null || !vision.enabled}
-                        className="ink-btn fill-sky px-2.5 py-1 text-xs"
-                      >
-                        {testingRole === 'vision' ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Zap className="w-3.5 h-3.5" />
-                        )}
-                        <span>测试视觉槽位</span>
-                      </button>
+                      {vision.enabled && (
+                        <button
+                          type="button"
+                          onClick={() => void handleTest('vision')}
+                          disabled={testingRole !== null}
+                          className="ink-btn fill-sky px-2.5 py-1 text-xs"
+                        >
+                          {testingRole === 'vision' ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Zap className="w-3.5 h-3.5" />
+                          )}
+                          <span>测试看图模型</span>
+                        </button>
+                      )}
                     </div>
                     <p className="text-[11px] font-bold text-[var(--ink-soft)]">
                       {detectedSupportsVision
-                        ? '当前主模型已原生支持看图，网课截帧会自动直连主模型；只有想改用其他专用视觉模型时才需要勾选此处。'
-                        : '当主模型为纯文本模型时，勾选此处可让网课截帧先经多模态模型解析板书/PPT 再交给主模型精讲。'}
+                        ? '当前主模型已原生支持看图，网课截帧会自动直连主模型；只有想改用其他专用看图模型时才需勾选。'
+                        : '当主模型为纯文本模型时，勾选此处可让网课截帧先经看图模型解析板书/PPT 再交给主模型精讲。'}
                     </p>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <div>
-                        <label className="block text-[11px] font-black mb-1">Provider</label>
-                        <select
-                          value={vision.provider}
-                          onChange={(e) =>
-                            updateProvider(setVision, 'vision', e.target.value as ProviderKind)
-                          }
-                          className="ink-input w-full px-2 py-1.5 text-xs font-extrabold"
-                        >
-                          <option value="openai-compatible">Qwen-VL / OpenAI 兼容</option>
-                          <option value="openai">OpenAI (gpt-4o-mini)</option>
-                          <option value="google">Google Gemini Vision</option>
-                          <option value="anthropic">Anthropic Claude Vision</option>
-                          <option value="ollama">Ollama 本地视觉模型</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-black mb-1">Base URL</label>
-                        <input
-                          type="text"
-                          value={vision.baseUrl}
-                          onChange={(e) => setVision({ ...vision, baseUrl: e.target.value })}
-                          className="ink-input w-full px-2.5 py-1.5 text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-black mb-1">Model</label>
-                        <input
-                          type="text"
-                          value={vision.model}
-                          onChange={(e) => setVision({ ...vision, model: e.target.value })}
-                          className="ink-input w-full px-2.5 py-1.5 text-xs"
-                        />
-                      </div>
-                    </div>
+                    {vision.enabled && (
+                      <>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-black mb-1">Provider</label>
+                            <select
+                              value={vision.provider}
+                              onChange={(e) =>
+                                updateProvider(
+                                  setVision,
+                                  'vision',
+                                  e.target.value as ProviderKind,
+                                )
+                              }
+                              className="ink-input w-full px-2 py-1.5 text-xs font-extrabold"
+                            >
+                              <option value="openai-compatible">Qwen-VL / OpenAI 兼容</option>
+                              <option value="openai">OpenAI (gpt-4o-mini)</option>
+                              <option value="google">Google Gemini Vision</option>
+                              <option value="anthropic">Anthropic Claude Vision</option>
+                              <option value="ollama">Ollama 本地视觉模型</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-black mb-1">Base URL</label>
+                            <input
+                              type="text"
+                              value={vision.baseUrl}
+                              onChange={(e) => setVision({ ...vision, baseUrl: e.target.value })}
+                              className="ink-input w-full px-2.5 py-1.5 text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-black mb-1">Model</label>
+                            <input
+                              type="text"
+                              value={vision.model}
+                              onChange={(e) => setVision({ ...vision, model: e.target.value })}
+                              className="ink-input w-full px-2.5 py-1.5 text-xs"
+                            />
+                          </div>
+                        </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        type="password"
-                        value={vision.apiKey}
-                        onChange={(e) => setVision({ ...vision, apiKey: e.target.value })}
-                        placeholder={
-                          settings?.vision.hasApiKey
-                            ? `已配置 (${settings.vision.apiKeyMasked})，留空保持不变`
-                            : '视觉模型 API Key（Qwen-VL / OpenAI / Gemini）'
-                        }
-                        className="ink-input flex-1 min-w-[200px] px-2.5 py-1.5 text-xs"
-                      />
-                      {renderTestBadge('vision')}
-                    </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="password"
+                            value={vision.apiKey}
+                            onChange={(e) => setVision({ ...vision, apiKey: e.target.value })}
+                            placeholder={
+                              settings?.vision.hasApiKey
+                                ? `已配置 (${settings.vision.apiKeyMasked})，留空保持不变`
+                                : '看图模型 API Key（Qwen-VL / OpenAI / Gemini）'
+                            }
+                            className="ink-input flex-1 min-w-[200px] px-2.5 py-1.5 text-xs"
+                          />
+                          {renderTestBadge('vision')}
+                        </div>
+                      </>
+                    )}
                   </div>
 
-                  {/* Transcription (Whisper) Slot */}
+                  {/* Optional Transcription (Whisper) Slot */}
                   <div className="rounded-xl border-2 border-[var(--ink)] fill-sky p-3 space-y-2.5">
                     <label className="flex items-center gap-2 cursor-pointer">
                       <input
@@ -1188,76 +1074,82 @@ export function SettingsModal() {
                       />
                       <span className="text-sm font-black flex items-center gap-1">
                         <Mic className="w-4 h-4" />
-                        4. 语音转写（Whisper · 无字幕网课与音频资料）
+                        3. 可选语音转写（无字幕网课与音频资料）
                       </span>
                     </label>
                     <p className="text-[11px] font-bold text-[var(--ink-soft)]">
                       启用后，网课窗口捕获可同步录音转字幕，也可以直接把本地音频/视频转成带时间戳的文本。
                     </p>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <div>
-                        <label className="block text-[11px] font-black mb-1">转写方式</label>
-                        <select
-                          value={transcription.provider}
-                          onChange={(e) => {
-                            const nextProvider = e.target.value as
-                              | 'openai-compatible'
-                              | 'local-whisper';
-                            setTranscription((prev) => ({
-                              ...prev,
-                              provider: nextProvider,
-                              model:
-                                nextProvider === 'local-whisper' ? 'base' : 'whisper-1',
-                            }));
-                          }}
-                          className="ink-input w-full px-2 py-1.5 text-xs font-extrabold"
-                        >
-                          <option value="openai-compatible">OpenAI 兼容接口 (Whisper API)</option>
-                          <option value="local-whisper">本机 Whisper CLI（离线）</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-black mb-1">Base URL</label>
-                        <input
-                          type="text"
-                          disabled={transcription.provider === 'local-whisper'}
-                          value={transcription.baseUrl}
-                          onChange={(e) =>
-                            setTranscription({ ...transcription, baseUrl: e.target.value })
-                          }
-                          placeholder="https://api.openai.com/v1"
-                          className="ink-input w-full px-2.5 py-1.5 text-xs disabled:opacity-50"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-black mb-1">Model</label>
-                        <input
-                          type="text"
-                          value={transcription.model}
-                          onChange={(e) =>
-                            setTranscription({ ...transcription, model: e.target.value })
-                          }
-                          placeholder="whisper-1"
-                          className="ink-input w-full px-2.5 py-1.5 text-xs"
-                        />
-                      </div>
-                    </div>
+                    {transcription.enabled && (
+                      <>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-black mb-1">转写方式</label>
+                            <select
+                              value={transcription.provider}
+                              onChange={(e) => {
+                                const nextProvider = e.target.value as
+                                  | 'openai-compatible'
+                                  | 'local-whisper';
+                                setTranscription((prev) => ({
+                                  ...prev,
+                                  provider: nextProvider,
+                                  model:
+                                    nextProvider === 'local-whisper' ? 'base' : 'whisper-1',
+                                }));
+                              }}
+                              className="ink-input w-full px-2 py-1.5 text-xs font-extrabold"
+                            >
+                              <option value="openai-compatible">
+                                OpenAI 兼容接口 (Whisper API)
+                              </option>
+                              <option value="local-whisper">本机 Whisper CLI（离线）</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-black mb-1">Base URL</label>
+                            <input
+                              type="text"
+                              disabled={transcription.provider === 'local-whisper'}
+                              value={transcription.baseUrl}
+                              onChange={(e) =>
+                                setTranscription({ ...transcription, baseUrl: e.target.value })
+                              }
+                              placeholder="https://api.openai.com/v1"
+                              className="ink-input w-full px-2.5 py-1.5 text-xs disabled:opacity-50"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-black mb-1">Model</label>
+                            <input
+                              type="text"
+                              value={transcription.model}
+                              onChange={(e) =>
+                                setTranscription({ ...transcription, model: e.target.value })
+                              }
+                              placeholder="whisper-1"
+                              className="ink-input w-full px-2.5 py-1.5 text-xs"
+                            />
+                          </div>
+                        </div>
 
-                    {transcription.provider === 'openai-compatible' && (
-                      <input
-                        type="password"
-                        value={transcription.apiKey}
-                        onChange={(e) =>
-                          setTranscription({ ...transcription, apiKey: e.target.value })
-                        }
-                        placeholder={
-                          settings?.transcription?.hasApiKey
-                            ? `已配置 (${settings.transcription.apiKeyMasked})，留空保持不变`
-                            : '语音转写 API Key（OpenAI / Groq / 兼容服务）'
-                        }
-                        className="ink-input w-full px-2.5 py-1.5 text-xs"
-                      />
+                        {transcription.provider === 'openai-compatible' && (
+                          <input
+                            type="password"
+                            value={transcription.apiKey}
+                            onChange={(e) =>
+                              setTranscription({ ...transcription, apiKey: e.target.value })
+                            }
+                            placeholder={
+                              settings?.transcription?.hasApiKey
+                                ? `已配置 (${settings.transcription.apiKeyMasked})，留空保持不变`
+                                : '语音转写 API Key（OpenAI / Groq / 兼容服务）'
+                            }
+                            className="ink-input w-full px-2.5 py-1.5 text-xs"
+                          />
+                        )}
+                      </>
                     )}
                   </div>
 
@@ -1293,14 +1185,14 @@ export function SettingsModal() {
               )}
 
               {settingsTab === 'mobile' && (
-                /* TAB 2: Remote Access (Cloudflare Tunnel) & Mobile LAN PWA Sync */
+                /* TAB 2: Mobile & Away Access */
                 <div className="space-y-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-base font-black tracking-tight flex items-center gap-1.5">
                           <Smartphone className="w-4 h-4" />
-                          远程访问与手机连接（局域网 / Cloudflare Tunnel）
+                          手机与外出连接
                         </h3>
                         {isDesktopApp() && (
                           <span className="rounded-md border-[1.5px] border-[var(--ink)] fill-sky px-2 py-0.5 text-[11px] font-black">
@@ -1309,7 +1201,7 @@ export function SettingsModal() {
                         )}
                       </div>
                       <p className="text-xs font-bold text-[var(--ink-soft)] mt-0.5">
-                        同 Wi-Fi 可直接扫码连接；外出时可通过 Cloudflare Tunnel 绑定自己的公网 HTTPS 域名安全访问。
+                        同 Wi-Fi 直接扫码使用；外出时可填写自己的远程访问地址并开启访问密码。
                       </p>
                     </div>
                     <button
@@ -1350,7 +1242,7 @@ export function SettingsModal() {
                         </div>
                       )}
                       <span className="mt-2 rounded-md border-[1.5px] border-[#1E1D1B] bg-[#FDF0C4] px-2 py-0.5 text-[11px] font-black text-[#1E1D1B]">
-                        {networkInfo?.publicUrl ? '公网域名二维码' : '局域网扫码连接'}
+                        {networkInfo?.publicUrl ? '外网地址二维码' : '局域网扫码连接'}
                       </span>
                     </div>
 
@@ -1360,7 +1252,7 @@ export function SettingsModal() {
                           <div>
                             <p className="text-xs font-black mb-1 flex items-center gap-1">
                               <Globe className="w-3.5 h-3.5" />
-                              <span>公网 HTTPS 访问地址（Cloudflare Tunnel）：</span>
+                              <span>外网访问地址：</span>
                             </p>
                             <div className="flex items-center justify-between gap-2 rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-2.5 py-1.5">
                               <code className="text-xs font-black truncate">
@@ -1388,7 +1280,7 @@ export function SettingsModal() {
                         )}
 
                         <div>
-                          <p className="text-xs font-black mb-1">本机局域网访问地址：</p>
+                          <p className="text-xs font-black mb-1">同 Wi-Fi 访问地址：</p>
                           {networkInfo && networkInfo.lanUrls.length > 0 ? (
                             <div className="space-y-1.5">
                               {networkInfo.lanUrls.map((url) => (
@@ -1419,7 +1311,7 @@ export function SettingsModal() {
                             </div>
                           ) : (
                             <p className="text-xs font-bold text-[var(--ink-soft)]">
-                              当前仅本机回环可用（http://127.0.0.1:{networkInfo?.webPort ?? 5173}）
+                              当前仅本机可用（http://127.0.0.1:{networkInfo?.webPort ?? 5173}）
                             </p>
                           )}
                         </div>
@@ -1427,15 +1319,15 @@ export function SettingsModal() {
                         {networkInfo && (
                           <p className="text-[11px] font-bold text-[var(--ink-muted)]">
                             {networkInfo.webPort === networkInfo.port
-                              ? `内置一体服务端口 :${networkInfo.port}（Web + API 同源）`
-                              : `前端端口 :${networkInfo.webPort} · 本地 API :${networkInfo.port}`}
+                              ? `当前服务端口 :${networkInfo.port}`
+                              : `页面端口 :${networkInfo.webPort} · 当前服务端口 :${networkInfo.port}`}
                           </p>
                         )}
                       </div>
                     </div>
                   </div>
 
-                  {/* Cloudflare Tunnel & Remote Auth Protection Panel */}
+                  {/* Remote Access Password & Address Panel */}
                   <form
                     onSubmit={handleSaveRemoteAccess}
                     className="rounded-xl border-2 border-[var(--ink)] fill-sky p-3 space-y-2.5"
@@ -1452,7 +1344,7 @@ export function SettingsModal() {
                         />
                         <span className="text-sm font-black flex items-center gap-1.5">
                           <Lock className="w-4 h-4" />
-                          启用远程访问口令保护（Cloudflare Tunnel 公网穿透）
+                          开启外出访问密码
                         </span>
                       </label>
 
@@ -1467,18 +1359,18 @@ export function SettingsModal() {
                         ) : (
                           <KeyRound className="w-3.5 h-3.5" />
                         )}
-                        <span>生成口令</span>
+                        <span>生成密码</span>
                       </button>
                     </div>
 
                     <p className="text-[11px] font-bold text-[var(--ink-soft)]">
-                      开启后，本机直接访问仍无需口令；任何经过 Cloudflare Tunnel 或外部 IP 的 /api/* 请求都必须输入口令。
+                      开启后，在当前电脑直接用无需密码；从手机或外网访问时需输入此密码。
                     </p>
 
                     {freshGeneratedToken && (
                       <div className="rounded-lg border-2 border-[var(--ink)] fill-cream p-2.5 space-y-1">
                         <p className="text-[11px] font-black">
-                          新生成的访问口令（仅展示这一次，请复制给手机端）：
+                          新生成的访问密码（仅展示这一次，请复制保存）：
                         </p>
                         <div className="flex items-center justify-between gap-2">
                           <code className="text-xs font-black break-all select-all">
@@ -1489,7 +1381,7 @@ export function SettingsModal() {
                             onClick={() => void handleCopy(freshGeneratedToken)}
                             className="ink-btn fill-mint px-2 py-0.5 text-[11px] shrink-0"
                           >
-                            {copiedText === freshGeneratedToken ? '已复制' : '复制口令'}
+                            {copiedText === freshGeneratedToken ? '已复制' : '复制密码'}
                           </button>
                         </div>
                       </div>
@@ -1498,7 +1390,7 @@ export function SettingsModal() {
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <div>
                         <label className="block text-[11px] font-black mb-1">
-                          公网访问域名（可选）
+                          外网访问地址（可选）
                         </label>
                         <input
                           type="text"
@@ -1512,7 +1404,7 @@ export function SettingsModal() {
                       </div>
                       <div>
                         <label className="block text-[11px] font-black mb-1">
-                          自定义访问口令（留空保持当前口令）
+                          访问密码（留空保持不变）
                         </label>
                         <input
                           type="password"
@@ -1523,31 +1415,25 @@ export function SettingsModal() {
                           placeholder={
                             settings?.remoteAccess?.hasAccessToken
                               ? `已设置 (${settings.remoteAccess.accessTokenMasked})`
-                              : '点击上方「生成口令」或自行输入'
+                              : '点击上方「生成密码」或自行输入'
                           }
                           className="ink-input w-full px-2.5 py-1.5 text-xs"
                         />
                       </div>
                     </div>
 
-                    {/* Concise cloudflared snippet */}
-                    <div className="rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-2.5 py-2 space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-black">
-                          Cloudflare Tunnel 快速启动命令：
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => void handleCopy(tunnelCmd)}
-                          className="ink-btn fill-mint px-2 py-0.5 text-[10.5px]"
-                        >
-                          {copiedText === tunnelCmd ? '已复制' : '复制命令'}
-                        </button>
-                      </div>
-                      <code className="block text-[11px] font-mono font-bold break-all text-[var(--ink-soft)]">
-                        {tunnelCmd}
-                      </code>
-                    </div>
+                    <details className="rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-2.5 py-2">
+                      <summary className="cursor-pointer text-[11.5px] font-black text-[var(--ink)]">
+                        外出不在同一 Wi-Fi 怎么连？
+                      </summary>
+                      <p className="mt-1.5 text-[11px] font-bold leading-relaxed text-[var(--ink-soft)]">
+                        可以使用常见远程工具（如 Tailscale 私人组网、Cloudflare Tunnel、cpolar 或个人反向代理），把本机{' '}
+                        <code className="rounded border border-[var(--ink)] bg-[var(--bg-muted)] px-1 py-0.5">
+                          http://127.0.0.1:{activePort}
+                        </code>{' '}
+                        映射为外部访问地址后填到上方，并开启访问密码即可安全连接。
+                      </p>
+                    </details>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                       <span className="text-xs font-black text-[var(--em-green)]">
@@ -1558,7 +1444,7 @@ export function SettingsModal() {
                         disabled={saving}
                         className="ink-btn fill-cream px-3.5 py-1.5 text-xs"
                       >
-                        {saving ? '保存中...' : '保存远程访问配置'}
+                        {saving ? '保存中...' : '保存连接设置'}
                       </button>
                     </div>
                   </form>

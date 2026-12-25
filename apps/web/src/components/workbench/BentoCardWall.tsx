@@ -128,7 +128,7 @@ function extractHtmlCardMetadata(
   htmlText: string,
   filename: string
 ): { title: string; summary: string } {
-  const fallbackTitle = filename.replace(/\.(html?|HTML?)$/, '').trim() || '交互 HTML 活卡片';
+  const fallbackTitle = filename.replace(/\.(html?|HTML?)$/, '').trim() || 'HTML 互动卡片';
   try {
     const parser = new DOMParser();
     const doc = parser.parseFromString(htmlText, 'text/html');
@@ -143,7 +143,7 @@ function extractHtmlCardMetadata(
     const title = parsedTitle || h1Text || fallbackTitle;
     const summary =
       metaDesc ||
-      (h1Text && h1Text !== title ? h1Text : `导入自 ${filename} 的交互式 HTML 活卡片（进度自动持久化）`);
+      (h1Text && h1Text !== title ? h1Text : `导入自 ${filename} 的 HTML 互动卡片（打卡进度自动保存）`);
     return {
       title: title.slice(0, 80),
       summary: summary.slice(0, 140),
@@ -153,7 +153,7 @@ function extractHtmlCardMetadata(
     const title = titleMatch?.[1]?.replace(/\s+/g, ' ').trim() || fallbackTitle;
     return {
       title: title.slice(0, 80),
-      summary: `导入自 ${filename} 的交互式 HTML 活卡片（进度自动持久化）`,
+      summary: `导入自 ${filename} 的 HTML 互动卡片（打卡进度自动保存）`,
     };
   }
 }
@@ -757,7 +757,7 @@ export function BentoCardWall({
       const meta = extractHtmlCardMetadata(htmlText, file.name);
       const created = await addCard(plugin.id, {
         title: meta.title,
-        tag: '活卡片',
+        tag: '互动卡片',
         summary: meta.summary,
         renderKind: 'interactive-html',
         content: htmlText,
@@ -767,10 +767,10 @@ export function BentoCardWall({
       });
       if (created) {
         onSelectCard(created.id);
-        setRefNotice(`已导入 HTML 活卡片《${created.title}》，打卡进度自动持久化`);
+        setRefNotice(`已导入 HTML 互动卡《${created.title}》，打卡进度自动保存`);
       }
     } catch (err) {
-      setRefNotice(err instanceof Error ? `导入 HTML 失败：${err.message}` : '导入 HTML 活卡片失败');
+      setRefNotice(err instanceof Error ? `导入 HTML 失败：${err.message}` : '导入 HTML 互动卡失败');
     } finally {
       setImportingHtml(false);
     }
@@ -785,7 +785,7 @@ export function BentoCardWall({
       const meta = extractHtmlCardMetadata(htmlText, file.name);
       setRenderKind('interactive-html');
       setTitle(meta.title);
-      setTag('活卡片');
+      setTag('互动卡片');
       setSummary(meta.summary);
       setAccent('mint');
       setBentoSpan('feature');
@@ -1244,11 +1244,11 @@ export function BentoCardWall({
             type="button"
             disabled={importingHtml}
             onClick={() => htmlCardInputRef.current?.click()}
-            title="选择本地 .html/.htm 交互学习应用（如打卡清单、路线图），一键变成可持久化活卡片"
+            title="选择本地 .html/.htm 互动页面（如打卡清单、路线图），一键导入为互动卡片"
             className="ink-btn fill-mint px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
           >
             <FileCode2 className="w-3 h-3 shrink-0" />
-            {importingHtml ? '导入中…' : '导入 HTML 活卡片'}
+            {importingHtml ? '导入中…' : '导入 HTML 互动卡'}
           </button>
         </div>
       </div>
@@ -1598,7 +1598,7 @@ export function BentoCardWall({
                   {(
                     [
                       { id: 'markdown', label: '精读 MD' },
-                      { id: 'interactive-html', label: '活沙盒 HTML' },
+                      { id: 'interactive-html', label: '互动卡 HTML' },
                       { id: 'video-companion', label: '网课伴看' },
                     ] as Array<{ id: CardRenderKind; label: string }>
                   ).map((item) => (

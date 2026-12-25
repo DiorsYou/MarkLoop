@@ -1,21 +1,10 @@
-import {
-  Children,
-  cloneElement,
-  isValidElement,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AgentChatRequest,
   KnowledgeCard,
   KnowledgePluginWithCards,
   LearningSkillDefinition,
 } from '@learning-os/shared';
-import ReactMarkdown, { type Components } from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import {
   Activity,
   AlertCircle,
@@ -42,6 +31,7 @@ import {
 } from 'lucide-react';
 import { listPluginReferences, type ReferenceFileItem } from '../../lib/api';
 import { useOSStore } from '../../store/useOSStore';
+import { SketchMarkdown } from '../common/SketchMarkdown';
 
 interface AgentPaneProps {
   plugin: KnowledgePluginWithCards;
@@ -51,8 +41,19 @@ interface AgentPaneProps {
   compactHeader?: boolean;
 }
 
+const REASONING_EFFORT_CYCLE: Array<{
+  id: 'low' | 'medium' | 'high';
+  label: string;
+  hint: string;
+  fill: string;
+}> = [
+  { id: 'low', label: '轻', hint: '轻度思考：响应更快、直接简明作答', fill: 'fill-paper' },
+  { id: 'medium', label: '中', hint: '中度思考：平衡速度与深度（默认）', fill: 'fill-cream' },
+  { id: 'high', label: '深', hint: '深度思考：充分推演边界条件与关键步骤', fill: 'fill-lilac' },
+];
+
 const MODE_OPTIONS: Array<{
-  id: AgentChatRequest['mode'];
+  id: 'explain' | 'socratic' | 'quiz';
   label: string;
   hint: string;
   activeClass: string;
@@ -60,7 +61,6 @@ const MODE_OPTIONS: Array<{
   { id: 'explain', label: '解释', hint: '直白拆解核心概念', activeClass: 'fill-sky' },
   { id: 'socratic', label: '启发', hint: '苏格拉底追问引导', activeClass: 'fill-mint' },
   { id: 'quiz', label: '出题', hint: '生成速测检验题', activeClass: 'fill-cream' },
-  { id: 'reasoner', label: 'R1 深度', hint: '深度推理链剖析', activeClass: 'fill-lilac' },
 ];
 
 const SKILL_CATEGORY_META: Record<
@@ -142,142 +142,6 @@ function detectInputTrigger(text: string, caret: number): TriggerMatch | null {
   return null;
 }
 
-function renderCitationString(text: string): ReactNode {
-  if (!text) return text;
-  const citeRegex = /\[(\d{1,2})\s*:\s*([^\]\n]{1,100})\]/g;
-  if (!citeRegex.test(text)) return text;
-  citeRegex.lastIndex = 0;
-
-  const parts: ReactNode[] = [];
-  let lastIdx = 0;
-  let match: RegExpExecArray | null = citeRegex.exec(text);
-  let keyIdx = 0;
-
-  while (match !== null) {
-    if (match.index > lastIdx) {
-      parts.push(text.slice(lastIdx, match.index));
-    }
-    const num = match[1];
-    const sourceLoc = match[2].trim();
-    parts.push(
-      <span
-        key={`cite-${keyIdx++}`}
-        title={`资料库溯源 ${match[0]}`}
-        className="inline-flex items-baseline gap-0.5 mx-0.5 px-1.5 py-[1px] rounded-md border border-current/60 fill-sky text-[10.5px] font-black leading-snug align-baseline"
-      >
-        <span className="font-mono">[{num}]</span>
-        <span className="max-w-[180px] truncate">{sourceLoc}</span>
-      </span>
-    );
-    lastIdx = match.index + match[0].length;
-    match = citeRegex.exec(text);
-  }
-
-  if (lastIdx < text.length) {
-    parts.push(text.slice(lastIdx));
-  }
-  return parts;
-}
-
-function renderWithCitations(node: ReactNode): ReactNode {
-  return Children.map(node, (child) => {
-    if (typeof child === 'string') {
-      return renderCitationString(child);
-    }
-    if (isValidElement<{ children?: ReactNode }>(child)) {
-      if (child.type === 'code' || child.type === 'pre') {
-        return child;
-      }
-      if (child.props.children !== undefined) {
-        return cloneElement(child, {
-          children: renderWithCitations(child.props.children),
-        });
-      }
-    }
-    return child;
-  });
-}
-
-const AGENT_MARKDOWN_COMPONENTS: Components = {
-  h1: ({ children }) => (
-    <h1 className="text-[13.5px] font-black tracking-tight mt-2 mb-1 border-b border-current/40 pb-0.5">
-      {renderWithCitations(children)}
-    </h1>
-  ),
-  h2: ({ children }) => (
-    <h2 className="text-[13px] font-black tracking-tight mt-2 mb-1">
-      {renderWithCitations(children)}
-    </h2>
-  ),
-  h3: ({ children }) => (
-    <h3 className="text-xs font-black mt-1.5 mb-0.5">
-      {renderWithCitations(children)}
-    </h3>
-  ),
-  p: ({ children }) => (
-    <p className="m-0 leading-[1.65] break-words">{renderWithCitations(children)}</p>
-  ),
-  ul: ({ children }) => (
-    <ul className="pl-4 my-1 list-disc space-y-1 leading-[1.6]">{children}</ul>
-  ),
-  ol: ({ children }) => (
-    <ol className="pl-4 my-1 list-decimal space-y-1 leading-[1.6]">{children}</ol>
-  ),
-  li: ({ children }) => (
-    <li className="break-words">{renderWithCitations(children)}</li>
-  ),
-  strong: ({ children }) => (
-    <strong className="font-black">{renderWithCitations(children)}</strong>
-  ),
-  blockquote: ({ children }) => (
-    <blockquote className="my-1.5 pl-2.5 pr-2 py-1 border-l-[3px] border-current rounded-r-lg fill-cream font-bold">
-      {renderWithCitations(children)}
-    </blockquote>
-  ),
-  code: ({ className, children, ...props }) => {
-    const isBlock = Boolean(className);
-    if (isBlock) {
-      return (
-        <code className={`${className ?? ''} text-[11px] font-mono`} {...props}>
-          {children}
-        </code>
-      );
-    }
-    return (
-      <code
-        className="px-1 py-0.5 rounded border border-current/35 bg-[var(--bg-muted)] font-mono text-[11px] font-bold break-all"
-        {...props}
-      >
-        {children}
-      </code>
-    );
-  },
-  pre: ({ children }) => (
-    <pre className="my-1.5 w-full max-w-full overflow-x-auto ink-scroll rounded-lg border-[1.5px] border-current bg-[var(--bg-muted)] p-2 font-mono text-[11px] leading-relaxed">
-      {children}
-    </pre>
-  ),
-  table: ({ children }) => (
-    <div className="my-2 w-full max-w-full overflow-x-auto ink-scroll rounded-lg border-[1.5px] border-current fill-paper">
-      <table className="w-full min-w-max border-collapse text-[11.5px] leading-snug">
-        {children}
-      </table>
-    </div>
-  ),
-  thead: ({ children }) => <thead className="fill-cream">{children}</thead>,
-  th: ({ children }) => (
-    <th className="border-b-[1.5px] border-r border-current last:border-r-0 px-2 py-1.5 text-left font-black whitespace-nowrap">
-      {renderWithCitations(children)}
-    </th>
-  ),
-  td: ({ children }) => (
-    <td className="border-b border-r border-current/30 last:border-r-0 px-2 py-1.5 font-medium align-top max-w-[240px] break-words">
-      {renderWithCitations(children)}
-    </td>
-  ),
-  hr: () => <hr className="my-2 border-t border-dashed border-current/40" />,
-};
-
 export function AgentPane({
   plugin,
   activeCard,
@@ -286,6 +150,7 @@ export function AgentPane({
   compactHeader = false,
 }: AgentPaneProps) {
   const [mode, setMode] = useState<AgentChatRequest['mode']>('explain');
+  const [reasoningEffort, setReasoningEffort] = useState<'low' | 'medium' | 'high'>('medium');
   const [input, setInput] = useState('');
   const [caretPos, setCaretPos] = useState(0);
   const [manualMenu, setManualMenu] = useState<'slash' | 'mention' | null>(null);
@@ -394,11 +259,8 @@ export function AgentPane({
   );
 
   const activeModelLabel = useMemo(() => {
-    if (mode === 'reasoner') {
-      return settings?.reasoner.model || 'deepseek-reasoner';
-    }
-    return settings?.primary.model || 'deepseek-chat';
-  }, [mode, settings]);
+    return settings?.primary?.model || '未配置模型';
+  }, [settings]);
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -559,7 +421,11 @@ export function AgentPane({
     }
 
     setActiveSkill(skill);
-    if (skill.preferredMode) {
+    if (
+      skill.preferredMode === 'explain' ||
+      skill.preferredMode === 'socratic' ||
+      skill.preferredMode === 'quiz'
+    ) {
       setMode(skill.preferredMode);
     }
     textareaRef.current?.focus();
@@ -630,7 +496,12 @@ export function AgentPane({
 
     const effectiveMode =
       overrideMode ?? resolvedSkill?.preferredMode ?? mode;
-    if (resolvedSkill?.preferredMode && !overrideMode) {
+    if (
+      !overrideMode &&
+      (resolvedSkill?.preferredMode === 'explain' ||
+        resolvedSkill?.preferredMode === 'socratic' ||
+        resolvedSkill?.preferredMode === 'quiz')
+    ) {
       setMode(resolvedSkill.preferredMode);
     }
 
@@ -659,6 +530,7 @@ export function AgentPane({
       mentionedStickyIds: stickiesToSend,
       enabledRefNames: pluginReferences.length > 0 ? enabledRefNames : undefined,
       strictGrounding: strictGrounding || undefined,
+      reasoningEffort,
     });
   };
 
@@ -785,6 +657,16 @@ export function AgentPane({
     }
   };
 
+  const currentEffortMeta =
+    REASONING_EFFORT_CYCLE.find((item) => item.id === reasoningEffort) ??
+    REASONING_EFFORT_CYCLE[1];
+
+  const cycleReasoningEffort = () => {
+    const idx = REASONING_EFFORT_CYCLE.findIndex((item) => item.id === reasoningEffort);
+    const next = REASONING_EFFORT_CYCLE[(idx + 1) % REASONING_EFFORT_CYCLE.length];
+    setReasoningEffort(next.id);
+  };
+
   const hasDraftToSend = input.trim().length > 0 || activeSkill !== null;
 
   const renderToolActivityStrip = (live: boolean) => {
@@ -863,10 +745,10 @@ export function AgentPane({
             {hasTelemetry && (
               <span
                 className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full border-[1.5px] border-current fill-mint text-[10px] font-black shrink-0"
-                title="Agent 已同步左侧交互沙盒的实时状态"
+                title="AI 已同步左侧互动卡片的实时状态"
               >
                 <Activity className="w-2.5 h-2.5" />
-                沙盒连线
+                互动已连线
               </span>
             )}
             {messages.length > 0 && !isStreamingHere && (
@@ -884,7 +766,7 @@ export function AgentPane({
         </div>
       )}
 
-      {/* 4-Mode Compact Switcher */}
+      {/* 3-Mode Compact Teaching Switcher */}
       <div className="px-2 py-1.5 border-b-[1.5px] border-current/25 flex items-center gap-1 shrink-0">
         {MODE_OPTIONS.map((opt) => {
           const active = mode === opt.id;
@@ -974,21 +856,16 @@ export function AgentPane({
                     </span>
                   )}
                   <div
-                    className={`max-w-[95%] min-w-0 overflow-hidden px-2.5 py-2 text-xs leading-relaxed break-words ${
-                      isUser ? 'bubble-user font-bold' : 'bubble-agent'
+                    className={`max-w-[95%] min-w-0 overflow-hidden break-words ${
+                      isUser
+                        ? 'bubble-user px-2.5 py-2 text-xs leading-relaxed font-bold'
+                        : 'bubble-agent px-3 py-2.5'
                     }`}
                   >
                     {isUser ? (
                       <span className="whitespace-pre-wrap break-words">{msg.content}</span>
                     ) : (
-                      <div className="space-y-1.5 min-w-0 w-full">
-                        <ReactMarkdown
-                          remarkPlugins={[remarkGfm]}
-                          components={AGENT_MARKDOWN_COMPONENTS}
-                        >
-                          {msg.content}
-                        </ReactMarkdown>
-                      </div>
+                      <SketchMarkdown content={msg.content} compact />
                     )}
                   </div>
                   {!isUser && msg.modelUsed && (
@@ -1171,25 +1048,18 @@ export function AgentPane({
         {isStreamingHere && (
           <div className="flex flex-col items-start gap-1.5 w-full min-w-0">
             {renderToolActivityStrip(true)}
-            <div className="bubble-agent max-w-[95%] min-w-0 overflow-hidden px-2.5 py-2 text-xs leading-relaxed break-words">
+            <div className="bubble-agent max-w-[95%] min-w-0 overflow-hidden px-3 py-2.5 break-words">
               {streamingText ? (
-                <div className="space-y-1.5 min-w-0 w-full">
-                  <ReactMarkdown
-                    remarkPlugins={[remarkGfm]}
-                    components={AGENT_MARKDOWN_COMPONENTS}
-                  >
-                    {streamingText}
-                  </ReactMarkdown>
-                  <span className="inline-block w-1.5 h-3.5 align-middle ml-0.5 bg-current animate-pulse" />
+                <div className="min-w-0 w-full">
+                  <SketchMarkdown content={streamingText} compact />
+                  <span className="inline-block w-1.5 h-3.5 mt-1 align-middle bg-current animate-pulse" />
                 </div>
               ) : (
                 <span className="inline-flex items-center gap-1 font-black text-[11px]">
                   <span className="w-1.5 h-1.5 rounded-full bg-current animate-bounce" />
                   <span className="w-1.5 h-1.5 rounded-full bg-current animate-bounce [animation-delay:120ms]" />
                   <span className="w-1.5 h-1.5 rounded-full bg-current animate-bounce [animation-delay:240ms]" />
-                  <span className="ml-1">
-                    {mode === 'reasoner' ? 'R1 深度推演中…' : 'Agent 思考中…'}
-                  </span>
+                  <span className="ml-1">思考中…</span>
                 </span>
               )}
             </div>
@@ -1514,9 +1384,9 @@ export function AgentPane({
             />
           </div>
 
-          {/* Composer Footer: / Skills & @ Mentions Trigger Pills + Stop / Steer / Send */}
-          <div className="px-1.5 pb-1.5 pt-0.5 flex items-center justify-between gap-1.5">
-            <div className="flex items-center gap-1 shrink-0">
+          {/* Composer Footer: / Skills, @ Mentions & Reasoning Effort Cycle Pill + Stop / Steer / Send */}
+          <div className="px-1.5 pb-1.5 pt-0.5 flex flex-wrap items-center justify-between gap-1">
+            <div className="flex flex-wrap items-center gap-1 shrink-0">
               <button
                 type="button"
                 onClick={() => {
@@ -1544,6 +1414,14 @@ export function AgentPane({
               >
                 <AtSign className="w-3 h-3" />
                 引用
+              </button>
+              <button
+                type="button"
+                onClick={cycleReasoningEffort}
+                title={`${currentEffortMeta.hint}（点击在 轻 / 中 / 深 之间切换）`}
+                className={`px-2 py-1 rounded-lg border-[1.5px] border-current text-[11px] font-black inline-flex items-center gap-0.5 cursor-pointer ${currentEffortMeta.fill}`}
+              >
+                思考: {currentEffortMeta.label}
               </button>
             </div>
 

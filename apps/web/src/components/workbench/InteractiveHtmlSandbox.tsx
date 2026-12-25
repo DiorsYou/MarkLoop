@@ -668,7 +668,7 @@ export function InteractiveHtmlSandbox({ card }: InteractiveHtmlSandboxProps) {
               } ${justSynced ? 'scale-105' : ''}`}
             >
               <Activity className="w-3 h-3 shrink-0" />
-              {telemetry ? '实时状态已同步' : '交互活沙盒'}
+              {telemetry ? '实时状态已同步' : '互动卡片'}
             </span>
           )}
 
@@ -694,7 +694,7 @@ export function InteractiveHtmlSandbox({ card }: InteractiveHtmlSandboxProps) {
               onClick={handleAskAboutState}
               disabled={streamingCardId === card.id}
               className="ink-btn fill-sky px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 disabled:opacity-50"
-              title="让 Agent 结合当前交互沙盒状态或打卡进度讲解"
+              title="让 AI 结合当前互动卡片状态或打卡进度讲解"
             >
               <Sparkles className="w-3 h-3" />
               问当前状态
@@ -704,7 +704,7 @@ export function InteractiveHtmlSandbox({ card }: InteractiveHtmlSandboxProps) {
             type="button"
             onClick={() => setIframeKey((k) => k + 1)}
             className="ink-btn fill-paper px-2 py-1 text-[11px] font-extrabold inline-flex items-center gap-1"
-            title="刷新交互沙盒（保留已持久化的打卡进度）"
+            title="刷新互动卡片（保留已自动保存的打卡进度）"
           >
             <RefreshCw className="w-3 h-3" />
             刷新

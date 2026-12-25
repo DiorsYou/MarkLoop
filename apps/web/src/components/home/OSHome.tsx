@@ -800,7 +800,7 @@ export function OSHome() {
                           )}
                           {hasSandbox && (
                             <span className="rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] font-extrabold">
-                              活沙盒
+                              互动卡片
                             </span>
                           )}
                           {hasVideo && (

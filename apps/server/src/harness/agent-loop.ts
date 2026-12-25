@@ -23,6 +23,7 @@ import type {
 } from '@learning-os/shared';
 import type { VaultStore } from '../vault/store.js';
 import {
+  buildReasoningProviderOptions,
   describeFrameWithVision,
   doesPrimarySupportVision,
   parseImageDataUrl,
@@ -185,7 +186,7 @@ function buildOfflineSimulationReply(params: {
       .map(([k, v]) => `\`${k}=${typeof v === 'object' ? JSON.stringify(v) : String(v)}\``)
       .join('、');
     lines.push('');
-    lines.push(`📊 **已读取你的活沙盒实时参数**：${telemetryPairs}。你刚才的调节已经实时同步进 Harness 上下文，接入在线模型后可直接基于这些数值做动态诊断！`);
+    lines.push(`📊 **已读取你的互动卡片实时参数**：${telemetryPairs}。你刚才的调节已经实时同步进上下文，接入在线模型后可直接基于这些数值做动态诊断！`);
   }
 
   if (compareCard) {
@@ -219,7 +220,7 @@ function buildOfflineSimulationReply(params: {
   if (referenceFilesCount > 0) {
     lines.push('');
     lines.push(
-      `📎 **已检测到 ${referenceFilesCount} 份插件参考资料**：接入在线模型后，Agent 可在最多 **${AGENT_MAX_STEPS} 步** 自治循环中自由分片读取 PDF / Word / Excel / EPUB / HTML，直接拆成多张 Bento 活卡片与学习计划！`,
+      `📎 **已检测到 ${referenceFilesCount} 份插件参考资料**：接入在线模型后，Agent 可在最多 **${AGENT_MAX_STEPS} 步** 自治循环中自由分片读取 PDF / Word / Excel / EPUB / HTML，直接拆成多张 Bento 互动卡片与学习计划！`,
     );
   }
 
@@ -334,6 +335,7 @@ export async function runAgentLoop(
       pluginId: req.pluginId,
       cardId: req.cardId,
       mode: effectiveMode,
+      reasoningEffort: req.reasoningEffort ?? 'medium',
       modelUsed,
       offlineMode,
       maxSteps: AGENT_MAX_STEPS,
@@ -412,6 +414,7 @@ export async function runAgentLoop(
     history: priorHistory,
     userMessage: req.message,
     mode: effectiveMode,
+    reasoningEffort: req.reasoningEffort,
     widgetTelemetry: req.widgetTelemetry,
     videoTimestampSec: req.videoTimestampSec,
     visionDescription,
@@ -509,13 +512,20 @@ export async function runAgentLoop(
 
       // DeepSeek R1 (`deepseek-reasoner`) endpoints often reject tool definitions; omit tools for reasoner models.
       const supportsTools = !resolved.modelName.toLowerCase().includes('reasoner');
+      const reasoningProviderOptions = buildReasoningProviderOptions(
+        resolved,
+        req.reasoningEffort,
+      );
 
-      try {
+      const runStreamAttempt = async (withProviderOptions: boolean): Promise<void> => {
         const streamResult = streamText({
           model: resolved.model,
           system: built.systemPrefix,
           messages: built.messages,
           ...(supportsTools ? { tools, maxSteps: AGENT_MAX_STEPS } : {}),
+          ...(withProviderOptions && reasoningProviderOptions
+            ? { providerOptions: reasoningProviderOptions }
+            : {}),
           ...(abortSignal ? { abortSignal } : {}),
           onStepFinish: () => {
             stepCount += 1;
@@ -530,6 +540,23 @@ export async function runAgentLoop(
           if (!delta) continue;
           fullText += delta;
           await callbacks.onTextDelta?.(delta);
+        }
+      };
+
+      try {
+        try {
+          await runStreamAttempt(true);
+        } catch (firstErr) {
+          // Fail-soft: if an upstream provider rejects reasoning_effort/thinking before emitting output, retry cleanly without providerOptions
+          if (
+            reasoningProviderOptions &&
+            !fullText &&
+            !isAbortSignalError(firstErr, abortSignal)
+          ) {
+            await runStreamAttempt(false);
+          } else {
+            throw firstErr;
+          }
         }
 
         if (!aborted && !fullText.trim()) {
@@ -605,13 +632,13 @@ function buildStableOSHarnessSystemPrefix(): string {
     '1. **自由探索工作区**：`list_plugins`、`list_plugin_cards`、`read_card`、`list_reference_files`、`inspect_reference_file`（大文档/大书遵循 `mode="toc"` -> `mode="search"` -> `mode="chunk"`）。',
     '2. **自由建造学习资产**：',
     '   - `create_plugin`：需要新学科/新专题空间时直接新建知识插件。',
-    '   - `create_card`：自由选择创建 **原生漫画手账 Markdown 卡片**（`renderKind: "markdown"`，善用 **粗体** 和 `==荧光笔高亮==`）或 **自包含互动 HTML 活工具/小模拟器/打卡器**（`renderKind: "interactive-html"`，零外部 CDN，底色 `#FAF6EC`，`2px solid #1E1D1B` 描边，`3px 3px 0 #1E1D1B` 阴影，支持 `localStorage` 持久化并调用 `window.LearningBridge?.reportState(...)`）！',
+    '   - `create_card`：自由选择创建 **原生漫画手账 Markdown 卡片**（`renderKind: "markdown"`，善用 **粗体** 和 `==荧光笔高亮==`）或 **自包含互动 HTML 小工具/模拟器/打卡器**（`renderKind: "interactive-html"`，零外部 CDN，底色 `#FAF6EC`，`2px solid #1E1D1B` 描边，`3px 3px 0 #1E1D1B` 阴影，支持 `localStorage` 持久化并调用 `window.LearningBridge?.reportState(...)`）！',
     '   - `update_card` / `delete_card`：按用户要求打磨或清理卡片。',
     '   - `link_local_reference`：把用户提供的本地大书/文件夹零拷贝挂载到插件。',
     '   - `create_plan_item` / `toggle_plan_item` / `delete_plan_item`：直接编排首页「今日计划清单」。',
     '   - `pin_sticky_note` / `update_sticky_note`：创建、修改或为便签绑定 `pluginId` + `cardId` 直达入口。',
     '3. **便签直达入口黄金法则**：当本次指令附带了用户的源便签（`stickyId`）时，一旦你为它新建或定位到了最合适的插件与卡片，**务必调用 `update_sticky_note({ id: stickyId, pluginId, cardId })`**，让这张便签立刻拥有「直达 ↗」传送门！',
-    '4. **执行完毕后简洁汇报**：清晰列出你实际新建/修改了哪些插件、卡片、计划或便签直达绑定，方便用户一键点进去使用。',
+    '4. **执行完毕后简洁汇报**：按手账笔记格式清晰列出新建或修改的插件、卡片、计划与便签直达绑定；可在 1–3 处关键结论上克制使用 `==重点==` 高亮，代码标注语言标签，对比用简洁表格，方便用户快速阅读。',
   ].join('\n');
 }
 
@@ -626,6 +653,17 @@ function buildOSWorkspaceSnapshot(
   const sourceSticky = req.stickyId ? stickies.find((s) => s.id === req.stickyId) ?? null : null;
 
   const parts: string[] = [];
+
+  if (req.mode === 'reasoner' || activeSkill?.preferredMode === 'reasoner') {
+    parts.push(
+      '[深度思考模式] 请先完整梳理核心假设、约束条件与方案权衡，再执行必要工具或给出精炼、结构化的结论。',
+    );
+  }
+  if (req.reasoningEffort === 'low') {
+    parts.push('[思考强度：轻] 请直接简洁作答并高效执行必要工具，减少不必要的铺垫。');
+  } else if (req.reasoningEffort === 'high') {
+    parts.push('[思考强度：深] 请充分推演关键步骤、隐含假设与边界情况后再执行工具并给出精炼结论。');
+  }
 
   if (activeSkill && activeSkill.promptTemplate.trim()) {
     parts.push(
@@ -774,6 +812,7 @@ export async function runOSHarnessLoop(
     detail: {
       scope: 'os',
       mode: wantReasoner ? 'reasoner' : 'auto',
+      reasoningEffort: req.reasoningEffort ?? 'medium',
       modelUsed,
       offlineMode,
       maxSteps: OS_HARNESS_MAX_STEPS,
@@ -842,8 +881,12 @@ export async function runOSHarnessLoop(
       });
 
       const supportsTools = !resolved.modelName.toLowerCase().includes('reasoner');
+      const reasoningProviderOptions = buildReasoningProviderOptions(
+        resolved,
+        req.reasoningEffort,
+      );
 
-      try {
+      const runOSStreamAttempt = async (withProviderOptions: boolean): Promise<void> => {
         const streamResult = streamText({
           model: resolved.model,
           system: systemPrefix,
@@ -862,6 +905,9 @@ export async function runOSHarnessLoop(
             },
           ],
           ...(supportsTools ? { tools, maxSteps: OS_HARNESS_MAX_STEPS } : {}),
+          ...(withProviderOptions && reasoningProviderOptions
+            ? { providerOptions: reasoningProviderOptions }
+            : {}),
           ...(abortSignal ? { abortSignal } : {}),
           onStepFinish: () => {
             stepCount += 1;
@@ -876,6 +922,22 @@ export async function runOSHarnessLoop(
           if (!delta) continue;
           fullText += delta;
           await callbacks.onTextDelta?.(delta);
+        }
+      };
+
+      try {
+        try {
+          await runOSStreamAttempt(true);
+        } catch (firstErr) {
+          if (
+            reasoningProviderOptions &&
+            !fullText &&
+            !isAbortSignalError(firstErr, abortSignal)
+          ) {
+            await runOSStreamAttempt(false);
+          } else {
+            throw firstErr;
+          }
         }
 
         if (!aborted && !fullText.trim()) {
@@ -1183,17 +1245,17 @@ function buildFallbackForgedPlugin(req: ForgePluginRequest): z.infer<typeof forg
           `  3. **工程/现实边界条件**（决定你能否在真实世界避坑）`,
           '',
           '## 2. 推荐精读顺序',
-          `- 先在右侧打开 **「${topic} 交互掌握度沙盒」** 标定自己的薄弱环节；`,
+          `- 先在右侧打开 **「${topic} 交互掌握度测试卡」** 标定自己的薄弱环节；`,
           `- 再把 **「高频误区」** 卡片直接拖到中间 Agent 区域做跨卡对比！`,
         ].join('\n'),
       },
       {
-        title: `${topic} 交互掌握度沙盒`,
-        tag: '活沙盒',
+        title: `${topic} 交互掌握度测试卡`,
+        tag: '互动卡片',
         bentoSpan: 'wide',
         accent: 'mint',
         estimatedMinutes: 5,
-        summary: `可交互漫画滑块组件：实时调节概念直觉、演练频率与迁移能力，并将瓶颈遥测给 Agent 导师。`,
+        summary: `可交互漫画滑块组件：实时调节概念直觉、演练频率与迁移能力，并将瓶颈状态同步给 AI 导师。`,
         renderKind: 'interactive-html',
         content: buildInteractiveStarterHtml(topic, goal),
       },

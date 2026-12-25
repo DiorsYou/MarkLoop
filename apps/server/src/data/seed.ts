@@ -227,7 +227,7 @@ const CONTEXT_BUDGET_WIDGET_HTML = wrapSketchWidget(
   `
   <div class="panel">
     <div class="between" style="margin-bottom:8px;">
-      <h3 class="title">Context 预算与 Compaction 实时沙盒</h3>
+      <h3 class="title">Context 预算与 Compaction 互动演示</h3>
       <div class="row">
         <span id="cacheBadge" class="badge sky">KV Prefix 稳定 ✓</span>
         <span id="statusBadge" class="badge mint">安全水位</span>
@@ -1131,7 +1131,7 @@ const ENGLISH_CLOZE_WIDGET_HTML = wrapSketchWidget(
 );
 
 const LRU_WIDGET_HTML = wrapSketchWidget(
-  'LRU 双向链表 + 哈希表 O(1) 沙盒',
+  'LRU 双向链表 + 哈希表 O(1) 互动演示',
   `
   .chain {
     display: flex;
@@ -1380,8 +1380,8 @@ export function createSeedData(): {
         {
           id: 'card-harness-ctx-lab',
           pluginId: 'plug-harness',
-          title: 'Context 预算与 Compaction 互动沙盒',
-          tag: '活沙盒 · 核心',
+          title: 'Context 预算与 Compaction 互动演示',
+          tag: '互动卡片 · 核心',
           bentoSpan: 'feature',
           accent: 'sky',
           estimatedMinutes: 8,
@@ -1427,7 +1427,7 @@ export function createSeedData(): {
           id: 'card-harness-mcp-lab',
           pluginId: 'plug-harness',
           title: 'MCP JSON-RPC 3-Step 握手实验台',
-          tag: '活沙盒 · 协议',
+          tag: '互动卡片 · 协议',
           bentoSpan: 'wide',
           accent: 'lilac',
           estimatedMinutes: 8,
@@ -1538,7 +1538,7 @@ export function createSeedData(): {
           id: 'card-fin-dcf-lab',
           pluginId: 'plug-finance',
           title: 'DCF 利率 vs 估值互动模拟器',
-          tag: '活沙盒 · 估值',
+          tag: '互动卡片 · 估值',
           bentoSpan: 'wide',
           accent: 'cream',
           estimatedMinutes: 8,
@@ -1655,7 +1655,7 @@ export function createSeedData(): {
 - 1 年期短债久期 ≈ \`1\`：利率降 \`1%\`，价格仅涨约 **\`+1%\`**（稳如存款）。
 - 30 年期超长债久期 ≈ \`20\`：利率降 \`1%\`，价格暴涨约 **\`+20%\`**（反之加息 1% 也会回撤近 20%！）。
 
-**延伸洞察**：不仅债券有久期，高估值成长股本质也是**超长久期资产**——可以把这张卡拖到 Agent 区与 DCF 沙盒对比！`,
+**延伸洞察**：不仅债券有久期，高估值成长股本质也是**超长久期资产**——可以把这张卡拖到 Agent 区与 DCF 互动卡对比！`,
           highlights: [{ id: 'hl-fb-1', text: 'ΔP/P ≈ -修正久期 D_mod × 收益率变化 Δy', color: 'sky' }],
           fsrs: makeInitialFsrs(30),
           order: 4,
@@ -1836,7 +1836,7 @@ export function createSeedData(): {
           id: 'card-eng-cloze-lab',
           pluginId: 'plug-english',
           title: '3 分钟语境完形：AI Podcast 精练',
-          tag: '活沙盒 · 碎片',
+          tag: '互动卡片 · 碎片',
           bentoSpan: 'wide',
           accent: 'mint',
           estimatedMinutes: 3,
@@ -1938,8 +1938,8 @@ export function createSeedData(): {
         {
           id: 'card-algo-lru-lab',
           pluginId: 'plug-algo',
-          title: 'LRU 双向链表 + HashMap O(1) 沙盒',
-          tag: '活沙盒 · 必考',
+          title: 'LRU 双向链表 + HashMap O(1) 互动演示',
+          tag: '互动卡片 · 必考',
           bentoSpan: 'wide',
           accent: 'coral',
           estimatedMinutes: 8,
@@ -2078,7 +2078,7 @@ while (l + 1 < r) {
   const plans: StudyPlanItem[] = [
     {
       id: 'plan-1',
-      text: '拉动 Context Budget 沙盒滑块，触发一次 Compaction 并打开右上角 X-Ray 透视',
+      text: '拉动 Context Budget 互动卡滑块，触发一次 Compaction 并打开右上角 X-Ray 透视',
       done: false,
       estimatedMinutes: 10,
       pluginId: 'plug-harness',
@@ -2108,7 +2108,7 @@ while (l + 1 < r) {
     },
     {
       id: 'plan-4',
-      text: '在 LRU 双向链表沙盒演练一次满容量淘汰，完成一次记忆巩固打卡',
+      text: '在 LRU 双向链表互动卡演练一次满容量淘汰，完成一次记忆巩固打卡',
       done: false,
       estimatedMinutes: 10,
       pluginId: 'plug-algo',

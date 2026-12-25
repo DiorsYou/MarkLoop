@@ -12,8 +12,12 @@ import type {
 
 export type ModelRole = 'primary' | 'reasoner' | 'vision';
 
+export type ReasoningEffort = 'low' | 'medium' | 'high';
+
 export interface ResolveModelOptions {
   sessionId?: string;
+  /** Internal flag for endpoint testing of the dedicated reasoner slot without falling back to primary */
+  useSeparateSlot?: boolean;
 }
 
 export interface ResolvedLanguageModel {
@@ -383,6 +387,53 @@ export function parseModelsWithCapabilities(payload: unknown): ModelCapabilityIn
   return Array.from(byId.values()).sort((a, b) => a.id.localeCompare(b.id));
 }
 
+export function buildReasoningProviderOptions(
+  resolved: ResolvedLanguageModel,
+  effort?: ReasoningEffort,
+): Record<string, Record<string, string | number | boolean | Record<string, string | number | boolean>>> | undefined {
+  if (!effort) return undefined;
+
+  switch (resolved.provider) {
+    case 'openai':
+      return {
+        openai: {
+          reasoningEffort: effort,
+        },
+      };
+
+    case 'anthropic': {
+      // Only send extended thinking budget on Claude 3.7+ / 4+ models; skip on 'low' effort
+      const supportsThinking = /claude[-_.]?(3[.-]7|4|sonnet-4|opus-4|haiku-4)/i.test(
+        resolved.modelName,
+      );
+      if (!supportsThinking || effort === 'low') {
+        return undefined;
+      }
+      return {
+        anthropic: {
+          thinking: {
+            type: 'enabled',
+            budgetTokens: effort === 'high' ? 8192 : 2048,
+          },
+        },
+      };
+    }
+
+    case 'openai-compatible':
+    case 'deepseek':
+    case 'ollama':
+      // @ai-sdk/openai-compatible maps providerOptions['openai-compatible'].reasoningEffort -> `reasoning_effort`
+      return {
+        'openai-compatible': {
+          reasoningEffort: effort,
+        },
+      };
+
+    default:
+      return undefined;
+  }
+}
+
 export function doesPrimarySupportVision(settings: AppSettings): boolean {
   if (typeof settings.primarySupportsVision === 'boolean') {
     return settings.primarySupportsVision;
@@ -395,32 +446,45 @@ export function doesPrimarySupportVision(settings: AppSettings): boolean {
 function getEffectiveConfig(
   settings: AppSettings,
   role: ModelRole,
-): (ModelEndpointConfig & { enabled?: boolean }) | null {
+  useSeparateSlot = false,
+): { cfg: ModelEndpointConfig & { enabled?: boolean }; effectiveRole: ModelRole } | null {
   if (role === 'vision') {
     if (!settings.vision?.enabled) {
       return null;
     }
-    return settings.vision;
+    return { cfg: settings.vision, effectiveRole: 'vision' };
   }
 
   if (role === 'reasoner') {
     const cfg = settings.reasoner;
-    if (!cfg) return null;
+    const separateActive =
+      Boolean(cfg) &&
+      (useSeparateSlot || (cfg.enabled === true && Boolean(cfg.model?.trim())));
+
+    if (!separateActive) {
+      return settings.primary ? { cfg: settings.primary, effectiveRole: 'primary' } : null;
+    }
+
     const sameProviderAsPrimary = cfg.provider === settings.primary.provider;
     return {
-      ...cfg,
-      apiKey:
-        cfg.apiKey?.trim() || (sameProviderAsPrimary ? settings.primary.apiKey?.trim() ?? '' : ''),
-      baseUrl:
-        cfg.baseUrl?.trim() || (sameProviderAsPrimary ? settings.primary.baseUrl?.trim() ?? '' : ''),
+      cfg: {
+        ...cfg,
+        apiKey:
+          cfg.apiKey?.trim() || (sameProviderAsPrimary ? settings.primary.apiKey?.trim() ?? '' : ''),
+        baseUrl:
+          cfg.baseUrl?.trim() || (sameProviderAsPrimary ? settings.primary.baseUrl?.trim() ?? '' : ''),
+      },
+      effectiveRole: 'reasoner',
     };
   }
 
-  return settings.primary ?? null;
+  return settings.primary ? { cfg: settings.primary, effectiveRole: 'primary' } : null;
 }
 
 /**
  * Resolves a Vercel AI SDK LanguageModel for the requested role ('primary' | 'reasoner' | 'vision').
+ * When role === 'reasoner' and `settings.reasoner.enabled !== true` (or model is blank), seamlessly
+ * routes to `settings.primary` so unified modern models handle normal & deep-thinking modes cleanly.
  * Returns null when credentials are missing (except for local `ollama`) or when the vision slot is disabled.
  * Automatically injects `x-opencode-session` header whenever `baseUrl` targets `opencode.ai`.
  */
@@ -429,13 +493,14 @@ export function resolveLanguageModel(
   role: ModelRole,
   options: ResolveModelOptions = {},
 ): ResolvedLanguageModel | null {
-  const cfg = getEffectiveConfig(settings, role);
-  if (!cfg) return null;
+  const resolvedCfg = getEffectiveConfig(settings, role, Boolean(options.useSeparateSlot));
+  if (!resolvedCfg) return null;
 
+  const { cfg, effectiveRole } = resolvedCfg;
   const provider = cfg.provider;
   const apiKey = cfg.apiKey?.trim() ?? '';
   const baseUrl = cfg.baseUrl?.trim() || DEFAULT_BASE_URLS[provider] || '';
-  const modelName = cfg.model?.trim() || DEFAULT_MODELS[provider][role];
+  const modelName = cfg.model?.trim() || DEFAULT_MODELS[provider][effectiveRole];
   const headers = buildProviderHeaders(baseUrl, options.sessionId);
 
   if (provider !== 'ollama' && !apiKey) {
@@ -710,7 +775,33 @@ export async function testEndpointConnection(
     };
   }
 
-  const resolved = resolveLanguageModel(settings, role, { sessionId: 'ping' });
+  if (role === 'reasoner') {
+    if (settings.reasoner?.enabled !== true) {
+      return {
+        ok: false,
+        role,
+        provider: rawCfg.provider,
+        model: rawCfg.model || '',
+        latencyMs: 0,
+        message: '独立深度思考模型尚未启用（当前默认使用主模型）。如需单独配置并测试，请先勾选开启。',
+      };
+    }
+    if (!rawCfg.model?.trim()) {
+      return {
+        ok: false,
+        role,
+        provider: rawCfg.provider,
+        model: '',
+        latencyMs: 0,
+        message: '请先填写独立深度思考模型名称后再发起连通测试。',
+      };
+    }
+  }
+
+  const resolved = resolveLanguageModel(settings, role, {
+    sessionId: 'ping',
+    useSeparateSlot: role === 'reasoner',
+  });
   if (!resolved) {
     return {
       ok: false,
