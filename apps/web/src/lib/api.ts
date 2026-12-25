@@ -1,0 +1,922 @@
+import type {
+  AccentToken,
+  AgentChatRequest,
+  BentoSpan,
+  CardRenderKind,
+  ChatMessage,
+  ContextBudgetSnapshot,
+  ExtractCardsRequest,
+  ExtractCardsResponse,
+  ForgePluginRequest,
+  HarnessTraceEvent,
+  KnowledgeCard,
+  KnowledgePluginWithCards,
+  LearningSkillDefinition,
+  ModelCapabilityInfo,
+  NetworkInfoResponse,
+  OSCommandRequest,
+  PublicSettings,
+  StickyNote,
+  StudyPlanItem,
+  VideoHighlightNote,
+} from '@learning-os/shared';
+
+export interface CreateCardInput {
+  title: string;
+  tag: string;
+  summary: string;
+  renderKind: CardRenderKind;
+  content: string;
+  accent: AccentToken;
+  bentoSpan?: BentoSpan;
+  estimatedMinutes?: number;
+}
+
+export interface CreatePlanInput {
+  text: string;
+  pluginId?: string;
+  cardId?: string;
+  estimatedMinutes?: number;
+  dueDate?: string;
+}
+
+export interface CreateStickyInput {
+  title: string;
+  text: string;
+  accent?: AccentToken;
+  pinned?: boolean;
+  pluginId?: string;
+  cardId?: string;
+}
+
+export interface TestSettingsResult {
+  ok: boolean;
+  role?: 'primary' | 'reasoner' | 'vision';
+  provider?: string;
+  model?: string;
+  latencyMs?: number;
+  reply?: string;
+  message?: string;
+  error?: string;
+}
+
+export interface ForgePluginResponse {
+  plugin: KnowledgePluginWithCards;
+  plans?: StudyPlanItem[];
+  extractedFrom?: string[];
+  offlineMode?: boolean;
+}
+
+export interface ChunkVideoNotesResponse {
+  card?: KnowledgeCard;
+  notes?: VideoHighlightNote[];
+}
+
+export interface AvailableModelsResponse {
+  ok: boolean;
+  models: string[];
+  modelDetails?: ModelCapabilityInfo[];
+  activeCapability?: ModelCapabilityInfo;
+  baseUrl?: string;
+  error?: string;
+}
+
+export interface LinkedReferenceItem {
+  id: string;
+  label: string;
+  localPath: string;
+  kind: 'file' | 'directory';
+  linkedAt: string;
+}
+
+export interface ReferenceFileItem {
+  id: string;
+  pluginId: string;
+  name: string;
+  filename: string;
+  ext: string;
+  size: number;
+  sizeBytes: number;
+  source?: 'uploaded' | 'linked' | 'web';
+  sourceUrl?: string;
+  sourceKind?: 'webpage' | 'llms-txt' | 'github';
+  enabled?: boolean;
+  localPath?: string;
+  linkId?: string;
+  modifiedAt?: string;
+  uploadedAt: string;
+}
+
+export interface ImportUrlReferenceResponse {
+  file: ReferenceFileItem;
+  files: ReferenceFileItem[];
+  links: LinkedReferenceItem[];
+}
+
+export interface ToggleReferenceResponse {
+  files: ReferenceFileItem[];
+  links: LinkedReferenceItem[];
+}
+
+export interface ReindexLibraryResponse {
+  ok: boolean;
+  chunkCount?: number;
+  sourceCount?: number;
+  backend?: string;
+  totalChunks?: number;
+  indexedSources?: number;
+  engine?: string;
+}
+
+export type ReferenceFileMeta = ReferenceFileItem;
+
+export interface PluginReferencesResponse {
+  files: ReferenceFileItem[];
+  links: LinkedReferenceItem[];
+}
+
+export interface LinkReferenceResponse {
+  link: LinkedReferenceItem;
+  files: ReferenceFileItem[];
+  links: LinkedReferenceItem[];
+}
+
+export interface UnlinkReferenceResponse {
+  ok: boolean;
+  files: ReferenceFileItem[];
+  links: LinkedReferenceItem[];
+}
+
+export interface SeedDemoResponse {
+  ok: boolean;
+  plugins: KnowledgePluginWithCards[];
+  plans: StudyPlanItem[];
+  stickies: StickyNote[];
+}
+
+export interface AgentStreamHandlers {
+  onTrace?: (event: HarnessTraceEvent) => void;
+  onBudget?: (budget: ContextBudgetSnapshot) => void;
+  onTextDelta?: (delta: string) => void;
+  onStatePatch?: (patch: Record<string, unknown>) => void;
+  onDone?: (payload: Record<string, unknown>) => void;
+  onError?: (err: { message: string; raw?: unknown }) => void;
+}
+
+const API_BASE = '/api';
+
+async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+
+  const text = await res.text();
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = text;
+    }
+  }
+
+  if (!res.ok) {
+    const errMsg =
+      typeof parsed === 'object' && parsed !== null && 'error' in parsed
+        ? String((parsed as { error: unknown }).error)
+        : typeof parsed === 'object' && parsed !== null && 'message' in parsed
+          ? String((parsed as { message: unknown }).message)
+          : `请求失败 (${res.status})`;
+    throw new Error(errMsg);
+  }
+
+  return parsed as T;
+}
+
+function unwrapArray<T>(data: unknown, keys: string[]): T[] {
+  if (Array.isArray(data)) return data as T[];
+  if (data && typeof data === 'object') {
+    for (const key of keys) {
+      const val = (data as Record<string, unknown>)[key];
+      if (Array.isArray(val)) return val as T[];
+    }
+  }
+  return [];
+}
+
+function unwrapObject<T>(data: unknown, key: string): T {
+  if (data && typeof data === 'object' && key in data) {
+    const val = (data as Record<string, unknown>)[key];
+    if (val && typeof val === 'object') return val as T;
+  }
+  return data as T;
+}
+
+export async function fetchPlugins(): Promise<KnowledgePluginWithCards[]> {
+  const data = await requestJson<unknown>('/plugins');
+  return unwrapArray<KnowledgePluginWithCards>(data, ['plugins', 'items']);
+}
+
+export async function createCard(
+  pluginId: string,
+  input: CreateCardInput,
+): Promise<KnowledgeCard> {
+  const data = await requestJson<unknown>(`/plugins/${encodeURIComponent(pluginId)}/cards`, {
+    method: 'POST',
+    body: JSON.stringify({
+      ...input,
+      bentoSpan: input.bentoSpan ?? 'square',
+      estimatedMinutes: input.estimatedMinutes ?? 5,
+    }),
+  });
+  return unwrapObject<KnowledgeCard>(data, 'card');
+}
+
+export async function updateCard(
+  pluginId: string,
+  cardId: string,
+  patch: Partial<KnowledgeCard>,
+): Promise<KnowledgeCard> {
+  const data = await requestJson<unknown>(
+    `/plugins/${encodeURIComponent(pluginId)}/cards/${encodeURIComponent(cardId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    },
+  );
+  return unwrapObject<KnowledgeCard>(data, 'card');
+}
+
+export async function reorderCards(
+  pluginId: string,
+  orderedIds: string[],
+): Promise<KnowledgeCard[]> {
+  const data = await requestJson<unknown>(
+    `/plugins/${encodeURIComponent(pluginId)}/cards/reorder`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        orderedIds,
+        orderedCardIds: orderedIds,
+      }),
+    },
+  );
+  return unwrapArray<KnowledgeCard>(data, ['cards', 'items']);
+}
+
+export async function reviewCard(
+  pluginId: string,
+  cardId: string,
+  rating: 1 | 2 | 3 | 4,
+): Promise<KnowledgeCard> {
+  const data = await requestJson<unknown>(
+    `/plugins/${encodeURIComponent(pluginId)}/cards/${encodeURIComponent(cardId)}/review`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ rating }),
+    },
+  );
+  return unwrapObject<KnowledgeCard>(data, 'card');
+}
+
+export async function deleteCard(
+  pluginId: string,
+  cardId: string,
+): Promise<{ ok: boolean }> {
+  const data = await requestJson<{ ok?: boolean } | null>(
+    `/plugins/${encodeURIComponent(pluginId)}/cards/${encodeURIComponent(cardId)}`,
+    { method: 'DELETE' },
+  );
+  return { ok: data?.ok !== false };
+}
+
+export async function fetchPlans(): Promise<StudyPlanItem[]> {
+  const data = await requestJson<unknown>('/plans');
+  return unwrapArray<StudyPlanItem>(data, ['plans', 'items']);
+}
+
+export async function createPlan(input: CreatePlanInput): Promise<StudyPlanItem> {
+  const data = await requestJson<unknown>('/plans', {
+    method: 'POST',
+    body: JSON.stringify({
+      text: input.text,
+      done: false,
+      estimatedMinutes: input.estimatedMinutes ?? 10,
+      pluginId: input.pluginId,
+      cardId: input.cardId,
+      dueDate: input.dueDate,
+    }),
+  });
+  return unwrapObject<StudyPlanItem>(data, 'plan');
+}
+
+export async function updatePlan(
+  id: string,
+  patch: Partial<StudyPlanItem>,
+): Promise<StudyPlanItem> {
+  const data = await requestJson<unknown>(`/plans/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+  return unwrapObject<StudyPlanItem>(data, 'plan');
+}
+
+export async function deletePlan(id: string): Promise<void> {
+  await requestJson<unknown>(`/plans/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function fetchStickies(): Promise<StickyNote[]> {
+  const data = await requestJson<unknown>('/stickies');
+  return unwrapArray<StickyNote>(data, ['stickies', 'items']);
+}
+
+export async function createSticky(input: CreateStickyInput): Promise<StickyNote> {
+  const data = await requestJson<unknown>('/stickies', {
+    method: 'POST',
+    body: JSON.stringify({
+      title: input.title,
+      text: input.text,
+      accent: input.accent ?? 'cream',
+      pinned: input.pinned,
+      pluginId: input.pluginId,
+      cardId: input.cardId,
+    }),
+  });
+  return unwrapObject<StickyNote>(data, 'sticky');
+}
+
+export async function updateSticky(
+  id: string,
+  patch: Partial<StickyNote>,
+): Promise<StickyNote> {
+  const data = await requestJson<unknown>(`/stickies/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+  return unwrapObject<StickyNote>(data, 'sticky');
+}
+
+export async function deleteSticky(id: string): Promise<void> {
+  await requestJson<unknown>(`/stickies/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function fetchChatHistory(cardId: string): Promise<ChatMessage[]> {
+  const data = await requestJson<unknown>(`/chats/${encodeURIComponent(cardId)}`);
+  return unwrapArray<ChatMessage>(data, ['messages', 'history', 'chats']);
+}
+
+export async function clearChatHistory(cardId: string): Promise<void> {
+  await requestJson<unknown>(`/chats/${encodeURIComponent(cardId)}`, { method: 'DELETE' });
+}
+
+export async function fetchSettings(): Promise<PublicSettings> {
+  const data = await requestJson<unknown>('/settings');
+  return unwrapObject<PublicSettings>(data, 'settings');
+}
+
+export async function saveSettings(patch: Record<string, unknown>): Promise<PublicSettings> {
+  const data = await requestJson<unknown>('/settings', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+  return unwrapObject<PublicSettings>(data, 'settings');
+}
+
+export async function testSettings(
+  role: 'primary' | 'reasoner' | 'vision' = 'primary',
+): Promise<TestSettingsResult> {
+  return requestJson<TestSettingsResult>('/settings/test', {
+    method: 'POST',
+    body: JSON.stringify({ role }),
+  });
+}
+
+export async function fetchAvailableModels(
+  role: 'primary' | 'reasoner' | 'vision' = 'primary',
+): Promise<AvailableModelsResponse> {
+  const data = await requestJson<AvailableModelsResponse>(
+    `/settings/models?role=${encodeURIComponent(role)}`,
+  );
+  return {
+    ok: Boolean(data?.ok),
+    models: Array.isArray(data?.models) ? data.models : [],
+    modelDetails: Array.isArray(data?.modelDetails) ? data.modelDetails : undefined,
+    activeCapability: data?.activeCapability,
+    baseUrl: data?.baseUrl,
+    error: data?.error,
+  };
+}
+
+export const fetchModels = fetchAvailableModels;
+
+function normalizeReferenceFile(
+  raw: Record<string, unknown>,
+  pluginId: string,
+): ReferenceFileItem {
+  const name =
+    typeof raw.name === 'string' && raw.name
+      ? raw.name
+      : typeof raw.filename === 'string'
+        ? raw.filename
+        : 'reference';
+  const filename =
+    typeof raw.filename === 'string' && raw.filename ? raw.filename : name;
+  const size =
+    typeof raw.size === 'number'
+      ? raw.size
+      : typeof raw.sizeBytes === 'number'
+        ? raw.sizeBytes
+        : 0;
+  const sizeBytes = typeof raw.sizeBytes === 'number' ? raw.sizeBytes : size;
+  const ext =
+    typeof raw.ext === 'string'
+      ? raw.ext
+      : name.includes('.')
+        ? `.${name.split('.').pop()?.toLowerCase() ?? ''}`
+        : '';
+  const source: 'uploaded' | 'linked' | 'web' | undefined =
+    raw.source === 'linked'
+      ? 'linked'
+      : raw.source === 'web'
+        ? 'web'
+        : raw.source === 'uploaded'
+          ? 'uploaded'
+          : undefined;
+  const sourceKind: 'webpage' | 'llms-txt' | 'github' | undefined =
+    raw.sourceKind === 'webpage' ||
+    raw.sourceKind === 'llms-txt' ||
+    raw.sourceKind === 'github'
+      ? raw.sourceKind
+      : undefined;
+  const enabled = typeof raw.enabled === 'boolean' ? raw.enabled : true;
+  const modifiedAt =
+    typeof raw.modifiedAt === 'string'
+      ? raw.modifiedAt
+      : typeof raw.uploadedAt === 'string'
+        ? raw.uploadedAt
+        : undefined;
+  const uploadedAt =
+    typeof raw.uploadedAt === 'string'
+      ? raw.uploadedAt
+      : (modifiedAt ?? '');
+  const id =
+    typeof raw.id === 'string' && raw.id
+      ? raw.id
+      : `${source ?? 'ref'}:${typeof raw.linkId === 'string' ? raw.linkId : ''}:${name}`;
+
+  return {
+    id,
+    pluginId: typeof raw.pluginId === 'string' ? raw.pluginId : pluginId,
+    name,
+    filename,
+    ext,
+    size,
+    sizeBytes,
+    source,
+    sourceUrl: typeof raw.sourceUrl === 'string' ? raw.sourceUrl : undefined,
+    sourceKind,
+    enabled,
+    localPath: typeof raw.localPath === 'string' ? raw.localPath : undefined,
+    linkId: typeof raw.linkId === 'string' ? raw.linkId : undefined,
+    modifiedAt,
+    uploadedAt,
+  };
+}
+
+function normalizeReferencesList(raw: unknown, pluginId: string): ReferenceFileItem[] {
+  const arr = unwrapArray<Record<string, unknown>>(raw, ['files', 'references', 'items']);
+  return arr.map((item) => normalizeReferenceFile(item, pluginId));
+}
+
+export async function listPluginReferences(
+  pluginId: string,
+): Promise<PluginReferencesResponse> {
+  const data = await requestJson<unknown>(
+    `/plugins/${encodeURIComponent(pluginId)}/references`,
+  );
+  const files = normalizeReferencesList(data, pluginId);
+  const links =
+    data && typeof data === 'object' && Array.isArray((data as { links?: unknown }).links)
+      ? ((data as { links: LinkedReferenceItem[] }).links)
+      : [];
+  return { files, links };
+}
+
+export async function linkPluginReference(
+  pluginId: string,
+  localPath: string,
+): Promise<LinkReferenceResponse> {
+  const data = await requestJson<{
+    link: LinkedReferenceItem;
+    files?: Record<string, unknown>[];
+    links?: LinkedReferenceItem[];
+  }>(`/plugins/${encodeURIComponent(pluginId)}/references/link`, {
+    method: 'POST',
+    body: JSON.stringify({ localPath }),
+  });
+  return {
+    link: data.link,
+    files: Array.isArray(data.files)
+      ? data.files.map((item) => normalizeReferenceFile(item, pluginId))
+      : [],
+    links: Array.isArray(data.links) ? data.links : data.link ? [data.link] : [],
+  };
+}
+
+export async function unlinkPluginReference(
+  pluginId: string,
+  linkId: string,
+): Promise<UnlinkReferenceResponse> {
+  const data = await requestJson<{
+    ok?: boolean;
+    files?: Record<string, unknown>[];
+    links?: LinkedReferenceItem[];
+  }>(
+    `/plugins/${encodeURIComponent(pluginId)}/references/link/${encodeURIComponent(linkId)}`,
+    { method: 'DELETE' },
+  );
+  return {
+    ok: data.ok !== false,
+    files: Array.isArray(data.files)
+      ? data.files.map((item) => normalizeReferenceFile(item, pluginId))
+      : [],
+    links: Array.isArray(data.links) ? data.links : [],
+  };
+}
+
+export async function importPluginUrlReference(
+  pluginId: string,
+  payload: { url: string; kind?: 'auto' | 'webpage' | 'llms-txt' | 'github' },
+): Promise<ImportUrlReferenceResponse> {
+  const data = await requestJson<{
+    file?: Record<string, unknown>;
+    reference?: Record<string, unknown>;
+    files?: Record<string, unknown>[];
+    links?: LinkedReferenceItem[];
+  }>(`/plugins/${encodeURIComponent(pluginId)}/references/url`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const rawFile = data.file ?? data.reference ?? {};
+  return {
+    file: normalizeReferenceFile(rawFile, pluginId),
+    files: Array.isArray(data.files)
+      ? data.files.map((item) => normalizeReferenceFile(item, pluginId))
+      : [],
+    links: Array.isArray(data.links) ? data.links : [],
+  };
+}
+
+export async function togglePluginReference(
+  pluginId: string,
+  name: string,
+  enabled: boolean,
+): Promise<ToggleReferenceResponse> {
+  const data = await requestJson<{
+    files?: Record<string, unknown>[];
+    links?: LinkedReferenceItem[];
+  }>(`/plugins/${encodeURIComponent(pluginId)}/references/toggle`, {
+    method: 'POST',
+    body: JSON.stringify({ name, enabled }),
+  });
+  return {
+    files: Array.isArray(data.files)
+      ? data.files.map((item) => normalizeReferenceFile(item, pluginId))
+      : [],
+    links: Array.isArray(data.links) ? data.links : [],
+  };
+}
+
+export async function reindexPluginLibrary(
+  pluginId: string,
+): Promise<ReindexLibraryResponse> {
+  const data = await requestJson<Partial<ReindexLibraryResponse>>(
+    `/plugins/${encodeURIComponent(pluginId)}/references/reindex`,
+    { method: 'POST' },
+  );
+  const chunkCount = data?.chunkCount ?? data?.totalChunks;
+  const sourceCount = data?.sourceCount ?? data?.indexedSources;
+  const backend = data?.backend ?? data?.engine;
+  return {
+    ok: data?.ok !== false,
+    chunkCount,
+    sourceCount,
+    backend,
+    totalChunks: chunkCount,
+    indexedSources: sourceCount,
+    engine: backend,
+  };
+}
+
+export async function listReferenceFiles(pluginId: string): Promise<ReferenceFileItem[]> {
+  const res = await listPluginReferences(pluginId);
+  return res.files;
+}
+
+export async function uploadReferenceFile(
+  pluginId: string,
+  file: File,
+): Promise<ReferenceFileItem> {
+  const form = new FormData();
+  form.append('file', file);
+
+  const res = await fetch(`${API_BASE}/plugins/${encodeURIComponent(pluginId)}/references`, {
+    method: 'POST',
+    body: form,
+  });
+
+  const text = await res.text();
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = text;
+    }
+  }
+
+  if (!res.ok) {
+    const errMsg =
+      typeof parsed === 'object' && parsed !== null && 'error' in parsed
+        ? String((parsed as { error: unknown }).error)
+        : typeof parsed === 'object' && parsed !== null && 'message' in parsed
+          ? String((parsed as { message: unknown }).message)
+          : `上传参考资料失败 (${res.status})`;
+    throw new Error(errMsg);
+  }
+
+  let item: Record<string, unknown> = {};
+  if (parsed && typeof parsed === 'object') {
+    if ('reference' in parsed && typeof (parsed as { reference?: unknown }).reference === 'object') {
+      item = (parsed as { reference: Record<string, unknown> }).reference;
+    } else if ('file' in parsed && typeof (parsed as { file?: unknown }).file === 'object') {
+      item = (parsed as { file: Record<string, unknown> }).file;
+    } else {
+      item = parsed as Record<string, unknown>;
+    }
+  }
+  return normalizeReferenceFile(item, pluginId);
+}
+
+export async function fetchNetworkInfo(): Promise<NetworkInfoResponse> {
+  return requestJson<NetworkInfoResponse>('/network');
+}
+
+export async function fetchSkills(): Promise<LearningSkillDefinition[]> {
+  const data = await requestJson<unknown>('/skills');
+  return unwrapArray<LearningSkillDefinition>(data, ['skills', 'items']);
+}
+
+export async function seedDemoWorkspace(): Promise<SeedDemoResponse> {
+  const data = await requestJson<Partial<SeedDemoResponse>>('/vault/seed-demo', {
+    method: 'POST',
+  });
+  return {
+    ok: data?.ok !== false,
+    plugins: Array.isArray(data?.plugins) ? data.plugins : [],
+    plans: Array.isArray(data?.plans) ? data.plans : [],
+    stickies: Array.isArray(data?.stickies) ? data.stickies : [],
+  };
+}
+
+export async function forgePlugin(req: ForgePluginRequest): Promise<ForgePluginResponse> {
+  const payload: ForgePluginRequest = {
+    topic: req.topic,
+    goal: req.goal,
+    dailyMinutes: req.dailyMinutes,
+    icon: req.icon,
+    localPaths: req.localPaths && req.localPaths.length > 0 ? req.localPaths : undefined,
+    uploadedFiles:
+      req.uploadedFiles && req.uploadedFiles.length > 0 ? req.uploadedFiles : undefined,
+    webUrls: req.webUrls && req.webUrls.length > 0 ? req.webUrls : undefined,
+    mode: req.mode,
+  };
+  const data = await requestJson<unknown>('/agent/forge-plugin', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  if (data && typeof data === 'object' && 'plugin' in data) {
+    return data as ForgePluginResponse;
+  }
+  return { plugin: data as KnowledgePluginWithCards };
+}
+
+export async function extractCardsFromReferences(
+  pluginId: string,
+  payload: ExtractCardsRequest,
+): Promise<ExtractCardsResponse> {
+  const data = await requestJson<Partial<ExtractCardsResponse>>(
+    `/plugins/${encodeURIComponent(pluginId)}/extract-cards`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+  return {
+    cards: Array.isArray(data?.cards) ? data.cards : [],
+    plans: Array.isArray(data?.plans) ? data.plans : [],
+    extractedFrom: Array.isArray(data?.extractedFrom) ? data.extractedFrom : [],
+    offlineMode: Boolean(data?.offlineMode),
+  };
+}
+
+export async function chunkVideoNotes(req: {
+  pluginId: string;
+  cardId: string;
+  transcriptText: string;
+  chunkMinutes?: number;
+}): Promise<ChunkVideoNotesResponse> {
+  return requestJson<ChunkVideoNotesResponse>('/video/chunk-notes', {
+    method: 'POST',
+    body: JSON.stringify(req),
+  });
+}
+
+function dispatchSseBlock(rawBlock: string, handlers: AgentStreamHandlers): void {
+  const lines = rawBlock.split('\n');
+  let eventName = 'message';
+  const dataLines: string[] = [];
+
+  for (const line of lines) {
+    if (!line || line.startsWith(':')) continue;
+    if (line.startsWith('event:')) {
+      eventName = line.slice(6).trim();
+    } else if (line.startsWith('data:')) {
+      const value = line.slice(5);
+      dataLines.push(value.startsWith(' ') ? value.slice(1) : value);
+    }
+  }
+
+  if (dataLines.length === 0) return;
+
+  const dataStr = dataLines.join('\n');
+  let parsed: unknown = dataStr;
+  try {
+    parsed = JSON.parse(dataStr);
+  } catch {
+    parsed = dataStr;
+  }
+
+  switch (eventName) {
+    case 'trace':
+      handlers.onTrace?.(parsed as HarnessTraceEvent);
+      break;
+    case 'budget':
+      handlers.onBudget?.(parsed as ContextBudgetSnapshot);
+      break;
+    case 'text_delta': {
+      let delta = '';
+      if (typeof parsed === 'string') {
+        delta = parsed;
+      } else if (parsed && typeof parsed === 'object') {
+        const obj = parsed as Record<string, unknown>;
+        if (typeof obj.delta === 'string') delta = obj.delta;
+        else if (typeof obj.text === 'string') delta = obj.text;
+        else if (typeof obj.content === 'string') delta = obj.content;
+      }
+      if (delta) handlers.onTextDelta?.(delta);
+      break;
+    }
+    case 'state_patch':
+      handlers.onStatePatch?.(
+        parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {},
+      );
+      break;
+    case 'done':
+      handlers.onDone?.(
+        parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {},
+      );
+      break;
+    case 'error': {
+      const message =
+        typeof parsed === 'string'
+          ? parsed
+          : parsed && typeof parsed === 'object' && 'message' in parsed
+            ? String((parsed as { message: unknown }).message)
+            : parsed && typeof parsed === 'object' && 'error' in parsed
+              ? String((parsed as { error: unknown }).error)
+              : 'Agent 对话发生错误';
+      handlers.onError?.({ message, raw: parsed });
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+function isAbortError(err: unknown): boolean {
+  return (
+    (typeof DOMException !== 'undefined' &&
+      err instanceof DOMException &&
+      err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
+
+async function streamSseEndpoint(
+  path: string,
+  body: unknown,
+  handlers: AgentStreamHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) return;
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+  } catch (err) {
+    if (signal?.aborted || isAbortError(err)) return;
+    throw err;
+  }
+
+  if (signal?.aborted) return;
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    let message = `Agent 请求失败 (${res.status})`;
+    if (errText) {
+      try {
+        const parsed = JSON.parse(errText) as { error?: string; message?: string };
+        message = parsed.error ?? parsed.message ?? message;
+      } catch {
+        message = errText;
+      }
+    }
+    handlers.onError?.({ message });
+    return;
+  }
+
+  if (!res.body) {
+    handlers.onError?.({ message: '流式响应体为空' });
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+
+  const onAbort = () => {
+    void reader.cancel().catch(() => undefined);
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    while (true) {
+      if (signal?.aborted) break;
+      const { value, done } = await reader.read();
+      if (done || signal?.aborted) break;
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+
+      let boundaryIdx = buffer.indexOf('\n\n');
+      while (boundaryIdx !== -1) {
+        const block = buffer.slice(0, boundaryIdx);
+        buffer = buffer.slice(boundaryIdx + 2);
+        if (block.trim() && !signal?.aborted) {
+          dispatchSseBlock(block, handlers);
+        }
+        boundaryIdx = buffer.indexOf('\n\n');
+      }
+    }
+
+    if (!signal?.aborted) {
+      buffer += decoder.decode().replace(/\r\n/g, '\n');
+      if (buffer.trim()) {
+        dispatchSseBlock(buffer, handlers);
+      }
+    }
+  } catch (err) {
+    if (signal?.aborted || isAbortError(err)) return;
+    throw err;
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    reader.releaseLock();
+  }
+}
+
+export async function streamAgentChat(
+  req: AgentChatRequest,
+  handlers: AgentStreamHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
+  return streamSseEndpoint('/agent/chat', req, handlers, signal);
+}
+
+export async function streamOSCommand(
+  req: OSCommandRequest,
+  handlers: AgentStreamHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
+  return streamSseEndpoint('/agent/os-command', req, handlers, signal);
+}

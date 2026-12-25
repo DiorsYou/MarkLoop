@@ -1,0 +1,252 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { AgentChatRequest, LearningSkillDefinition } from '@learning-os/shared';
+
+const VALID_CATEGORIES = new Set<LearningSkillDefinition['category']>([
+  'create',
+  'drill',
+  'analyze',
+  'session',
+]);
+
+const VALID_MODES = new Set<AgentChatRequest['mode']>([
+  'explain',
+  'socratic',
+  'quiz',
+  'reasoner',
+]);
+
+function normalizeCommand(raw: string): string {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return '';
+  return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+}
+
+export const BUILTIN_LEARNING_SKILLS: LearningSkillDefinition[] = [
+  {
+    id: 'skill-card',
+    command: '/card',
+    name: '拆成新卡片',
+    description: '将当前讨论或 @资料 提炼为一张原生漫画 Bento 卡片并写入插件',
+    category: 'create',
+    promptTemplate:
+      '请调用 `create_card` 工具，把当前正在学习的核心主题（若有 @ 提及的参考资料，请先用 `inspect_reference_file` 读取关键片段）浓缩成一张高密度的**原生漫画手账风 Markdown 卡片**（`renderKind: "markdown"`，善用 **粗体** 和 `==荧光笔高亮==` 标注最核心考点与代码/公式模板，控制在 250-450 字）。创建完成后向用户简明汇报新卡片标题与核心亮点。',
+  },
+  {
+    id: 'skill-plan',
+    command: '/plan',
+    name: '排入今日计划',
+    description: '拆出 1–3 条 5–15 分钟微任务并直接写入首页今日清单',
+    category: 'create',
+    promptTemplate:
+      '请围绕当前卡片或用户提出的目标，拆解出 1 到 3 条颗粒度在 5–15 分钟、立刻可执行的微学习任务，并逐条调用 `create_plan_item` 工具写入首页今日清单。完成后用简洁清单向用户汇报安排与预计总耗时。',
+  },
+  {
+    id: 'skill-sticky',
+    command: '/sticky',
+    name: '浓缩贴便签',
+    description: '提炼一句铁律/公式/高频易错点并钉在手账便签墙',
+    category: 'create',
+    promptTemplate:
+      '请把当前最值得反复看的核心口诀、关键公式或高频避坑铁律浓缩成一张极简速记便签（正文 <= 120 字，直击要害），并调用 `pin_sticky_note`（设置 `pinned: true`）直接钉在用户的桌面便签墙上。完成后告知用户便签已固定。',
+  },
+  {
+    id: 'skill-quiz',
+    command: '/quiz',
+    name: '苏格拉底出题',
+    description: '出 2 道带隐藏陷阱的诊断题，等你作答后再揭晓解析',
+    category: 'drill',
+    preferredMode: 'quiz',
+    promptTemplate:
+      '请围绕当前知识卡片（以及用户 @ 提及的资料/卡片），设计 **2 道高质量诊断题**（可包含概念辨析、边界条件或代码/公式找错），每道题都埋入 1 个真实面试/实战中极易踩中的隐藏陷阱。**重要：本轮只出题并给出简短提示，不要直接泄露标准答案，等待用户作答后再逐题点评！**',
+  },
+  {
+    id: 'skill-feynman',
+    command: '/feynman',
+    name: '费曼反向考核',
+    description: '扮演好奇小白追问你，直到你能不靠术语糊弄地讲透',
+    category: 'drill',
+    preferredMode: 'socratic',
+    promptTemplate:
+      '启动**费曼学习法反向考核**：你现在扮演一名聪明但刚入门的好奇学习者，由用户当老师给你讲解。请先针对当前卡片最核心的一个机制抛出 1–2 个直击本质的“为什么 / 能举个生活或代码里的具体例子吗？”追问；在后续对话中，只要用户用黑话/术语一带而过，就温和但犀利地继续追问，直到用户真正用大白话讲透本质！',
+  },
+  {
+    id: 'skill-compare',
+    command: '/compare',
+    name: '跨卡串联对比',
+    description: '把当前卡片与 @卡片 / 对比卡做结构化异同与边界对照',
+    category: 'analyze',
+    promptTemplate:
+      '请将当前知识卡片与用户拖入/通过 `@` 引用的对比卡片（若未指定对比卡片，可先调用 `list_plugin_cards` 挑选最相关的相邻卡片并用 `read_card` 读取）做一次深度结构化串联对比：输出清晰的 Markdown 对比表（核心思想、适用场景、代价/权衡、最易混淆点），最后给出一句选型口诀。',
+  },
+  {
+    id: 'skill-deep',
+    command: '/deep',
+    name: 'R1 深度推演',
+    description: '切至深度推理模型，做第一性原理推导、复杂度证明与边界反例',
+    category: 'analyze',
+    preferredMode: 'reasoner',
+    promptTemplate:
+      '启动深度推演模式：请从第一性原理出发，对当前问题做完整严谨的逻辑推导、时间/空间复杂度或敏感性分析，主动构造至少 1 个极端边界条件与反例检验结论是否成立，最后提炼可迁移的通用底层规律。',
+  },
+  {
+    id: 'skill-review',
+    command: '/review',
+    name: '薄弱点复盘',
+    description: '结合活沙盒遥测、FSRS 复习状态与划重点给出下三步复盘方案',
+    category: 'analyze',
+    promptTemplate:
+      '请综合审视当前卡片的 FSRS 复习进度、用户荧光笔划重点、活沙盒实时遥测数据（如有）以及用户 `@` 引用的便签/资料，精准诊断目前最值得投入时间的 1–2 个薄弱环节，并给出具体可落地的「接下来 3 步复盘动作」（必要时可主动建议用 `/plan` 排入清单）。',
+  },
+  {
+    id: 'skill-clear',
+    command: '/clear',
+    name: '清空本卡对话',
+    description: '立即清空当前卡片的聊天记录，开启全新一轮学习',
+    category: 'session',
+    localAction: 'clear_chat',
+    promptTemplate: '',
+  },
+];
+
+function parseCustomMarkdownSkill(filePath: string): LearningSkillDefinition | null {
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n').trim();
+    if (!raw) return null;
+
+    const stem = path.basename(filePath, path.extname(filePath));
+    const safeSlug = stem
+      .toLowerCase()
+      .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    if (!safeSlug) return null;
+
+    const meta: Record<string, string> = {};
+    let body = raw;
+
+    // Simple YAML-free frontmatter parser (`--- \n key: value \n ---`)
+    const fmMatch = /^---\s*\n([\s\S]*?)\n---\s*(?:\n|$)([\s\S]*)$/.exec(raw);
+    if (fmMatch) {
+      for (const line of fmMatch[1].split('\n')) {
+        const kv = /^\s*([a-zA-Z][a-zA-Z0-9_-]*)\s*:\s*(.+?)\s*$/.exec(line);
+        if (kv) {
+          meta[kv[1].toLowerCase()] = kv[2].replace(/^['"]|['"]$/g, '').trim();
+        }
+      }
+      body = fmMatch[2].trim();
+    }
+
+    const lines = body.split('\n');
+    let headingName = '';
+    let firstDesc = '';
+    for (const ln of lines) {
+      const s = ln.trim();
+      if (!s) continue;
+      if (!headingName && s.startsWith('#')) {
+        headingName = s.replace(/^#+\s*/, '').trim();
+        continue;
+      }
+      if (!firstDesc && !s.startsWith('#')) {
+        firstDesc = s.replace(/^>\s*/, '').slice(0, 80);
+        break;
+      }
+    }
+
+    const command = normalizeCommand(meta.command || safeSlug);
+    if (!command) return null;
+
+    const categoryRaw = (meta.category || 'analyze').toLowerCase() as LearningSkillDefinition['category'];
+    const category = VALID_CATEGORIES.has(categoryRaw) ? categoryRaw : 'analyze';
+
+    const prefRaw = (meta.preferredmode || meta['preferred_mode'] || '').toLowerCase() as AgentChatRequest['mode'];
+    const preferredMode = VALID_MODES.has(prefRaw) ? prefRaw : undefined;
+
+    return {
+      id: `custom-skill-${safeSlug}`,
+      command,
+      name: meta.name || headingName || stem,
+      description: meta.description || firstDesc || `自定义学习技能 (${stem}.md)`,
+      category,
+      ...(preferredMode ? { preferredMode } : {}),
+      promptTemplate: body || raw,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Decoupled, pluggable Learning Skill Registry.
+ * Combines registered built-in skills with optional user-defined Markdown skills in `vault/skills/*.md`.
+ */
+export class SkillRegistry {
+  private readonly skills = new Map<string, LearningSkillDefinition>();
+
+  registerSkill(skill: LearningSkillDefinition): this {
+    const cmd = normalizeCommand(skill.command);
+    if (!cmd) return this;
+    this.skills.set(cmd, { ...skill, command: cmd });
+    return this;
+  }
+
+  unregisterSkill(commandOrId: string): boolean {
+    const cmd = normalizeCommand(commandOrId);
+    if (this.skills.delete(cmd)) return true;
+    for (const [key, item] of this.skills.entries()) {
+      if (item.id === commandOrId) {
+        return this.skills.delete(key);
+      }
+    }
+    return false;
+  }
+
+  private loadCustomSkillsFromVault(vaultDir?: string): LearningSkillDefinition[] {
+    if (!vaultDir) return [];
+    const skillsDir = path.join(vaultDir, 'skills');
+    if (!fs.existsSync(skillsDir)) return [];
+
+    try {
+      const entries = fs.readdirSync(skillsDir, { withFileTypes: true });
+      const custom: LearningSkillDefinition[] = [];
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.md')) continue;
+        const parsed = parseCustomMarkdownSkill(path.join(skillsDir, entry.name));
+        if (parsed) custom.push(parsed);
+      }
+      return custom.sort((a, b) => a.command.localeCompare(b.command));
+    } catch {
+      return [];
+    }
+  }
+
+  listSkills(vaultDir?: string): LearningSkillDefinition[] {
+    const merged = new Map<string, LearningSkillDefinition>();
+    for (const [cmd, def] of this.skills.entries()) {
+      merged.set(cmd, def);
+    }
+    for (const custom of this.loadCustomSkillsFromVault(vaultDir)) {
+      merged.set(custom.command, custom);
+    }
+    return Array.from(merged.values());
+  }
+
+  resolveSkill(commandOrId: string, vaultDir?: string): LearningSkillDefinition | null {
+    const raw = (commandOrId || '').trim();
+    if (!raw) return null;
+    const normalizedCmd = normalizeCommand(raw);
+    const all = this.listSkills(vaultDir);
+    return (
+      all.find((s) => s.command.toLowerCase() === normalizedCmd || s.id === raw) ?? null
+    );
+  }
+}
+
+export function createDefaultSkillRegistry(): SkillRegistry {
+  const registry = new SkillRegistry();
+  for (const skill of BUILTIN_LEARNING_SKILLS) {
+    registry.registerSkill(skill);
+  }
+  return registry;
+}
+
+export const defaultSkillRegistry = createDefaultSkillRegistry();

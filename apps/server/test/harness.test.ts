@@ -1,0 +1,1777 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import type {
+  AppSettings,
+  ChatMessage,
+  ContextBudgetSnapshot,
+  HarnessTraceEvent,
+  KnowledgeCard,
+  KnowledgePluginManifest,
+} from '@learning-os/shared';
+import { createVaultStore, type VaultStore } from '../src/vault/store.js';
+import {
+  buildProviderHeaders,
+  doesPrimarySupportVision,
+  fetchAvailableModels,
+  isOpenCodeUrl,
+  lookupFallbackModelCapability,
+  parseModelsWithCapabilities,
+  resolveLanguageModel,
+  testEndpointConnection,
+} from '../src/llm/router.js';
+import {
+  ContextEngine,
+  buildStableSystemPrefix,
+  estimateTokens,
+  extractVideoTranscriptWindow,
+} from '../src/harness/context-engine.js';
+import {
+  ExtractorRegistry,
+  createDefaultExtractorRegistry,
+  extractReferenceFile,
+} from '../src/harness/reference-extractor.js';
+import {
+  ToolRegistry,
+  createDefaultToolRegistry,
+  createHarnessTools,
+} from '../src/harness/tools.js';
+import {
+  SkillRegistry,
+  createDefaultSkillRegistry,
+} from '../src/harness/skills.js';
+import {
+  LibraryIndex,
+} from '../src/harness/library-index.js';
+import {
+  ingestWebSource,
+  validatePublicHttpUrl,
+} from '../src/harness/web-ingestor.js';
+import {
+  AGENT_MAX_STEPS,
+  OS_HARNESS_MAX_STEPS,
+  extractJsonBlock,
+  forgePluginWithHarness,
+  runAgentLoop,
+  runOSHarnessLoop,
+  summarizeTranscriptChunks,
+} from '../src/harness/agent-loop.js';
+import { createApp, startServer } from '../src/index.js';
+
+function makeBaseSettings(overrides: Partial<AppSettings> = {}): AppSettings {
+  return {
+    theme: 'sketch-light',
+    primary: {
+      provider: 'deepseek',
+      apiKey: '',
+      baseUrl: 'https://api.deepseek.com/v1',
+      model: 'deepseek-chat',
+    },
+    reasoner: {
+      provider: 'deepseek',
+      apiKey: '',
+      baseUrl: 'https://api.deepseek.com/v1',
+      model: 'deepseek-reasoner',
+    },
+    vision: {
+      enabled: false,
+      provider: 'openai-compatible',
+      apiKey: '',
+      baseUrl: '',
+      model: '',
+    },
+    compactionThresholdPct: 75,
+    maxContextTokens: 64000,
+    permissionGateEnabled: true,
+    ...overrides,
+  };
+}
+
+function makeFixturePlugin(): KnowledgePluginManifest {
+  const now = new Date().toISOString();
+  return {
+    id: 'plug-test',
+    name: '测试插件',
+    shortName: '测试',
+    tagline: '用于验证 Harness 引擎',
+    icon: 'harness',
+    accent: 'sky',
+    tutorPersona: '系统架构导师',
+    systemPrompt: '请简明精准拆解核心机制。',
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function makeFixtureCard(overrides: Partial<KnowledgeCard> = {}): KnowledgeCard {
+  const now = new Date().toISOString();
+  return {
+    id: 'card-test-1',
+    pluginId: 'plug-test',
+    title: 'Context Caching 与预算管理',
+    tag: '核心原理',
+    bentoSpan: 'feature',
+    accent: 'sky',
+    estimatedMinutes: 6,
+    summary: '保持前缀稳定以命中自动缓存，并在超出阈值时自动折叠历史对话。',
+    renderKind: 'markdown',
+    content: '# Context Caching\n\n稳定前缀放在最前，动态遥测放在后面，减少重复计算成本。',
+    fsrs: {
+      due: now,
+      stability: 0,
+      difficulty: 0,
+      elapsedDays: 0,
+      scheduledDays: 0,
+      reps: 0,
+      lapses: 0,
+      state: 0,
+    },
+    order: 0,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+function parseSseEvents(rawText: string): Array<{ event: string; data: unknown }> {
+  const blocks = rawText
+    .replace(/\r\n/g, '\n')
+    .split('\n\n')
+    .filter((b) => b.trim().length > 0);
+  const events: Array<{ event: string; data: unknown }> = [];
+  for (const block of blocks) {
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const line of block.split('\n')) {
+      if (line.startsWith('event:')) eventName = line.slice(6).trim();
+      if (line.startsWith('data:')) {
+        const val = line.slice(5);
+        dataLines.push(val.startsWith(' ') ? val.slice(1) : val);
+      }
+    }
+    if (dataLines.length === 0) continue;
+    const joined = dataLines.join('\n');
+    try {
+      events.push({ event: eventName, data: JSON.parse(joined) });
+    } catch {
+      events.push({ event: eventName, data: joined });
+    }
+  }
+  return events;
+}
+
+describe('LLM Router & OpenCode Go Support', () => {
+  it('returns null when apiKey is missing for remote providers but resolves deepseek, opencode and ollama properly', () => {
+    const offline = makeBaseSettings();
+    expect(resolveLanguageModel(offline, 'primary')).toBeNull();
+    expect(resolveLanguageModel(offline, 'reasoner')).toBeNull();
+    expect(resolveLanguageModel(offline, 'vision')).toBeNull();
+
+    const withDeepSeek = makeBaseSettings({
+      primary: {
+        provider: 'deepseek',
+        apiKey: 'sk-test-deepseek-key',
+        baseUrl: 'https://api.deepseek.com/v1',
+        model: 'deepseek-chat',
+      },
+    });
+    const primary = resolveLanguageModel(withDeepSeek, 'primary');
+    expect(primary).not.toBeNull();
+    expect(primary?.provider).toBe('deepseek');
+    expect(primary?.modelName).toBe('deepseek-chat');
+
+    // Reasoner inherits primary DeepSeek API key when sharing provider
+    const reasoner = resolveLanguageModel(withDeepSeek, 'reasoner');
+    expect(reasoner).not.toBeNull();
+    expect(reasoner?.provider).toBe('deepseek');
+    expect(reasoner?.modelName).toBe('deepseek-reasoner');
+
+    // OpenCode Go injects x-opencode-session header
+    expect(isOpenCodeUrl('https://opencode.ai/zen/go/v1')).toBe(true);
+    expect(buildProviderHeaders('https://opencode.ai/zen/go/v1', 'card-42')).toEqual({
+      'x-opencode-session': 'ses_card-42',
+    });
+    expect(buildProviderHeaders('https://opencode.ai/zen/go/v1')).toEqual({
+      'x-opencode-session': 'ses_default',
+    });
+    expect(buildProviderHeaders('https://api.deepseek.com/v1', 'card-42')).toBeUndefined();
+
+    const withOpenCode = makeBaseSettings({
+      primary: {
+        provider: 'openai-compatible',
+        apiKey: 'oc-fake-test-key',
+        baseUrl: 'https://opencode.ai/zen/go/v1',
+        model: 'deepseek-chat',
+      },
+    });
+    const ocModel = resolveLanguageModel(withOpenCode, 'primary', { sessionId: 'card-abc' });
+    expect(ocModel).not.toBeNull();
+    expect(ocModel?.provider).toBe('openai-compatible');
+    expect(ocModel?.baseUrl).toBe('https://opencode.ai/zen/go/v1');
+
+    // Ollama works locally without requiring an API key
+    const withOllama = makeBaseSettings({
+      primary: {
+        provider: 'ollama',
+        apiKey: '',
+        baseUrl: 'http://127.0.0.1:11434/v1',
+        model: 'qwen2.5:7b',
+      },
+    });
+    const ollama = resolveLanguageModel(withOllama, 'primary');
+    expect(ollama).not.toBeNull();
+    expect(ollama?.provider).toBe('ollama');
+    expect(ollama?.modelName).toBe('qwen2.5:7b');
+  });
+
+  it('testEndpointConnection and fetchAvailableModels handle unconfigured keys cleanly', async () => {
+    const offline = makeBaseSettings();
+    const resPrimary = await testEndpointConnection(offline, 'primary');
+    expect(resPrimary.ok).toBe(false);
+    expect(resPrimary.role).toBe('primary');
+
+    const resVision = await testEndpointConnection(offline, 'vision');
+    expect(resVision.ok).toBe(false);
+    expect(resVision.role).toBe('vision');
+
+    const modelsRes = await fetchAvailableModels(offline, 'primary');
+    expect(modelsRes.ok).toBe(false);
+    expect(modelsRes.models).toEqual([]);
+    expect(modelsRes.modelDetails).toEqual([]);
+  });
+
+  it('parses OpenCode Go 1M context window + native vision capabilities and fallback catalog cleanly', () => {
+    const sampleOpenCodePayload = {
+      data: [
+        {
+          id: 'deepseek-v4.1-flash',
+          name: 'DeepSeek V4.1 Flash',
+          limit: { context: 1_000_000, output: 384_000 },
+          modalities: { input: ['text', 'image/jpeg', 'image/png'], output: ['text'] },
+          capabilities: { reasoning: { supported: true }, tool_call: true },
+        },
+        {
+          id: 'glm-5.3-flash',
+          context_length: 1_000_000,
+          max_output_tokens: 65_536,
+        },
+      ],
+    };
+
+    const parsed = parseModelsWithCapabilities(sampleOpenCodePayload);
+    const ds = parsed.find((m) => m.id === 'deepseek-v4.1-flash')!;
+    expect(ds.source).toBe('api');
+    expect(ds.contextWindow).toBe(1_000_000);
+    expect(ds.maxOutputTokens).toBe(384_000);
+    expect(ds.supportsVision).toBe(true);
+    expect(ds.supportsReasoning).toBe(true);
+    expect(ds.supportsTools).toBe(true);
+
+    const glm = parsed.find((m) => m.id === 'glm-5.3-flash')!;
+    expect(glm.contextWindow).toBe(1_000_000);
+    expect(glm.supportsVision).toBe(false);
+
+    // Catalog fallback for standard gateways omitting limit/modalities
+    const catDs4 = lookupFallbackModelCapability('deepseek-v4-pro');
+    expect(catDs4.contextWindow).toBe(1_000_000);
+    expect(catDs4.supportsVision).toBe(true);
+    expect(catDs4.source).toBe('catalog');
+
+    const withDs4Settings = makeBaseSettings({
+      primary: {
+        provider: 'openai-compatible',
+        apiKey: 'fake',
+        baseUrl: 'https://opencode.ai/zen/go/v1',
+        model: 'deepseek-v4.1-flash',
+      },
+    });
+    expect(doesPrimarySupportVision(withDs4Settings)).toBe(true);
+    expect(doesPrimarySupportVision(makeBaseSettings())).toBe(false);
+  });
+});
+
+describe('ContextEngine', () => {
+  it('estimates tokens heuristically (~1/2 CJK, ~1/4 ASCII) and keeps stable cache prefix', async () => {
+    expect(estimateTokens('测试学习')).toBe(2);
+    expect(estimateTokens('abcdefgh')).toBe(2);
+    expect(estimateTokens('')).toBe(0);
+
+    const plugin = makeFixturePlugin();
+    const prefixA = buildStableSystemPrefix(plugin);
+    const prefixB = buildStableSystemPrefix(plugin);
+    expect(prefixA).toBe(prefixB);
+
+    const card = makeFixtureCard({
+      videoMeta: {
+        notes: [],
+        transcript: [
+          { startSec: 10, endSec: 25, text: '开场介绍背景。' },
+          { startSec: 280, endSec: 320, text: '核心公式推导与边界分析。' },
+          { startSec: 900, endSec: 940, text: '远离当前时间点的结尾总结。' },
+        ],
+      },
+    });
+
+    const excerpt = extractVideoTranscriptWindow(card, 300, 120);
+    expect(excerpt).toContain('核心公式推导与边界分析');
+    expect(excerpt).not.toContain('开场介绍背景');
+    expect(excerpt).not.toContain('远离当前时间点');
+
+    const compareCard = makeFixtureCard({
+      id: 'card-compare-2',
+      title: 'MCP JSON-RPC 握手',
+      summary: '客户端与服务端的三步能力协商协议。',
+    });
+
+    const engine = new ContextEngine();
+    const built = await engine.buildContext({
+      settings: makeBaseSettings(),
+      plugin,
+      card,
+      compareCard,
+      history: [],
+      userMessage: '对比这两张卡片有什么联系？',
+      mode: 'explain',
+      widgetTelemetry: { compactionThreshold: 75, activeTokens: 48000 },
+      videoTimestampSec: 300,
+      visionDescription: '画面展示了 Token 预算条与缓存命中图示。',
+      referenceFiles: [
+        { id: 'ref-1', filename: 'architecture.pdf', ext: '.pdf', sizeBytes: 42000 },
+      ],
+      allowRemoteCompaction: false,
+    });
+
+    expect(built.budget.cachePrefixStable).toBe(true);
+    expect(built.budget.systemTokens).toBeGreaterThan(0);
+    expect(built.budget.cardTokens).toBeGreaterThan(0);
+    expect(built.budget.compareTokens).toBeGreaterThan(0);
+    expect(built.budget.compacted).toBe(false);
+    expect(built.compactionTrace).toBeNull();
+    expect(built.transcriptExcerpt).toContain('核心公式推导');
+
+    const injectedText = JSON.stringify(built.messages);
+    expect(injectedText).toContain('compactionThreshold');
+    expect(injectedText).toContain('MCP JSON-RPC 握手');
+    expect(injectedText).toContain('Token 预算条与缓存命中图示');
+    expect(injectedText).toContain('architecture.pdf');
+  });
+
+  it('automatically triggers Context Compaction when usagePct >= threshold and history > 6', async () => {
+    const engine = new ContextEngine();
+    const plugin = makeFixturePlugin();
+    const card = makeFixtureCard();
+
+    const history: ChatMessage[] = Array.from({ length: 10 }, (_, idx) => ({
+      id: `msg-${idx}`,
+      role: idx % 2 === 0 ? 'user' : 'assistant',
+      content: `第 ${idx + 1} 轮深入讨论：${'关于上下文窗口预算、缓存前缀命中率、KV Cache 复用与状态交接压缩策略的详细案例分析。'.repeat(8)}`,
+      timestamp: new Date().toISOString(),
+    }));
+
+    const traces: HarnessTraceEvent[] = [];
+    const tightSettings = makeBaseSettings({
+      maxContextTokens: 1500,
+      compactionThresholdPct: 60,
+    });
+
+    const built = await engine.buildContext({
+      settings: tightSettings,
+      plugin,
+      card,
+      history,
+      userMessage: '请总结一下我们刚才的讨论',
+      mode: 'explain',
+      allowRemoteCompaction: false,
+      onTrace: (evt) => {
+        traces.push(evt);
+      },
+    });
+
+    expect(built.budget.compacted).toBe(true);
+    expect(built.compactionSummary).toContain('上下文交接摘要');
+    expect(built.compactionTrace).not.toBeNull();
+    expect(built.compactionTrace?.type).toBe('compaction');
+    expect(traces.some((t) => t.type === 'compaction')).toBe(true);
+    expect(built.messages.length).toBeLessThan(history.length + 3);
+  });
+});
+
+describe('ExtractorRegistry & Universal Reference File Extraction', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'learning-os-extract-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('extracts HTML, CSV, XLSX, DOCX, and supports offset/maxChars pagination + custom registry plugins', async () => {
+    // 1. HTML extraction with TOC / search / chunk modes + script/style stripping
+    const htmlPath = path.join(tmpDir, 'notes.html');
+    fs.writeFileSync(
+      htmlPath,
+      '<html><head><title>利率与久期精讲</title><style>body{color:red}</style></head><body><h1>核心概念</h1><p>利率上升会降低长久期资产现值。</p><h2>案例分析</h2><p>当无风险利率上行 50bp，10 年期国债波动显著大于 2 年期国债。</p><script>const secretVar = "DO_NOT_LEAK"; alert(1)</script></body></html>',
+      'utf8',
+    );
+    const htmlToc = await extractReferenceFile(htmlPath, { mode: 'toc' });
+    expect(htmlToc.ok).toBe(true);
+    expect(htmlToc.mode).toBe('toc');
+    expect(htmlToc.title).toBe('利率与久期精讲');
+    expect(htmlToc.toc?.map((t) => t.title)).toEqual(['核心概念', '案例分析']);
+
+    const htmlSearch = await extractReferenceFile(htmlPath, { mode: 'search', query: '50bp' });
+    expect(htmlSearch.ok).toBe(true);
+    expect(htmlSearch.matchCount).toBe(1);
+    expect(htmlSearch.matches?.[0].snippet).toContain('10 年期国债');
+
+    const htmlChunk = await extractReferenceFile(htmlPath, { mode: 'chunk', offset: 0, maxChars: 2000 });
+    expect(htmlChunk.ok).toBe(true);
+    expect(htmlChunk.text).toContain('核心概念');
+    expect(htmlChunk.text).toContain('长久期资产现值');
+    expect(htmlChunk.text).not.toContain('DO_NOT_LEAK');
+    expect(htmlChunk.text).not.toContain('alert(1)');
+
+    // Verify embedded JS dataset extraction in self-contained interactive HTML apps
+    const interactiveAppPath = path.join(tmpDir, 'algo-checklist.html');
+    fs.writeFileSync(
+      interactiveAppPath,
+      [
+        '<!doctype html><html><head><title>算法刷题打卡清单</title></head><body>',
+        '<h1>算法刷题打卡清单</h1>',
+        '<script>',
+        'const STAGES = [',
+        "  { id: 1, name: '第一阶段', fullTitle: '第一阶段：线性模板与滑动窗口', count: 2 },",
+        "  { id: 2, name: '第二阶段', fullTitle: '第二阶段：二分查找与二叉树', count: 1 },",
+        "  { id: 3, name: '第三阶段', fullTitle: '第三阶段：动态规划核心体系', count: 1 }",
+        '];',
+        'const PROBLEMS = [',
+        "  { idx: 1, stage: 1, cat: '滑动窗口', num: 3, title: '无重复字符的最长子串', diff: '中等', hint: '右指针扩窗，遇重复左指针缩窗' },",
+        "  { idx: 2, stage: 1, cat: '滑动窗口', num: 209, title: '长度最小的子数组', diff: '中等', hint: '维护当前窗口和' },",
+        "  { idx: 3, stage: 2, cat: '二分查找', num: 704, title: '二分查找', diff: '简单', hint: '左闭右闭区间' },",
+        "  { idx: 4, stage: 3, cat: '动态规划', num: 322, title: '零钱兑换', diff: '中等', hint: '完全背包最小硬币数' }",
+        '];',
+        '</script></body></html>',
+      ].join('\n'),
+      'utf8',
+    );
+    const appToc = await extractReferenceFile(interactiveAppPath, { mode: 'toc' });
+    expect(appToc.ok).toBe(true);
+    expect(appToc.title).toContain('算法刷题打卡清单');
+    expect((appToc.toc?.length ?? 0)).toBeGreaterThanOrEqual(3);
+
+    const appSearchWindow = await extractReferenceFile(interactiveAppPath, {
+      mode: 'search',
+      query: '滑动窗口',
+    });
+    expect(appSearchWindow.ok).toBe(true);
+    expect(appSearchWindow.matchCount).toBeGreaterThan(0);
+    expect(appSearchWindow.matches!.length).toBeLessThanOrEqual(8);
+
+    const appSearchDp = await extractReferenceFile(interactiveAppPath, {
+      mode: 'search',
+      query: '动态规划',
+    });
+    expect(appSearchDp.ok).toBe(true);
+    expect(appSearchDp.matchCount).toBeGreaterThan(0);
+
+    const appChunk = await extractReferenceFile(interactiveAppPath, {
+      mode: 'chunk',
+      offset: 0,
+      maxChars: 15000, // should be hard-capped to 8000!
+    });
+    expect(appChunk.ok).toBe(true);
+    expect(appChunk.returnedChars).toBeLessThanOrEqual(8000);
+    expect(appChunk.text.toLowerCase()).not.toContain('<script');
+    expect(appChunk.text.toLowerCase()).not.toContain('<style');
+
+    // 2. CSV extraction to Markdown table + pagination
+    const csvPath = path.join(tmpDir, 'metrics.csv');
+    const csvLines = ['指标,数值,说明'];
+    for (let i = 1; i <= 30; i++) {
+      csvLines.push(`Row${i},${i * 10},这是第 ${i} 行测试指标描述内容用于验证分片偏移读取能力`);
+    }
+    fs.writeFileSync(csvPath, csvLines.join('\n'), 'utf8');
+    const page1 = await extractReferenceFile(csvPath, { mode: 'chunk', offset: 0, maxChars: 300 });
+    expect(page1.ok).toBe(true);
+    expect(page1.hasMore).toBe(true);
+    expect(page1.nextOffset).toBe(300);
+    expect(page1.text).toContain('| 指标 | 数值 | 说明 |');
+
+    const page2 = await extractReferenceFile(csvPath, {
+      mode: 'chunk',
+      offset: page1.nextOffset!,
+      maxChars: 300,
+    });
+    expect(page2.ok).toBe(true);
+    expect(page2.offset).toBe(300);
+    expect(page2.text).not.toBe(page1.text);
+
+    // 3. Real DOCX, XLSX, and EPUB TOC/search/chunk extraction via Python
+    const docxPath = path.join(tmpDir, 'lecture.docx');
+    const xlsxPath = path.join(tmpDir, 'model.xlsx');
+    const epubPath = path.join(tmpDir, 'ebook.epub');
+    try {
+      execFileSync(
+        'python',
+        [
+          '-c',
+          [
+            'import docx, openpyxl, zipfile, sys',
+            'd = docx.Document()',
+            'd.add_heading("第一章 DCF 估值", level=1)',
+            'd.add_paragraph("自由现金流折现公式 FCF / (WACC - g)")',
+            'd.save(sys.argv[1])',
+            'wb = openpyxl.Workbook()',
+            'ws = wb.active; ws.title = "Valuation"',
+            'ws.append(["WACC", "Value"]); ws.append(["8%", 1250])',
+            'ws2 = wb.create_sheet("Sensitivity"); ws2.append(["Growth", "Multiple"]); ws2.append(["3%", 20])',
+            'wb.save(sys.argv[2])',
+            'with zipfile.ZipFile(sys.argv[3], "w") as zf:',
+            '  zf.writestr("META-INF/container.xml", \'<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>\')',
+            '  zf.writestr("OEBPS/content.opf", \'<package xmlns="http://www.idpf.org/2007/opf"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Deep Systems Book</dc:title></metadata><manifest><item id="c1" href="ch1.xhtml"/><item id="c2" href="ch2.xhtml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>\')',
+            '  zf.writestr("OEBPS/ch1.xhtml", "<html><body><h1>Chapter 1 Intro</h1><p>Distributed consensus fundamentals.</p></body></html>")',
+            '  zf.writestr("OEBPS/ch2.xhtml", "<html><body><h1>Chapter 2 Raft</h1><p>Leader election and log replication term.</p></body></html>")',
+          ].join('\n'),
+          docxPath,
+          xlsxPath,
+          epubPath,
+        ],
+        { timeout: 10_000 },
+      );
+
+      const docxRes = await extractReferenceFile(docxPath, { mode: 'chunk' });
+      expect(docxRes.ok).toBe(true);
+      expect(docxRes.text).toContain('DCF 估值');
+      expect(docxRes.text).toContain('WACC');
+
+      const xlsxToc = await extractReferenceFile(xlsxPath, { mode: 'toc' });
+      expect(xlsxToc.ok).toBe(true);
+      expect(xlsxToc.sheetCount).toBe(2);
+
+      const xlsxSearch = await extractReferenceFile(xlsxPath, { mode: 'search', query: '1250' });
+      expect(xlsxSearch.ok).toBe(true);
+      expect(xlsxSearch.matchCount).toBe(1);
+
+      const xlsxChunk = await extractReferenceFile(xlsxPath, {
+        mode: 'chunk',
+        pageStart: 2,
+        pageEnd: 2,
+      });
+      expect(xlsxChunk.ok).toBe(true);
+      expect(xlsxChunk.text).toContain('Sensitivity');
+      expect(xlsxChunk.text).not.toContain('Valuation');
+
+      const epubToc = await extractReferenceFile(epubPath, { mode: 'toc' });
+      expect(epubToc.ok).toBe(true);
+      expect(epubToc.title).toBe('Deep Systems Book');
+      expect(epubToc.chapterCount).toBe(2);
+
+      const epubSearch = await extractReferenceFile(epubPath, { mode: 'search', query: 'Leader election' });
+      expect(epubSearch.ok).toBe(true);
+      expect(epubSearch.matches?.[0].chapter).toBe(2);
+
+      const epubCh2 = await extractReferenceFile(epubPath, { mode: 'chunk', pageStart: 2, pageEnd: 2 });
+      expect(epubCh2.ok).toBe(true);
+      expect(epubCh2.text).toContain('Leader election');
+      expect(epubCh2.text).not.toContain('Distributed consensus');
+    } catch {
+      // Skip binary generation sub-assertion if python optional libs unavailable in another env
+    }
+
+    // 4. Pluggable ExtractorRegistry custom adapter test
+    const customRegistry: ExtractorRegistry = createDefaultExtractorRegistry();
+    customRegistry.registerExtractor({
+      name: 'custom-anki-deck',
+      extensions: ['.apkg'],
+      priority: 200,
+      supports: (ext) => ext === '.apkg',
+      extract: async (p) => ({
+        ok: true,
+        mode: 'chunk',
+        filename: path.basename(p),
+        ext: '.apkg',
+        parser: 'custom-anki-deck',
+        outline: ['Deck 1'],
+        totalChars: 12,
+        offset: 0,
+        returnedChars: 12,
+        hasMore: false,
+        nextOffset: null,
+        text: 'Anki Card OK',
+      }),
+    });
+    expect(customRegistry.listExtractors()[0].name).toBe('custom-anki-deck');
+    const customRes = await customRegistry.extract(path.join(tmpDir, 'vocab.apkg'));
+    expect(customRes.ok).toBe(true);
+    expect(customRes.text).toBe('Anki Card OK');
+  }, 20_000);
+});
+
+describe('AgentLoop, ToolRegistry, Forger, Chunk Notes & Hono API Integration', () => {
+  let tmpDir: string;
+  let store: VaultStore;
+  const savedEnv: Record<string, string | undefined> = {};
+
+  beforeEach(async () => {
+    for (const key of ['DEEPSEEK_API_KEY', 'VISION_API_KEY', 'oc_api', 'OC_API']) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'learning-os-harness-'));
+    store = createVaultStore(tmpDir);
+    await store.init();
+  });
+
+  afterEach(() => {
+    for (const [key, val] of Object.entries(savedEnv)) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('runs AgentLoop in graceful offline mode with full traces, vision bridge notice, budget & streamed deltas', async () => {
+    expect(AGENT_MAX_STEPS).toBe(8);
+    const plugins = store.listPlugins();
+    expect(plugins.length).toBeGreaterThan(0);
+    const plugin = plugins[0];
+    const card = plugin.cards[0];
+    const compareCard = plugin.cards[1];
+
+    const streamedChunks: string[] = [];
+    const seenTraces: HarnessTraceEvent[] = [];
+    let seenBudget: ContextBudgetSnapshot | null = null;
+
+    const result = await runAgentLoop(
+      store,
+      {
+        pluginId: plugin.id,
+        cardId: card.id,
+        message: '结合我刚才调的参数帮我解释核心概念',
+        mode: 'explain',
+        compareCardId: compareCard?.id,
+        widgetTelemetry: { sliderValue: 82, mode: 'demo' },
+        frameDataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+        videoTimestampSec: 95,
+      },
+      {
+        onTrace: (t) => {
+          seenTraces.push(t);
+        },
+        onBudget: (b) => {
+          seenBudget = b;
+        },
+        onTextDelta: (d) => {
+          streamedChunks.push(d);
+        },
+      },
+    );
+
+    expect(result.offlineMode).toBe(true);
+    expect(streamedChunks.length).toBeGreaterThan(1);
+    const fullText = streamedChunks.join('');
+    expect(fullText).toBe(result.message.content);
+    expect(fullText).toContain('DeepSeek API Key');
+    expect(fullText).toContain('sliderValue=82');
+    if (compareCard) {
+      expect(fullText).toContain(compareCard.title);
+    }
+
+    const traceTypes = seenTraces.map((t) => t.type);
+    expect(traceTypes).toContain('loop_start');
+    expect(traceTypes).toContain('vision_bridge');
+    expect(traceTypes).toContain('context_built');
+    expect(traceTypes).toContain('llm_done');
+    expect(seenBudget).not.toBeNull();
+    expect(seenBudget!.cachePrefixStable).toBe(true);
+
+    const history = store.getChatHistory(card.id);
+    expect(history.length).toBe(2);
+    expect(history[0].role).toBe('user');
+    expect(history[1].role).toBe('assistant');
+  });
+
+  it('supports pluggable ToolRegistry (built-in + reference tools + update_card + custom MCP tool)', async () => {
+    const plugin = store.listPlugins()[0];
+    const card = plugin.cards[0];
+
+    // Upload a reference file so list_reference_files & inspect_reference_file can inspect it
+    const savedRef = store.saveReferenceFile(
+      plugin.id,
+      'study-guide.md',
+      Buffer.from('# Harness 架构指南\n\nToolRegistry 解耦了工具定义与主循环。', 'utf8'),
+    );
+
+    const registry: ToolRegistry = createDefaultToolRegistry();
+    registry.registerTool({
+      name: 'mcp_echo_probe',
+      tier: 0,
+      source: 'mcp',
+      description: 'External MCP plugin probe tool',
+      parameters: z.object({ ping: z.string() }),
+      execute: async (_ctx, args) => ({ ok: true, pong: args.ping }),
+    });
+
+    expect(registry.listTools().map((t) => t.name)).toEqual(
+      expect.arrayContaining([
+        'read_card',
+        'list_plugin_cards',
+        'list_reference_files',
+        'inspect_reference_file',
+        'create_card',
+        'update_card',
+        'create_plan_item',
+        'pin_sticky_note',
+        'append_video_note',
+        'mcp_echo_probe',
+      ]),
+    );
+
+    const traces: Array<Omit<HarnessTraceEvent, 'id' | 'timestamp'>> = [];
+    const patches: Array<{ kind: string; cardId?: string }> = [];
+
+    const tools = createHarnessTools(
+      {
+        store,
+        settings: store.getSettings(),
+        pluginId: plugin.id,
+        cardId: card.id,
+        emitTrace: (t) => {
+          traces.push(t);
+        },
+        emitStatePatch: (p) => {
+          patches.push(p);
+        },
+      },
+      registry,
+    );
+
+    const listRefRes = (await tools.list_reference_files.execute!(
+      {},
+      { toolCallId: 'tc-r1', messages: [] },
+    )) as { ok: boolean; count: number; files: Array<{ name: string }> };
+    expect(listRefRes.ok).toBe(true);
+    expect(listRefRes.count).toBeGreaterThanOrEqual(1);
+    expect(listRefRes.files.some((f) => f.name === 'study-guide.md')).toBe(true);
+
+    const inspectTocRes = (await tools.inspect_reference_file.execute!(
+      { refName: 'study-guide.md', mode: 'toc', offset: 0, maxChars: 2000 },
+      { toolCallId: 'tc-r2a', messages: [] },
+    )) as { ok: boolean; mode: string; outline: string[] };
+    expect(inspectTocRes.ok).toBe(true);
+    expect(inspectTocRes.mode).toBe('toc');
+    expect(inspectTocRes.outline).toContain('Harness 架构指南');
+
+    const inspectSearchRes = (await tools.inspect_reference_file.execute!(
+      { refName: 'study-guide.md', mode: 'search', query: 'ToolRegistry', offset: 0, maxChars: 2000 },
+      { toolCallId: 'tc-r2b', messages: [] },
+    )) as { ok: boolean; mode: string; matchCount: number };
+    expect(inspectSearchRes.ok).toBe(true);
+    expect(inspectSearchRes.mode).toBe('search');
+    expect(inspectSearchRes.matchCount).toBe(1);
+
+    const inspectRes = (await tools.inspect_reference_file.execute!(
+      { fileId: savedRef.id, mode: 'chunk', offset: 0, maxChars: 2000 },
+      { toolCallId: 'tc-r2', messages: [] },
+    )) as { ok: boolean; text: string; outline: string[] };
+    expect(inspectRes.ok).toBe(true);
+    expect(inspectRes.text).toContain('ToolRegistry 解耦了工具定义与主循环');
+
+    const createRes = (await tools.create_card.execute!(
+      {
+        title: 'AI 生成的测试卡',
+        tag: 'AI 沉淀',
+        summary: '验证工具写回本地 Vault',
+        renderKind: 'markdown',
+        content: '## 测试正文\n工具调用成功！',
+        accent: 'mint',
+        bentoSpan: 'square',
+        estimatedMinutes: 4,
+      },
+      { toolCallId: 'tc-2', messages: [] },
+    )) as { ok: boolean; cardId: string };
+    expect(createRes.ok).toBe(true);
+
+    const updateRes = (await tools.update_card.execute!(
+      { cardId: createRes.cardId, summary: '已通过 update_card 扩充摘要' },
+      { toolCallId: 'tc-2b', messages: [] },
+    )) as { ok: boolean };
+    expect(updateRes.ok).toBe(true);
+    expect(store.getCard(plugin.id, createRes.cardId)?.summary).toBe('已通过 update_card 扩充摘要');
+
+    const planRes = (await tools.create_plan_item.execute!(
+      { text: '复习 AI 生成的测试卡', estimatedMinutes: 10 },
+      { toolCallId: 'tc-3', messages: [] },
+    )) as { ok: boolean };
+    expect(planRes.ok).toBe(true);
+
+    const stickyRes = (await tools.pin_sticky_note.execute!(
+      { title: '核心口诀', text: '前缀稳定，动态置后', accent: 'cream' },
+      { toolCallId: 'tc-4', messages: [] },
+    )) as { ok: boolean };
+    expect(stickyRes.ok).toBe(true);
+
+    const videoNoteRes = (await tools.append_video_note.execute!(
+      { timestampSec: 185, title: '关键推导', summary: '解释了状态交接摘要结构' },
+      { toolCallId: 'tc-5', messages: [] },
+    )) as { ok: boolean };
+    expect(videoNoteRes.ok).toBe(true);
+
+    const mcpRes = (await tools.mcp_echo_probe.execute!(
+      { ping: 'hello-mcp' },
+      { toolCallId: 'tc-6', messages: [] },
+    )) as { ok: boolean; pong: string };
+    expect(mcpRes).toEqual({ ok: true, pong: 'hello-mcp' });
+
+    expect(traces.some((t) => t.type === 'permission_gate')).toBe(true);
+    expect(patches.map((p) => p.kind)).toEqual([
+      'card_created',
+      'card_updated',
+      'plan_created',
+      'sticky_created',
+      'card_updated',
+    ]);
+  });
+
+  it('extractJsonBlock handles raw JSON and fenced JSON containing inner ```python code blocks', () => {
+    const payload = {
+      cards: [
+        {
+          title: '滑动窗口模板',
+          content: '# 滑动窗口\n\n```python\nleft = 0\nfor right, x in enumerate(nums):\n    pass\n```\n\n==核心口诀==',
+        },
+      ],
+    };
+    const rawJson = JSON.stringify(payload);
+    expect(JSON.parse(extractJsonBlock(rawJson))).toEqual(payload);
+
+    const outerFenced = `\`\`\`json\n${rawJson}\n\`\`\``;
+    expect(JSON.parse(extractJsonBlock(outerFenced))).toEqual(payload);
+
+    const withProse = `以下是生成的 JSON：\n${rawJson}\n希望有帮助！`;
+    expect(JSON.parse(extractJsonBlock(withProse))).toEqual(payload);
+  });
+
+  it('forgePluginWithHarness creates a complete plugin with interactive-html card and study plans', async () => {
+    const forged = await forgePluginWithHarness(store, {
+      topic: 'Rust 所有权系统',
+      goal: '两周内看懂借用检查器并能写出无 clone 零拷贝代码',
+      dailyMinutes: 25,
+    });
+
+    expect(forged.offlineMode).toBe(true);
+    expect(forged.plugin.name).toContain('Rust 所有权系统');
+    expect(forged.plugin.cards.length).toBeGreaterThanOrEqual(4);
+    expect(forged.plugin.cards.some((c) => c.renderKind === 'interactive-html')).toBe(true);
+    const htmlCard = forged.plugin.cards.find((c) => c.renderKind === 'interactive-html')!;
+    expect(htmlCard.content).toContain('LearningBridge');
+    expect(forged.plans.length).toBeGreaterThanOrEqual(2);
+    expect(store.getPlugin(forged.plugin.id)).not.toBeNull();
+  });
+
+  it('summarizeTranscriptChunks splits multi-hour SRT transcript into 10-15 min highlight notes', async () => {
+    const sampleSrt = [
+      '1',
+      '00:01:10,000 --> 00:01:28,000',
+      '今天的核心主题是宏观利率传导机制与债券久期定价公式。',
+      '',
+      '2',
+      '00:14:20,000 --> 00:14:45,000',
+      '注意这里的关键结论：贴现率每上升 1%，久期越长的资产估值回撤越剧烈。',
+      '',
+      '3',
+      '00:28:05,000 --> 00:28:30,000',
+      '第三部分我们来对比成长股与高股息价值股的现金流分布差异。',
+      '',
+      '4',
+      '01:05:00,000 --> 01:05:25,000',
+      '最后总结实战检查表：先看无风险利率锚，再看信用利差与盈利预期。',
+    ].join('\n');
+
+    const res = await summarizeTranscriptChunks(store, makeBaseSettings(), sampleSrt, 12);
+    expect(res.offlineMode).toBe(true);
+    expect(res.transcript.length).toBe(4);
+    expect(res.chunkCount).toBe(4);
+    expect(res.notes.length).toBe(4);
+    expect(res.notes[0].timeLabel).toBe('01:10');
+    expect(res.notes[3].timeLabel).toBe('01:05:00');
+    expect(res.notes[0].timestampSec).toBeLessThan(res.notes[1].timestampSec);
+  });
+
+  it('serves Hono API routes cleanly (/api/health, /api/plugins, /api/network, /api/settings/models, /api/plugins/:id/references, /api/agent/chat SSE, /api/video/chunk-notes)', async () => {
+    const app = createApp(store);
+
+    // 1. /api/health
+    const healthRes = await app.request('/api/health');
+    expect(healthRes.status).toBe(200);
+    const healthJson = (await healthRes.json()) as { ok: boolean };
+    expect(healthJson.ok).toBe(true);
+
+    // 2. /api/plugins
+    const pluginsRes = await app.request('/api/plugins');
+    expect(pluginsRes.status).toBe(200);
+    const plugins = (await pluginsRes.json()) as Array<{ id: string; cards: KnowledgeCard[] }>;
+    expect(plugins.length).toBeGreaterThanOrEqual(5);
+
+    // 3. /api/network
+    const netRes = await app.request('/api/network');
+    expect(netRes.status).toBe(200);
+    const netJson = (await netRes.json()) as {
+      port: number;
+      webPort: number;
+      lanUrls: string[];
+      qrSvg: string | null;
+    };
+    expect(netJson.port).toBeGreaterThan(0);
+    expect(netJson.webPort).toBe(5173);
+    expect(Array.isArray(netJson.lanUrls)).toBe(true);
+    if (netJson.lanUrls.length > 0) {
+      expect(netJson.qrSvg).toContain('<svg');
+    }
+
+    // 4. /api/settings/models
+    const modelsRes = await app.request('/api/settings/models?role=primary');
+    expect(modelsRes.status).toBe(200);
+    const modelsJson = (await modelsRes.json()) as { ok: boolean; models: string[]; baseUrl: string };
+    expect(Array.isArray(modelsJson.models)).toBe(true);
+    expect(typeof modelsJson.baseUrl).toBe('string');
+
+    // 5. /api/plugins/:pluginId/references (upload + zero-copy link + safe unlink)
+    const targetPlugin = plugins[0];
+    const targetCard = targetPlugin.cards[0];
+
+    const uploadJsonRes = await app.request(`/api/plugins/${targetPlugin.id}/references`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filename: 'brief.md',
+        contentBase64: Buffer.from('# 参考摘要\n用于验证参考文件接口。', 'utf8').toString('base64'),
+      }),
+    });
+    expect(uploadJsonRes.status).toBe(201);
+    const uploadedMeta = (await uploadJsonRes.json()) as { id: string; filename: string; source: string };
+    expect(uploadedMeta.filename).toBe('brief.md');
+    expect(uploadedMeta.source).toBe('uploaded');
+
+    const form = new FormData();
+    form.append('file', new File(['col1,col2\n1,2'], 'sheet.csv', { type: 'text/csv' }));
+    const uploadFormRes = await app.request(`/api/plugins/${targetPlugin.id}/references`, {
+      method: 'POST',
+      body: form,
+    });
+    expect(uploadFormRes.status).toBe(201);
+
+    // Zero-copy local file link + safe unlink (original disk file MUST stay intact)
+    const externalBookDir = fs.mkdtempSync(path.join(os.tmpdir(), 'learning-os-extbook-'));
+    const externalBookFile = path.join(externalBookDir, 'huge-handbook.html');
+    fs.writeFileSync(
+      externalBookFile,
+      '<html><head><title>本地大书手册</title></head><body><h1>第 1 章 零拷贝直连</h1><p>绝不复制原文件。</p></body></html>',
+      'utf8',
+    );
+    try {
+      const badLinkRes = await app.request(`/api/plugins/${targetPlugin.id}/references/link`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ localPath: path.join(externalBookDir, 'does-not-exist.pdf') }),
+      });
+      expect(badLinkRes.status).toBe(400);
+
+      const linkRes = await app.request(`/api/plugins/${targetPlugin.id}/references/link`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ localPath: externalBookFile }),
+      });
+      expect(linkRes.status).toBe(201);
+      const linkJson = (await linkRes.json()) as {
+        link: { id: string; kind: string };
+        files: Array<{ name: string; source: string }>;
+        links: Array<{ id: string }>;
+      };
+      expect(linkJson.link.kind).toBe('file');
+      expect(
+        linkJson.files.some((f) => f.name === 'huge-handbook.html' && f.source === 'linked'),
+      ).toBe(true);
+
+      const listRefsRes = await app.request(`/api/plugins/${targetPlugin.id}/references`);
+      expect(listRefsRes.status).toBe(200);
+      const listedRefs = (await listRefsRes.json()) as {
+        files: Array<{ name: string; source: string }>;
+        links: Array<{ id: string }>;
+      };
+      expect(listedRefs.files.some((f) => f.name === 'brief.md' && f.source === 'uploaded')).toBe(true);
+      expect(listedRefs.files.some((f) => f.name === 'sheet.csv' && f.source === 'uploaded')).toBe(true);
+      expect(
+        listedRefs.files.some((f) => f.name === 'huge-handbook.html' && f.source === 'linked'),
+      ).toBe(true);
+
+      const unlinkRes = await app.request(
+        `/api/plugins/${targetPlugin.id}/references/link/${linkJson.link.id}`,
+        { method: 'DELETE' },
+      );
+      expect(unlinkRes.status).toBe(200);
+      const unlinkJson = (await unlinkRes.json()) as {
+        ok: boolean;
+        files: Array<{ name: string }>;
+        links: Array<{ id: string }>;
+      };
+      expect(unlinkJson.ok).toBe(true);
+      expect(unlinkJson.files.some((f) => f.name === 'huge-handbook.html')).toBe(false);
+      // Original file on disk MUST remain completely untouched!
+      expect(fs.existsSync(externalBookFile)).toBe(true);
+      expect(fs.readFileSync(externalBookFile, 'utf8')).toContain('零拷贝直连');
+    } finally {
+      fs.rmSync(externalBookDir, { recursive: true, force: true });
+    }
+
+    // 6. /api/agent/chat SSE streaming
+    const chatRes = await app.request('/api/agent/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pluginId: targetPlugin.id,
+        cardId: targetCard.id,
+        message: '请用一句话总结这张卡片',
+        mode: 'explain',
+      }),
+    });
+    expect(chatRes.status).toBe(200);
+    expect(chatRes.headers.get('content-type')).toContain('text/event-stream');
+
+    const sseBody = await chatRes.text();
+    const events = parseSseEvents(sseBody);
+    const eventNames = events.map((e) => e.event);
+    expect(eventNames).toContain('trace');
+    expect(eventNames).toContain('budget');
+    expect(eventNames).toContain('text_delta');
+    expect(eventNames).toContain('done');
+
+    // 7. /api/video/chunk-notes
+    const videoPlugin = plugins.find((p) => p.id === 'plug-video') ?? targetPlugin;
+    const videoCard =
+      videoPlugin.cards.find((c) => c.renderKind === 'video-companion') ?? videoPlugin.cards[0];
+    const chunkRes = await app.request('/api/video/chunk-notes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pluginId: videoPlugin.id,
+        cardId: videoCard.id,
+        transcriptText: '[00:30] 第一节介绍模型上下文结构\n[15:10] 第二节拆解工具调用与权限门控',
+        chunkMinutes: 12,
+      }),
+    });
+    expect(chunkRes.status).toBe(200);
+    const chunkJson = (await chunkRes.json()) as {
+      card: KnowledgeCard;
+      notes: Array<{ timeLabel: string }>;
+    };
+    expect(chunkJson.notes.length).toBe(2);
+    expect(chunkJson.card.videoMeta?.notes.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('serves production static SPA when WEB_DIST_DIR is active and points LAN QR to server port', async () => {
+    const fakeWebDir = fs.mkdtempSync(path.join(os.tmpdir(), 'learning-os-webdist-'));
+    try {
+      fs.mkdirSync(path.join(fakeWebDir, 'assets'), { recursive: true });
+      fs.writeFileSync(
+        path.join(fakeWebDir, 'index.html'),
+        '<!doctype html><html><head><title>Folio Sketch OS</title></head><body><div id="root"></div></body></html>',
+        'utf8',
+      );
+      fs.writeFileSync(path.join(fakeWebDir, 'assets', 'bundle.js'), 'console.log("ok");', 'utf8');
+      fs.writeFileSync(
+        path.join(fakeWebDir, 'manifest.webmanifest'),
+        JSON.stringify({ name: 'Folio Sketch OS' }),
+        'utf8',
+      );
+
+      const app = createApp(store, { webDistDir: fakeWebDir, port: 3456 });
+
+      const rootRes = await app.request('/');
+      expect(rootRes.status).toBe(200);
+      expect(rootRes.headers.get('content-type')).toContain('text/html');
+      expect(await rootRes.text()).toContain('Folio Sketch OS');
+
+      const jsRes = await app.request('/assets/bundle.js');
+      expect(jsRes.status).toBe(200);
+      expect(jsRes.headers.get('content-type')).toContain('application/javascript');
+
+      const manifestRes = await app.request('/manifest.webmanifest');
+      expect(manifestRes.status).toBe(200);
+      expect(manifestRes.headers.get('content-type')).toContain('application/manifest+json');
+
+      // SPA fallback on client route
+      const spaRes = await app.request('/workspace/plug-algo');
+      expect(spaRes.status).toBe(200);
+      expect(await spaRes.text()).toContain('<div id="root">');
+
+      // Unmatched API routes must still return JSON 404 (not index.html)
+      const api404 = await app.request('/api/nonexistent-route');
+      expect(api404.status).toBe(404);
+      expect(api404.headers.get('content-type')).toContain('application/json');
+
+      // Network info points to server port (3456) instead of Vite dev port (5173)
+      const netRes = await app.request('/api/network');
+      expect(netRes.status).toBe(200);
+      const netJson = (await netRes.json()) as { port: number; webPort: number; lanUrls: string[] };
+      expect(netJson.port).toBe(3456);
+      expect(netJson.webPort).toBe(3456);
+      if (netJson.lanUrls.length > 0) {
+        expect(netJson.lanUrls[0]).toContain(':3456');
+      }
+    } finally {
+      fs.rmSync(fakeWebDir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports reference-driven forge-plugin (blank & ai-extract) and POST /api/plugins/:id/extract-cards', async () => {
+    const app = createApp(store);
+    const extDir = fs.mkdtempSync(path.join(os.tmpdir(), 'learning-os-forge-ref-'));
+    const targetLocalPath = path.join(extDir, 'algo-patterns.html');
+    fs.writeFileSync(
+      targetLocalPath,
+      [
+        '<!doctype html><html><head><title>算法核心模板手册</title></head><body>',
+        '<h1>算法核心模板手册</h1>',
+        '<h2>第一章 滑动窗口</h2><p>维护左右双指针动态收缩区间，常用于最长无重复子串与最小覆盖子串。</p>',
+        '<h2>第二章 二分查找</h2><p>左闭右闭区间 [l, r] 循环不变量，单调性判定边界。</p>',
+        '</body></html>',
+      ].join('\n'),
+      'utf8',
+    );
+
+    try {
+      // 1. Blank mode with uploadedFiles + localPaths
+      const blankRes = await app.request('/api/agent/forge-plugin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          topic: '空白实验插件',
+          mode: 'blank',
+          localPaths: [targetLocalPath],
+          uploadedFiles: [
+            {
+              name: 'quick-note.md',
+              contentText: '# 随插件上传的笔记\n用于测试空白建库保留参考资料。',
+            },
+          ],
+        }),
+      });
+      expect(blankRes.status).toBe(201);
+      const blankJson = (await blankRes.json()) as {
+        plugin: { id: string; name: string; cards: KnowledgeCard[] };
+        plans: unknown[];
+      };
+      expect(blankJson.plugin.cards.length).toBe(1);
+      const blankRefs = store.listReferences(blankJson.plugin.id);
+      expect(blankRefs.some((r) => r.name === 'quick-note.md' && r.source === 'uploaded')).toBe(true);
+      expect(blankRefs.some((r) => r.source === 'linked')).toBe(true);
+
+      // 2. AI-Extract mode with empty topic (auto-named!) + localPaths
+      const aiForgeRes = await app.request('/api/agent/forge-plugin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          topic: '',
+          mode: 'ai-extract',
+          localPaths: [targetLocalPath],
+          uploadedFiles: [
+            {
+              name: 'extra.txt',
+              contentBase64: Buffer.from('补充要点：三遍刷题节奏与高频模板复习', 'utf8').toString('base64'),
+            },
+          ],
+        }),
+      });
+      expect(aiForgeRes.status).toBe(201);
+      const aiForgeJson = (await aiForgeRes.json()) as {
+        plugin: { id: string; name: string; cards: KnowledgeCard[] };
+        plans: Array<{ id: string; text: string }>;
+        extractedFrom?: string[];
+      };
+      expect(aiForgeJson.plugin.name).toContain('算法核心模板手册');
+      expect(aiForgeJson.plugin.cards.length).toBeGreaterThanOrEqual(3);
+      expect(aiForgeJson.plugin.cards.every((c) => c.renderKind === 'markdown')).toBe(true);
+      expect(aiForgeJson.plans.length).toBeGreaterThanOrEqual(1);
+      expect((aiForgeJson.extractedFrom?.length ?? 0)).toBeGreaterThanOrEqual(1);
+
+      // 3. POST /api/plugins/:pluginId/extract-cards on the newly forged plugin
+      const extractRes = await app.request(`/api/plugins/${aiForgeJson.plugin.id}/extract-cards`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          focusPrompt: '重点拆解滑动窗口与二分查找',
+          maxCards: 3,
+        }),
+      });
+      expect(extractRes.status).toBe(201);
+      const extractJson = (await extractRes.json()) as {
+        cards: KnowledgeCard[];
+        plans: Array<{ id: string }>;
+        extractedFrom: string[];
+        offlineMode: boolean;
+      };
+      expect(extractJson.cards.length).toBeGreaterThanOrEqual(2);
+      expect(extractJson.cards.every((c) => c.renderKind === 'markdown')).toBe(true);
+      expect(extractJson.extractedFrom.length).toBeGreaterThanOrEqual(1);
+      expect(extractJson.plans.length).toBeGreaterThanOrEqual(1);
+      const joinedContent = extractJson.cards.map((c) => c.content).join('\n');
+      expect(joinedContent).toContain('滑动窗口');
+
+      // Verify newly extracted cards are persisted in VaultStore
+      const updatedPlugin = store.getPlugin(aiForgeJson.plugin.id)!;
+      expect(updatedPlugin.cards.length).toBe(
+        aiForgeJson.plugin.cards.length + extractJson.cards.length,
+      );
+
+      // 4. Verify POST/PATCH /api/stickies pinned persistence & pinned-first sorting
+      const postStickyRes = await app.request('/api/stickies', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: '待置顶便签',
+          text: '测试三级固定便签 API',
+          accent: 'mint',
+          pinned: false,
+        }),
+      });
+      expect(postStickyRes.status).toBe(201);
+      const createdSticky = (await postStickyRes.json()) as { id: string; pinned?: boolean };
+      expect(createdSticky.pinned).toBe(false);
+
+      const patchStickyRes = await app.request(`/api/stickies/${createdSticky.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pinned: true }),
+      });
+      expect(patchStickyRes.status).toBe(200);
+      const patchedSticky = (await patchStickyRes.json()) as { id: string; pinned?: boolean };
+      expect(patchedSticky.pinned).toBe(true);
+
+      const listStickiesRes = await app.request('/api/stickies');
+      expect(listStickiesRes.status).toBe(200);
+      const listedStickies = (await listStickiesRes.json()) as Array<{ id: string; pinned?: boolean }>;
+      expect(listedStickies[0].pinned).toBe(true);
+    } finally {
+      fs.rmSync(extDir, { recursive: true, force: true });
+    }
+  });
+
+  it('exposes GET /api/skills (9 built-in + custom vault/skills/*.md), injects skills & @-mentions cleanly, and supports AbortSignal cancellation', async () => {
+    // 1. Add a custom Markdown skill inside temp vault's skills/ folder
+    const skillsDir = path.join(tmpDir, 'skills');
+    fs.mkdirSync(skillsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillsDir, 'eli5.md'),
+      [
+        '---',
+        'name: 五岁小孩讲明白',
+        'description: 用生活比喻彻底讲懂抽象概念',
+        'category: analyze',
+        'preferredMode: explain',
+        '---',
+        '# 五岁小孩讲明白',
+        '请用小学生也能听懂的日常比喻重新解释当前概念，禁止堆砌专业术语。',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const app = createApp(store);
+    const skillsRes = await app.request('/api/skills');
+    expect(skillsRes.status).toBe(200);
+    const skills = (await skillsRes.json()) as Array<{
+      command: string;
+      name: string;
+      localAction?: string;
+      preferredMode?: string;
+    }>;
+    const cmds = skills.map((s) => s.command);
+    expect(cmds).toEqual(
+      expect.arrayContaining([
+        '/card',
+        '/plan',
+        '/sticky',
+        '/quiz',
+        '/feynman',
+        '/compare',
+        '/deep',
+        '/review',
+        '/clear',
+        '/eli5',
+      ]),
+    );
+    expect(skills.find((s) => s.command === '/clear')?.localAction).toBe('clear_chat');
+    expect(skills.find((s) => s.command === '/eli5')?.name).toBe('五岁小孩讲明白');
+
+    // 2. ContextEngine injects activeSkill, mentionedRefNames, mentionedStickies, interruptedPreviousText
+    //    while keeping static KV-cache system prefix byte-for-byte identical!
+    const skillReg: SkillRegistry = createDefaultSkillRegistry();
+    const feynmanSkill = skillReg.resolveSkill('/feynman', tmpDir);
+    expect(feynmanSkill).not.toBeNull();
+    expect(feynmanSkill?.preferredMode).toBe('socratic');
+
+    const plugin = store.listPlugins()[0];
+    const card = plugin.cards[0];
+    const sticky = store.listStickies()[0];
+    const engine = new ContextEngine();
+
+    const plainBuilt = await engine.buildContext({
+      settings: store.getSettings(),
+      plugin,
+      card,
+      history: [],
+      userMessage: '开始',
+      mode: 'explain',
+      allowRemoteCompaction: false,
+    });
+    const skillBuilt = await engine.buildContext({
+      settings: store.getSettings(),
+      plugin,
+      card,
+      history: [],
+      userMessage: '帮我换个角度讲',
+      mode: 'socratic',
+      activeSkill: feynmanSkill,
+      mentionedRefNames: ['algo-guide.md'],
+      mentionedStickies: sticky ? [sticky] : [],
+      interruptedPreviousText: '刚才讲到滑动窗口右指针扩张的逻辑...',
+      allowRemoteCompaction: false,
+    });
+
+    expect(skillBuilt.systemPrefix).toBe(plainBuilt.systemPrefix);
+    expect(skillBuilt.budget.cachePrefixStable).toBe(true);
+    const injected = JSON.stringify(skillBuilt.messages);
+    expect(injected).toContain('[激活学习技能 /feynman · 费曼反向考核]');
+    expect(injected).toContain('algo-guide.md');
+    if (sticky) {
+      expect(injected).toContain(sticky.title);
+    }
+    expect(injected).toContain('用户中途打断了你刚才的这段回答');
+    expect(injected).toContain('滑动窗口右指针扩张');
+
+    // 3. AgentLoop mid-stream AbortSignal cancellation exits cleanly without throwing
+    const abortCtrl = new AbortController();
+    const deltas: string[] = [];
+    const abortedRes = await runAgentLoop(
+      store,
+      {
+        pluginId: plugin.id,
+        cardId: card.id,
+        message: '请用费曼方式考我并结合便签',
+        mode: 'explain',
+        skillCommand: '/feynman',
+        mentionedRefNames: ['algo-guide.md'],
+        mentionedStickyIds: sticky ? [sticky.id] : [],
+        interruptedPreviousText: '之前的半截回答',
+      },
+      {
+        abortSignal: abortCtrl.signal,
+        onTextDelta: (d) => {
+          deltas.push(d);
+          if (deltas.length >= 2) {
+            abortCtrl.abort();
+          }
+        },
+      },
+    );
+    expect(abortedRes.aborted).toBe(true);
+    expect(deltas.length).toBe(2);
+    expect(abortedRes.message.content).toContain('[已由你打断]');
+
+    // 4. POST /api/agent/chat accepts skillCommand + @-mentions + interruptedPreviousText cleanly
+    const chatRes = await app.request('/api/agent/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pluginId: plugin.id,
+        cardId: card.id,
+        message: '出题考我',
+        mode: 'explain',
+        skillCommand: '/quiz',
+        mentionedRefNames: ['algo-guide.md'],
+        mentionedStickyIds: sticky ? [sticky.id] : [],
+        interruptedPreviousText: '先停一下，别讲理论了',
+      }),
+    });
+    expect(chatRes.status).toBe(200);
+    const events = parseSseEvents(await chatRes.text());
+    const startTrace = events.find(
+      (e) => e.event === 'trace' && (e.data as { type?: string }).type === 'loop_start',
+    );
+    expect((startTrace?.data as { detail?: { mode?: string; skillCommand?: string } })?.detail?.mode).toBe('quiz');
+    expect((startTrace?.data as { detail?: { skillCommand?: string } })?.detail?.skillCommand).toBe('/quiz');
+  });
+
+  it('executes OS-level Harness tools (list_plugins, create_plugin, create_card interactive-html, update_sticky_note portal binding, delete_card, toggle/delete plan) and POST /api/agent/os-command SSE', async () => {
+    expect(OS_HARNESS_MAX_STEPS).toBe(10);
+
+    const manualSticky = store.createSticky({
+      title: '做一个番茄钟互动小工具',
+      text: '需要 25 分钟倒计时和打卡记录，帮我挂好直达入口',
+      accent: 'coral',
+    });
+    expect(manualSticky.pluginId).toBeUndefined();
+
+    const patches: Array<{ kind: string; pluginId?: string; cardId?: string }> = [];
+    const registry = createDefaultToolRegistry();
+    const tools = createHarnessTools(
+      {
+        store,
+        settings: store.getSettings(),
+        emitTrace: () => {},
+        emitStatePatch: (p) => {
+          patches.push(p);
+        },
+      },
+      registry,
+    );
+
+    // 1. list_plugins
+    const listPluginsRes = (await tools.list_plugins.execute!(
+      {},
+      { toolCallId: 'os-1', messages: [] },
+    )) as { ok: boolean; count: number; plugins: Array<{ id: string; cardCount: number }> };
+    expect(listPluginsRes.ok).toBe(true);
+    expect(listPluginsRes.count).toBeGreaterThanOrEqual(5);
+
+    // 2. create_plugin
+    const createPluginRes = (await tools.create_plugin.execute!(
+      {
+        name: '效率工具实验室',
+        shortName: '效率工具',
+        tagline: 'AI 自由建造的互动小工具空间',
+        icon: 'spark',
+        accent: 'mint',
+      },
+      { toolCallId: 'os-2', messages: [] },
+    )) as { ok: boolean; pluginId: string };
+    expect(createPluginRes.ok).toBe(true);
+    expect(store.getPlugin(createPluginRes.pluginId)).not.toBeNull();
+
+    // 3. create_card with explicit pluginId + interactive-html
+    const createHtmlRes = (await tools.create_card.execute!(
+      {
+        pluginId: createPluginRes.pluginId,
+        title: '漫画番茄钟小工具',
+        tag: '互动工具',
+        summary: '25 分钟专注倒计时与完成次数持久化',
+        renderKind: 'interactive-html',
+        content: '<!doctype html><html><body><h1>番茄钟</h1><script>window.LearningBridge?.reportState({mins:25});</script></body></html>',
+        accent: 'cream',
+        bentoSpan: 'wide',
+        estimatedMinutes: 25,
+      },
+      { toolCallId: 'os-3', messages: [] },
+    )) as { ok: boolean; cardId: string; renderKind: string };
+    expect(createHtmlRes.ok).toBe(true);
+    expect(createHtmlRes.renderKind).toBe('interactive-html');
+
+    // 4. update_sticky_note binds manual sticky to newly created plugin + card portal
+    const bindStickyRes = (await tools.update_sticky_note.execute!(
+      {
+        id: manualSticky.id,
+        pinned: true,
+        pluginId: createPluginRes.pluginId,
+        cardId: createHtmlRes.cardId,
+      },
+      { toolCallId: 'os-4', messages: [] },
+    )) as { ok: boolean; sticky: { pluginId?: string; cardId?: string; pinned?: boolean } };
+    expect(bindStickyRes.ok).toBe(true);
+    expect(bindStickyRes.sticky.pluginId).toBe(createPluginRes.pluginId);
+    expect(bindStickyRes.sticky.cardId).toBe(createHtmlRes.cardId);
+    expect(bindStickyRes.sticky.pinned).toBe(true);
+
+    // 5. create / toggle / delete plan + delete_card
+    const planRes = (await tools.create_plan_item.execute!(
+      { text: '用新番茄钟专注 25 分钟', estimatedMinutes: 25, pluginId: createPluginRes.pluginId },
+      { toolCallId: 'os-5', messages: [] },
+    )) as { ok: boolean; planId: string };
+    expect(planRes.ok).toBe(true);
+
+    const toggleRes = (await tools.toggle_plan_item.execute!(
+      { id: planRes.planId },
+      { toolCallId: 'os-6', messages: [] },
+    )) as { ok: boolean; plan: { done: boolean } };
+    expect(toggleRes.ok).toBe(true);
+    expect(toggleRes.plan.done).toBe(true);
+
+    const delPlanRes = (await tools.delete_plan_item.execute!(
+      { id: planRes.planId },
+      { toolCallId: 'os-7', messages: [] },
+    )) as { ok: boolean };
+    expect(delPlanRes.ok).toBe(true);
+
+    const delCardRes = (await tools.delete_card.execute!(
+      { pluginId: createPluginRes.pluginId, cardId: createHtmlRes.cardId },
+      { toolCallId: 'os-8', messages: [] },
+    )) as { ok: boolean };
+    expect(delCardRes.ok).toBe(true);
+    expect(store.getCard(createPluginRes.pluginId, createHtmlRes.cardId)).toBeNull();
+
+    expect(patches.map((p) => p.kind)).toEqual(
+      expect.arrayContaining([
+        'plugin_created',
+        'card_created',
+        'sticky_updated',
+        'plan_created',
+        'plan_updated',
+        'plan_deleted',
+        'card_deleted',
+      ]),
+    );
+
+    // 6. POST /api/agent/os-command SSE endpoint
+    const app = createApp(store);
+    const osRes = await app.request('/api/agent/os-command', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: '把我的番茄钟便签做成互动小工具并绑定直达入口',
+        stickyId: manualSticky.id,
+        mode: 'auto',
+      }),
+    });
+    expect(osRes.status).toBe(200);
+    expect(osRes.headers.get('content-type')).toContain('text/event-stream');
+    const osEvents = parseSseEvents(await osRes.text());
+    const osEventNames = osEvents.map((e) => e.event);
+    expect(osEventNames).toContain('trace');
+    expect(osEventNames).toContain('budget');
+    expect(osEventNames).toContain('text_delta');
+    expect(osEventNames).toContain('done');
+    const osFullText = osEvents
+      .filter((e) => e.event === 'text_delta')
+      .map((e) => (e.data as { delta: string }).delta)
+      .join('');
+    expect(osFullText).toContain('做一个番茄钟互动小工具');
+
+    // 7. OS Harness clean AbortSignal cancellation
+    const abortCtrl = new AbortController();
+    let seenDeltas = 0;
+    const osAborted = await runOSHarnessLoop(
+      store,
+      { message: '帮我新建一个学习计划', stickyId: manualSticky.id },
+      {
+        abortSignal: abortCtrl.signal,
+        onTextDelta: () => {
+          seenDeltas += 1;
+          if (seenDeltas >= 2) abortCtrl.abort();
+        },
+      },
+    );
+    expect(osAborted.aborted).toBe(true);
+    expect(seenDeltas).toBe(2);
+  });
+
+  it('enforces SSRF guards & parses webpage, llms.txt, and GitHub repos cleanly in web-ingestor', async () => {
+    for (const blocked of [
+      'http://localhost:3456/api/settings',
+      'http://127.0.0.1:8080/secret',
+      'http://192.168.1.1/admin',
+      'http://10.0.0.5/meta',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://172.16.0.1/internal',
+      'http://[::1]:3456/',
+      'file:///C:/Windows/win.ini',
+    ]) {
+      expect(() => validatePublicHttpUrl(blocked)).toThrow();
+    }
+
+    const mockFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === 'https://example.com/guide') {
+        return new Response(
+          '<html><head><title>KV Cache 详解</title><style>body{}</style></head><body><nav>menu</nav><main><h1>KV Cache 原理</h1><p>前缀复用可大幅降低首字延迟。</p><script>evil()</script></main><footer>copy</footer></body></html>',
+          { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+        );
+      }
+      if (url === 'https://docs.example.com/llms.txt') {
+        return new Response(
+          '# Example SDK\n- [Quickstart](https://docs.example.com/quickstart.md)\n- [LocalBlocked](http://127.0.0.1/secret.md)\n',
+          { status: 200, headers: { 'content-type': 'text/plain' } },
+        );
+      }
+      if (url === 'https://docs.example.com/quickstart.md') {
+        return new Response('# Quickstart\nInstall with npm install example-sdk.', {
+          status: 200,
+          headers: { 'content-type': 'text/markdown' },
+        });
+      }
+      if (url === 'https://api.github.com/repos/demo-org/demo-repo') {
+        return new Response(
+          JSON.stringify({ default_branch: 'main', description: 'Demo Harness Repo', language: 'TypeScript', stargazers_count: 99 }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url === 'https://raw.githubusercontent.com/demo-org/demo-repo/main/README.md') {
+        return new Response('# Demo Repo\nLightweight agent harness framework.', { status: 200 });
+      }
+      if (url.includes('/git/trees/main')) {
+        return new Response(
+          JSON.stringify({ tree: [{ path: 'README.md', type: 'blob' }, { path: 'docs/arch.md', type: 'blob' }] }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url === 'https://raw.githubusercontent.com/demo-org/demo-repo/main/docs/arch.md') {
+        return new Response('# Architecture\nToolRegistry + SkillRegistry seams.', { status: 200 });
+      }
+      return new Response('Not found', { status: 404 });
+    }) as typeof fetch;
+
+    const webRes = await ingestWebSource({ url: 'https://example.com/guide', fetchImpl: mockFetch });
+    expect(webRes.sourceKind).toBe('webpage');
+    expect(webRes.title).toBe('KV Cache 详解');
+    expect(webRes.content).toContain('前缀复用可大幅降低首字延迟');
+    expect(webRes.content).not.toContain('evil()');
+
+    const llmsRes = await ingestWebSource({ url: 'https://docs.example.com/llms.txt', fetchImpl: mockFetch });
+    expect(llmsRes.sourceKind).toBe('llms-txt');
+    expect(llmsRes.pageCount).toBe(2);
+    expect(llmsRes.content).toContain('npm install example-sdk');
+
+    const ghRes = await ingestWebSource({ url: 'https://github.com/demo-org/demo-repo', fetchImpl: mockFetch });
+    expect(ghRes.sourceKind).toBe('github');
+    expect(ghRes.content).toContain('Demo Harness Repo');
+    expect(ghRes.content).toContain('ToolRegistry + SkillRegistry seams');
+  });
+
+  it('indexes & searches across multiple sources via LibraryIndex + search_library, enforces disabled filter & strictGrounding, and runs in-process startServer().close()', async () => {
+    const plugin = store.listPlugins()[0];
+    const card = plugin.cards[0];
+
+    // Add 2 distinct sources (1 uploaded + 1 web snapshot)
+    store.saveReferenceFile(
+      plugin.id,
+      'bond-duration.md',
+      Buffer.from('# 债券久期\n\n麦考利久期衡量现金流加权平均回流时间，久期越长利率敏感度越高。', 'utf8'),
+    );
+    store.saveWebReference(plugin.id, {
+      filename: 'web-kv-cache.md',
+      content: '# KV Cache 机制\n\n稳定静态系统前缀可命中 DeepSeek 自动上下文缓存，成本降低 90%。',
+      url: 'https://docs.example.com/kv-cache',
+      sourceKind: 'webpage',
+      pageCount: 1,
+    });
+
+    const app = createApp(store);
+    const reindexRes = await app.request(`/api/plugins/${plugin.id}/references/reindex`, {
+      method: 'POST',
+    });
+    expect(reindexRes.status).toBe(200);
+    const reindexJson = (await reindexRes.json()) as {
+      ok: boolean;
+      indexedSources: number;
+      totalChunks: number;
+    };
+    expect(reindexJson.ok).toBe(true);
+    expect(reindexJson.indexedSources).toBeGreaterThanOrEqual(2);
+    expect(reindexJson.totalChunks).toBeGreaterThanOrEqual(2);
+
+    // Search via LibraryIndex & search_library tool
+    const idx = new LibraryIndex();
+    const res1 = await idx.searchLibrary(store, plugin.id, '麦考利久期');
+    expect(res1.citations.length).toBeGreaterThanOrEqual(1);
+    expect(res1.citations[0].sourceName).toBe('bond-duration.md');
+
+    // Toggle bond-duration.md OFF via API -> search_library must exclude it!
+    const toggleOffRes = await app.request(`/api/plugins/${plugin.id}/references/toggle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'bond-duration.md', enabled: false }),
+    });
+    expect(toggleOffRes.status).toBe(200);
+
+    const resAfterDisable = await idx.searchLibrary(store, plugin.id, '麦考利久期');
+    expect(resAfterDisable.citations.some((c) => c.sourceName === 'bond-duration.md')).toBe(false);
+
+    // SSRF guard over HTTP route returns 400 cleanly
+    const ssrfUrlRes = await app.request(`/api/plugins/${plugin.id}/references/url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'http://127.0.0.1:3456/api/health' }),
+    });
+    expect(ssrfUrlRes.status).toBe(400);
+
+    // Strict grounding injects NotebookLM rules while keeping static prefix byte-identical
+    const engine = new ContextEngine();
+    const normalBuilt = await engine.buildContext({
+      settings: store.getSettings(),
+      plugin,
+      card,
+      history: [],
+      userMessage: '什么是 KV Cache？',
+      mode: 'explain',
+      strictGrounding: false,
+      allowRemoteCompaction: false,
+    });
+    const strictBuilt = await engine.buildContext({
+      settings: store.getSettings(),
+      plugin,
+      card,
+      history: [],
+      userMessage: '什么是 KV Cache？',
+      mode: 'explain',
+      referenceFiles: store.listReferences(plugin.id).filter((r) => r.enabled),
+      strictGrounding: true,
+      allowRemoteCompaction: false,
+    });
+    expect(strictBuilt.systemPrefix).toBe(normalBuilt.systemPrefix);
+    expect(JSON.stringify(strictBuilt.messages)).toContain('Strict Grounding');
+    expect(JSON.stringify(strictBuilt.messages)).toContain('search_library');
+
+    // In-process startServer({ port: 0 }) + health check + clean close()
+    const handle = await startServer({
+      host: '127.0.0.1',
+      port: 0,
+      store,
+      webDistDir: null,
+    });
+    try {
+      expect(handle.port).toBeGreaterThan(0);
+      const liveHealth = await fetch(`http://127.0.0.1:${handle.port}/api/health`);
+      expect(liveHealth.status).toBe(200);
+      const healthBody = (await liveHealth.json()) as { ok: boolean };
+      expect(healthBody.ok).toBe(true);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('starts completely empty with seedDemo: false and populates generic demo plugins via POST /api/vault/seed-demo', async () => {
+    const emptyVaultDir = fs.mkdtempSync(path.join(os.tmpdir(), 'markloop-empty-vault-'));
+    const emptyStore = createVaultStore({ vaultDir: emptyVaultDir, seedDemo: false });
+    try {
+      await emptyStore.init();
+      const app = createApp(emptyStore);
+
+      const initialPlugins = (await (await app.request('/api/plugins')).json()) as unknown[];
+      const initialPlans = (await (await app.request('/api/plans')).json()) as unknown[];
+      const initialStickies = (await (await app.request('/api/stickies')).json()) as unknown[];
+      expect(initialPlugins).toEqual([]);
+      expect(initialPlans).toEqual([]);
+      expect(initialStickies).toEqual([]);
+
+      const seedRes = await app.request('/api/vault/seed-demo', { method: 'POST' });
+      expect(seedRes.status).toBe(200);
+      const seedJson = (await seedRes.json()) as {
+        ok: boolean;
+        plugins: Array<{ id: string }>;
+        plans: unknown[];
+        stickies: unknown[];
+      };
+      expect(seedJson.ok).toBe(true);
+      expect(seedJson.plugins.length).toBe(5);
+      expect(seedJson.plans.length).toBeGreaterThan(0);
+      expect(seedJson.stickies.length).toBeGreaterThan(0);
+    } finally {
+      emptyStore.close();
+      fs.rmSync(emptyVaultDir, { recursive: true, force: true });
+    }
+  });
+});

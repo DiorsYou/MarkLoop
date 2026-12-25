@@ -1,0 +1,787 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import type { KnowledgeCard } from '@learning-os/shared';
+import {
+  Activity,
+  Maximize2,
+  Minimize2,
+  RefreshCw,
+  Save,
+  Sparkles,
+} from 'lucide-react';
+import { useOSStore } from '../../store/useOSStore';
+
+interface InteractiveHtmlSandboxProps {
+  card: KnowledgeCard;
+}
+
+const WIDGET_KV_PREFIX = 'learningos:widget-kv:';
+
+function readHostWidgetStorage(cardId: string): Record<string, string> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(`${WIDGET_KV_PREFIX}${cardId}`);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    const clean: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'string') {
+        clean[k] = v;
+      } else if (v !== undefined && v !== null) {
+        clean[k] = String(v);
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function writeHostWidgetStorage(cardId: string, data: Record<string, string>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(`${WIDGET_KV_PREFIX}${cardId}`, JSON.stringify(data));
+  } catch {
+    // Ignore host storage quota / private mode errors
+  }
+}
+
+function safeInlineJson(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+function extractProblemLabelsFromHtml(rawHtml: string): Record<string, string> {
+  const map: Record<string, string> = {};
+  if (!rawHtml) return map;
+  // Matches structured problem lists like { idx: 1, ..., num: 1, title: '两数之和' }
+  const re =
+    /\{\s*idx\s*:\s*(\d+)[^}]*?num\s*:\s*(\d+)[^}]*?title\s*:\s*['"]([^'"]{1,48})['"]/g;
+  let match: RegExpExecArray | null = re.exec(rawHtml);
+  while (match !== null) {
+    const [, idx, num, title] = match;
+    map[idx] = `LC#${num} ${title}`;
+    match = re.exec(rawHtml);
+  }
+  return map;
+}
+
+function truncateText(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  return `${text.slice(0, Math.max(0, maxLen - 1))}…`;
+}
+
+function summarizeWidgetStorage(
+  kv: Record<string, string>,
+  problemLabels: Record<string, string>
+): { telemetry: Record<string, unknown>; badgeHint: string | null } {
+  const keys = Object.keys(kv);
+  const keyCount = keys.length;
+
+  let pass1Count = 0;
+  let pass2Count = 0;
+  let pass3Count = 0;
+  let masteredCount = 0;
+  let genericCheckedCount = 0;
+  let notesCount = 0;
+  const checkedItems: string[] = [];
+  const noteSnippets: string[] = [];
+  let hasMultiPassSchema = false;
+  let hasChecklistSchema = false;
+
+  const inspectProgressMap = (mapObj: Record<string, unknown>) => {
+    for (const [id, entry] of Object.entries(mapObj)) {
+      const label = problemLabels[id] ? `${id}:${problemLabels[id]}` : id;
+      if (typeof entry === 'boolean') {
+        hasChecklistSchema = true;
+        if (entry) {
+          genericCheckedCount += 1;
+          checkedItems.push(label);
+        }
+        continue;
+      }
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        continue;
+      }
+      const rec = entry as Record<string, unknown>;
+      const hasPassFields =
+        typeof rec.p1 === 'boolean' ||
+        typeof rec.p2 === 'boolean' ||
+        typeof rec.p3 === 'boolean';
+      if (hasPassFields) {
+        hasMultiPassSchema = true;
+        const p1 = Boolean(rec.p1);
+        const p2 = Boolean(rec.p2);
+        const p3 = Boolean(rec.p3);
+        if (p1) pass1Count += 1;
+        if (p2) pass2Count += 1;
+        if (p3) pass3Count += 1;
+        if (p1 && p2 && p3) masteredCount += 1;
+        if (p1 || p2 || p3) {
+          const passes = [p1 ? 'p1' : '', p2 ? 'p2' : '', p3 ? 'p3' : '']
+            .filter(Boolean)
+            .join('/');
+          checkedItems.push(`${label}(${passes})`);
+        }
+        if (typeof rec.note === 'string' && rec.note.trim()) {
+          notesCount += 1;
+          if (noteSnippets.length < 3) {
+            noteSnippets.push(`${label}: ${truncateText(rec.note.trim(), 36)}`);
+          }
+        }
+        continue;
+      }
+
+      const checkedFlag = rec.done ?? rec.checked ?? rec.completed;
+      if (typeof checkedFlag === 'boolean') {
+        hasChecklistSchema = true;
+        if (checkedFlag) {
+          genericCheckedCount += 1;
+          checkedItems.push(label);
+        }
+        if (typeof rec.note === 'string' && rec.note.trim()) {
+          notesCount += 1;
+          if (noteSnippets.length < 3) {
+            noteSnippets.push(`${label}: ${truncateText(rec.note.trim(), 36)}`);
+          }
+        }
+      }
+    }
+  };
+
+  for (const val of Object.values(kv)) {
+    try {
+      const parsed: unknown = JSON.parse(val);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const obj = parsed as Record<string, unknown>;
+        const nestedProgress = obj.progress ?? obj.checked ?? obj.completed ?? obj.items;
+        if (
+          nestedProgress &&
+          typeof nestedProgress === 'object' &&
+          !Array.isArray(nestedProgress)
+        ) {
+          inspectProgressMap(nestedProgress as Record<string, unknown>);
+        } else {
+          inspectProgressMap(obj);
+        }
+      }
+    } catch {
+      // Plain string storage entry (e.g. theme preference)
+    }
+  }
+
+  if (hasMultiPassSchema) {
+    const compactPayload: Record<string, unknown> = {
+      p1: pass1Count,
+      p2: pass2Count,
+      p3: pass3Count,
+      mastered: masteredCount,
+      notes: notesCount,
+      checked: checkedItems.slice(0, 10),
+    };
+    if (noteSnippets.length > 0) {
+      compactPayload.recentNotes = noteSnippets;
+    }
+    const storageSummary = truncateText(JSON.stringify(compactPayload), 500);
+    const badgeHint =
+      pass1Count > 0 || masteredCount > 0 || notesCount > 0
+        ? `1刷 ${pass1Count}${masteredCount > 0 ? ` · 掌握 ${masteredCount}` : ''}${
+            notesCount > 0 ? ` · 笔记 ${notesCount}` : ''
+          }`
+        : null;
+    return {
+      telemetry: {
+        savedEntries: keyCount,
+        checkedCount: checkedItems.length,
+        pass1Count,
+        masteredCount,
+        notesCount,
+        storageSummary,
+      },
+      badgeHint,
+    };
+  }
+
+  if (hasChecklistSchema) {
+    const compactPayload: Record<string, unknown> = {
+      checkedCount: genericCheckedCount,
+      notesCount,
+      checked: checkedItems.slice(0, 12),
+    };
+    if (noteSnippets.length > 0) {
+      compactPayload.recentNotes = noteSnippets;
+    }
+    const storageSummary = truncateText(JSON.stringify(compactPayload), 500);
+    return {
+      telemetry: {
+        savedEntries: keyCount,
+        checkedCount: genericCheckedCount,
+        notesCount,
+        storageSummary,
+      },
+      badgeHint: genericCheckedCount > 0 ? `已打卡 ${genericCheckedCount}` : null,
+    };
+  }
+
+  const rawCompact = truncateText(JSON.stringify(kv), 500);
+  return {
+    telemetry: {
+      savedEntries: keyCount,
+      storageKeys: keys.slice(0, 6),
+      storageSummary: rawCompact,
+    },
+    badgeHint: null,
+  };
+}
+
+function buildSandboxedHtml(
+  rawHtml: string,
+  cardId: string,
+  initialStorage: Record<string, string>
+): string {
+  const safeCardId = safeInlineJson(cardId);
+  const safeInitialStorage = safeInlineJson(initialStorage);
+
+  const bridgeScript = `<script>
+(function () {
+  var CARD_ID = ${safeCardId};
+  var store = Object.create(null);
+  var initial = ${safeInitialStorage};
+  if (initial && typeof initial === 'object') {
+    var initKeys = Object.keys(initial);
+    for (var i = 0; i < initKeys.length; i++) {
+      var k = initKeys[i];
+      store[k] = String(initial[k]);
+    }
+  }
+
+  function snapshotStore() {
+    var out = {};
+    var keys = Object.keys(store);
+    for (var j = 0; j < keys.length; j++) {
+      out[keys[j]] = store[keys[j]];
+    }
+    return out;
+  }
+
+  function syncToHost() {
+    try {
+      window.parent.postMessage(
+        {
+          type: 'LEARNING_WIDGET_STORAGE_SYNC',
+          cardId: CARD_ID,
+          data: snapshotStore()
+        },
+        '*'
+      );
+    } catch (err) {
+      // Ignore messaging failures
+    }
+  }
+
+  function createMemoryStorage(shouldSync) {
+    var data = shouldSync ? store : Object.create(null);
+    var api = {
+      getItem: function (key) {
+        var k = String(key);
+        return Object.prototype.hasOwnProperty.call(data, k) ? data[k] : null;
+      },
+      setItem: function (key, value) {
+        var k = String(key);
+        data[k] = String(value);
+        if (shouldSync) syncToHost();
+      },
+      removeItem: function (key) {
+        var k = String(key);
+        if (Object.prototype.hasOwnProperty.call(data, k)) {
+          delete data[k];
+          if (shouldSync) syncToHost();
+        }
+      },
+      clear: function () {
+        var ks = Object.keys(data);
+        for (var m = 0; m < ks.length; m++) {
+          delete data[ks[m]];
+        }
+        if (shouldSync) syncToHost();
+      },
+      key: function (index) {
+        var ks = Object.keys(data);
+        return index >= 0 && index < ks.length ? ks[index] : null;
+      }
+    };
+
+    Object.defineProperty(api, 'length', {
+      enumerable: false,
+      configurable: true,
+      get: function () {
+        return Object.keys(data).length;
+      }
+    });
+
+    if (typeof Proxy === 'function') {
+      return new Proxy(api, {
+        get: function (target, prop) {
+          if (prop in target) {
+            var val = target[prop];
+            return typeof val === 'function' ? val.bind(target) : val;
+          }
+          if (typeof prop === 'string' && Object.prototype.hasOwnProperty.call(data, prop)) {
+            return data[prop];
+          }
+          return undefined;
+        },
+        set: function (target, prop, value) {
+          if (typeof prop === 'string' && !(prop in target)) {
+            data[prop] = String(value);
+            if (shouldSync) syncToHost();
+            return true;
+          }
+          target[prop] = value;
+          return true;
+        },
+        deleteProperty: function (target, prop) {
+          if (typeof prop === 'string' && Object.prototype.hasOwnProperty.call(data, prop)) {
+            delete data[prop];
+            if (shouldSync) syncToHost();
+          }
+          return true;
+        },
+        ownKeys: function () {
+          return Object.keys(data);
+        },
+        getOwnPropertyDescriptor: function (target, prop) {
+          if (typeof prop === 'string' && Object.prototype.hasOwnProperty.call(data, prop)) {
+            return { enumerable: true, configurable: true, value: data[prop], writable: true };
+          }
+          return Object.getOwnPropertyDescriptor(target, prop);
+        },
+        has: function (target, prop) {
+          return (prop in target) || (typeof prop === 'string' && Object.prototype.hasOwnProperty.call(data, prop));
+        }
+      });
+    }
+    return api;
+  }
+
+  var localShim = createMemoryStorage(true);
+  var sessionShim = createMemoryStorage(false);
+
+  try {
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      enumerable: true,
+      get: function () {
+        return localShim;
+      }
+    });
+  } catch (err) {
+    // Fallback if non-configurable
+  }
+
+  try {
+    Object.defineProperty(window, 'sessionStorage', {
+      configurable: true,
+      enumerable: true,
+      get: function () {
+        return sessionShim;
+      }
+    });
+  } catch (err) {
+    // Fallback if non-configurable
+  }
+
+  window.LearningBridge = {
+    reportState: function (payload) {
+      try {
+        window.parent.postMessage(
+          { type: 'LEARNING_WIDGET_STATE', cardId: CARD_ID, payload: payload },
+          '*'
+        );
+      } catch (err) {
+        // Ignore cross-frame messaging errors in isolated contexts
+      }
+    }
+  };
+})();
+</script>`;
+
+  if (/<head(?:\s[^>]*)?>/i.test(rawHtml)) {
+    return rawHtml.replace(/<head(?:\s[^>]*)?>/i, (match) => `${match}\n${bridgeScript}`);
+  }
+  if (/<html(?:\s[^>]*)?>/i.test(rawHtml)) {
+    return rawHtml.replace(
+      /<html(?:\s[^>]*)?>/i,
+      (match) => `${match}\n<head>${bridgeScript}</head>`
+    );
+  }
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  ${bridgeScript}
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px;
+      background: #FAF6EC;
+      color: #1E1D1B;
+      font-family: "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", system-ui, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+${rawHtml}
+</body>
+</html>`;
+}
+
+function formatTelemetryValue(value: unknown): string {
+  if (value === null || value === undefined) return '—';
+  if (typeof value === 'boolean') return value ? '是' : '否';
+  if (typeof value === 'number') {
+    return Number.isInteger(value) ? String(value) : value.toFixed(2);
+  }
+  if (typeof value === 'string') {
+    return value.length > 18 ? `${value.slice(0, 18)}…` : value;
+  }
+  try {
+    const text = JSON.stringify(value);
+    return text.length > 20 ? `${text.slice(0, 20)}…` : text;
+  } catch {
+    return String(value);
+  }
+}
+
+const HIDDEN_TELEMETRY_KEYS = new Set([
+  'storageSummary',
+  'storageKeys',
+  'savedEntries',
+  'checkedCount',
+  'pass1Count',
+  'masteredCount',
+  'notesCount',
+]);
+
+export function InteractiveHtmlSandbox({ card }: InteractiveHtmlSandboxProps) {
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const pulseTimerRef = useRef<number | null>(null);
+  const storagePulseTimerRef = useRef<number | null>(null);
+
+  const [iframeKey, setIframeKey] = useState(0);
+  const [justSynced, setJustSynced] = useState(false);
+  const [storageSavedCount, setStorageSavedCount] = useState<number>(() => {
+    return Object.keys(readHostWidgetStorage(card.id)).length;
+  });
+  const [storageBadgeHint, setStorageBadgeHint] = useState<string | null>(null);
+  const [storageJustSaved, setStorageJustSaved] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+
+  const telemetry = useOSStore((s) => s.widgetTelemetry[card.id]);
+  const sendAgentMessage = useOSStore((s) => s.sendAgentMessage);
+  const streamingCardId = useOSStore((s) => s.streamingCardId);
+
+  const problemLabels = useMemo(
+    () => extractProblemLabelsFromHtml(card.content || ''),
+    [card.content]
+  );
+
+  // Sync saved count & initial progress telemetry whenever switching cards
+  useEffect(() => {
+    const saved = readHostWidgetStorage(card.id);
+    const count = Object.keys(saved).length;
+    setStorageSavedCount(count);
+    setStorageJustSaved(false);
+    if (count > 0) {
+      const { telemetry: summaryTelemetry, badgeHint } = summarizeWidgetStorage(
+        saved,
+        problemLabels
+      );
+      setStorageBadgeHint(badgeHint);
+      useOSStore.getState().setWidgetTelemetry(card.id, summaryTelemetry);
+    } else {
+      setStorageBadgeHint(null);
+    }
+  }, [card.id, problemLabels]);
+
+  // Allow Escape key to exit Focus/Expand mode
+  useEffect(() => {
+    if (!expanded) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setExpanded(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [expanded]);
+
+  // Hydrate initial localStorage snapshot ONLY on card change or explicit reload (iframeKey),
+  // never on every live save so the iframe never reloads mid-interaction.
+  const wrappedHtml = useMemo(() => {
+    const initialKv = readHostWidgetStorage(card.id);
+    return buildSandboxedHtml(card.content || '', card.id, initialKv);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [card.content, card.id, iframeKey]);
+
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (iframeRef.current && event.source !== iframeRef.current.contentWindow) {
+        return;
+      }
+      const data = event.data;
+      if (!data || typeof data !== 'object') {
+        return;
+      }
+      const msg = data as {
+        type?: unknown;
+        cardId?: unknown;
+        payload?: unknown;
+        data?: unknown;
+      };
+      if (msg.cardId !== card.id) {
+        return;
+      }
+
+      if (msg.type === 'LEARNING_WIDGET_STATE') {
+        const rawPayload = msg.payload;
+        const normalizedPayload: Record<string, unknown> =
+          rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)
+            ? (rawPayload as Record<string, unknown>)
+            : { value: rawPayload };
+
+        useOSStore.getState().setWidgetTelemetry(card.id, normalizedPayload);
+        setJustSynced(true);
+        if (pulseTimerRef.current !== null) {
+          window.clearTimeout(pulseTimerRef.current);
+        }
+        pulseTimerRef.current = window.setTimeout(() => {
+          setJustSynced(false);
+        }, 1400);
+        return;
+      }
+
+      if (msg.type === 'LEARNING_WIDGET_STORAGE_SYNC') {
+        const rawKv = msg.data;
+        const normalizedKv: Record<string, string> = {};
+        if (rawKv && typeof rawKv === 'object' && !Array.isArray(rawKv)) {
+          for (const [k, v] of Object.entries(rawKv as Record<string, unknown>)) {
+            if (typeof v === 'string') {
+              normalizedKv[k] = v;
+            } else if (v !== undefined && v !== null) {
+              normalizedKv[k] = String(v);
+            }
+          }
+        }
+        writeHostWidgetStorage(card.id, normalizedKv);
+        const keyCount = Object.keys(normalizedKv).length;
+        setStorageSavedCount(keyCount);
+        setStorageJustSaved(true);
+
+        const { telemetry: summaryTelemetry, badgeHint } = summarizeWidgetStorage(
+          normalizedKv,
+          problemLabels
+        );
+        setStorageBadgeHint(badgeHint);
+        useOSStore.getState().setWidgetTelemetry(card.id, summaryTelemetry);
+
+        if (storagePulseTimerRef.current !== null) {
+          window.clearTimeout(storagePulseTimerRef.current);
+        }
+        storagePulseTimerRef.current = window.setTimeout(() => {
+          setStorageJustSaved(false);
+        }, 2000);
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      if (pulseTimerRef.current !== null) {
+        window.clearTimeout(pulseTimerRef.current);
+      }
+      if (storagePulseTimerRef.current !== null) {
+        window.clearTimeout(storagePulseTimerRef.current);
+      }
+    };
+  }, [card.id, problemLabels]);
+
+  const customTelemetryEntries = useMemo(() => {
+    if (!telemetry) return [];
+    return Object.entries(telemetry)
+      .filter(([key]) => !key.startsWith('_') && !HIDDEN_TELEMETRY_KEYS.has(key))
+      .slice(0, 3);
+  }, [telemetry]);
+
+  const handleAskAboutState = () => {
+    void sendAgentMessage({
+      message: `请结合我在《${card.title}》里的最新实时状态/打卡进度，帮我分析已掌握部分、容易卡壳的薄弱点，并给出下一步练习建议。`,
+      mode: 'explain',
+    });
+  };
+
+  const hasStorageState = storageJustSaved || storageSavedCount > 0;
+
+  const sandboxContent = (
+    <div
+      className={
+        expanded
+          ? 'fixed inset-2.5 sm:inset-4 z-50 ink-box fill-paper p-2.5 flex flex-col gap-2 shadow-[6px_6px_0_var(--shadow-ink)]'
+          : 'flex flex-col gap-2 flex-1 min-h-0'
+      }
+    >
+      {/* Compact Single-Row Sandbox Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl border-2 border-current/85 fill-paper shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+          {expanded && (
+            <span className="text-[11px] font-black px-2 py-0.5 rounded-md border-[1.5px] border-current fill-cream truncate max-w-[220px]">
+              {card.title}
+            </span>
+          )}
+
+          {hasStorageState ? (
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border-[1.5px] border-current text-[11px] font-black transition-transform ${
+                storageJustSaved ? 'fill-mint scale-105' : 'fill-mint'
+              }`}
+              title={`已在本机自动持久化 ${storageSavedCount} 项状态并同步给 Agent`}
+            >
+              <Save className="w-3 h-3 shrink-0" />
+              打卡进度已自动持久化
+              {storageBadgeHint ? ` · ${storageBadgeHint}` : ''}
+            </span>
+          ) : (
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border-[1.5px] border-current text-[11px] font-black transition-transform ${
+                telemetry ? 'fill-mint' : 'fill-cream'
+              } ${justSynced ? 'scale-105' : ''}`}
+            >
+              <Activity className="w-3 h-3 shrink-0" />
+              {telemetry ? '实时状态已同步' : '交互活沙盒'}
+            </span>
+          )}
+
+          {customTelemetryEntries.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1">
+              {customTelemetryEntries.map(([key, val]) => (
+                <span
+                  key={key}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-current/40 text-[11px] font-bold fill-sky"
+                >
+                  <span className="opacity-70">{key}:</span>
+                  <span className="font-black">{formatTelemetryValue(val)}</span>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {telemetry && (
+            <button
+              type="button"
+              onClick={handleAskAboutState}
+              disabled={streamingCardId === card.id}
+              className="ink-btn fill-sky px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 disabled:opacity-50"
+              title="让 Agent 结合当前交互沙盒状态或打卡进度讲解"
+            >
+              <Sparkles className="w-3 h-3" />
+              问当前状态
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setIframeKey((k) => k + 1)}
+            className="ink-btn fill-paper px-2 py-1 text-[11px] font-extrabold inline-flex items-center gap-1"
+            title="刷新交互沙盒（保留已持久化的打卡进度）"
+          >
+            <RefreshCw className="w-3 h-3" />
+            刷新
+          </button>
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className={`ink-btn px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 ${
+              expanded ? 'fill-coral' : 'fill-lilac'
+            }`}
+            title={expanded ? '退出专注大屏模式 (Esc)' : '全屏专注展开查看交互应用'}
+          >
+            {expanded ? (
+              <>
+                <Minimize2 className="w-3 h-3" />
+                退出专注
+              </>
+            ) : (
+              <>
+                <Maximize2 className="w-3 h-3" />
+                专注大屏
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Sandboxed Interactive HTML Frame */}
+      <div
+        className={`relative flex-1 rounded-xl border-2 border-current overflow-hidden bg-[#FAF6EC] ${
+          expanded ? 'min-h-0 h-full' : 'min-h-[640px]'
+        }`}
+      >
+        <iframe
+          key={iframeKey}
+          ref={iframeRef}
+          title={card.title}
+          sandbox="allow-scripts"
+          srcDoc={wrappedHtml}
+          className={`w-full border-0 block bg-[#FAF6EC] ${
+            expanded ? 'h-full' : 'h-full min-h-[640px]'
+          }`}
+        />
+      </div>
+    </div>
+  );
+
+  if (expanded && typeof document !== 'undefined') {
+    return (
+      <>
+        <div className="flex-1 min-h-[240px] rounded-xl border-2 border-dashed border-current/50 fill-paper flex flex-col items-center justify-center gap-2 p-4 text-center">
+          <span className="text-xs font-black">正在「专注大屏」模式中运行《{card.title}》</span>
+          <button
+            type="button"
+            onClick={() => setExpanded(false)}
+            className="ink-btn fill-cream px-3 py-1.5 text-xs font-black inline-flex items-center gap-1"
+          >
+            <Minimize2 className="w-3.5 h-3.5" />
+            返回工作台视图
+          </button>
+        </div>
+        {createPortal(
+          <>
+            <div
+              onClick={() => setExpanded(false)}
+              className="fixed inset-0 z-40 bg-black/45 backdrop-blur-[1px]"
+              aria-hidden="true"
+            />
+            {sandboxContent}
+          </>,
+          document.body
+        )}
+      </>
+    );
+  }
+
+  return sandboxContent;
+}
+
+export default InteractiveHtmlSandbox;

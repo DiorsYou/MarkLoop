@@ -1,0 +1,978 @@
+import { tool, type CoreTool } from 'ai';
+import { z } from 'zod';
+import type {
+  AccentToken,
+  AppSettings,
+  BentoSpan,
+  CardRenderKind,
+  HarnessTraceEvent,
+  KnowledgeCard,
+  PluginIconKind,
+  StickyNote,
+  VideoHighlightNote,
+} from '@learning-os/shared';
+import type { VaultStore } from '../vault/store.js';
+import { formatTimeLabel } from './context-engine.js';
+import {
+  defaultExtractorRegistry,
+  type ExtractMode,
+  type ExtractorRegistry,
+} from './reference-extractor.js';
+import { libraryIndex } from './library-index.js';
+
+export type ToolTier = 0 | 1 | 2;
+
+export interface StatePatchEvent {
+  kind:
+    | 'plugin_created'
+    | 'card_created'
+    | 'card_updated'
+    | 'card_deleted'
+    | 'plan_created'
+    | 'plan_updated'
+    | 'plan_deleted'
+    | 'sticky_created'
+    | 'sticky_updated'
+    | 'reference_linked';
+  pluginId?: string;
+  cardId?: string;
+  plugin?: unknown;
+  sticky?: unknown;
+  payload?: unknown;
+}
+
+export interface HarnessToolContext {
+  store: VaultStore;
+  settings: AppSettings;
+  pluginId?: string;
+  cardId?: string;
+  enabledRefNames?: string[];
+  extractorRegistry?: ExtractorRegistry;
+  emitTrace: (event: Omit<HarnessTraceEvent, 'id' | 'timestamp'>) => Promise<void> | void;
+  emitStatePatch: (patch: StatePatchEvent) => Promise<void> | void;
+}
+
+/**
+ * Pluggable tool definition seam.
+ * Future native tools, domain plugin tools, and external MCP Server tools all conform to this contract
+ * and register into `ToolRegistry` without modifying `agent-loop.ts`.
+ */
+export interface HarnessToolDefinition<TParams extends z.ZodTypeAny = z.ZodTypeAny> {
+  name: string;
+  tier: ToolTier;
+  description: string;
+  parameters: TParams;
+  source?: 'builtin' | 'plugin' | 'mcp';
+  execute: (ctx: HarnessToolContext, args: z.infer<TParams>) => Promise<unknown>;
+}
+
+export interface ToolSummaryInfo {
+  name: string;
+  tier: ToolTier;
+  description: string;
+  source: 'builtin' | 'plugin' | 'mcp';
+}
+
+export class ToolRegistry {
+  private readonly tools = new Map<string, HarnessToolDefinition>();
+
+  registerTool<TParams extends z.ZodTypeAny>(definition: HarnessToolDefinition<TParams>): this {
+    this.tools.set(definition.name, definition as unknown as HarnessToolDefinition);
+    return this;
+  }
+
+  unregisterTool(name: string): boolean {
+    return this.tools.delete(name);
+  }
+
+  getTool(name: string): HarnessToolDefinition | undefined {
+    return this.tools.get(name);
+  }
+
+  listTools(): ToolSummaryInfo[] {
+    return Array.from(this.tools.values()).map((t) => ({
+      name: t.name,
+      tier: t.tier,
+      description: t.description,
+      source: t.source ?? 'builtin',
+    }));
+  }
+
+  /**
+   * Adapts every registered tool into Vercel AI SDK `CoreTool` entries wrapped with unified
+   * `tool_call`, `permission_gate` (for tier >= 1), and `tool_result` X-Ray tracing.
+   */
+  toAiSdkTools(ctx: HarnessToolContext): Record<string, CoreTool> {
+    const aiTools: Record<string, CoreTool> = {};
+
+    for (const def of this.tools.values()) {
+      aiTools[def.name] = tool({
+        description: def.description,
+        parameters: def.parameters,
+        execute: async (args) => {
+          await ctx.emitTrace({
+            type: 'tool_call',
+            summary: `调用${def.tier === 0 ? '只读' : '写入'}工具 ${def.name}`,
+            detail: {
+              tool: def.name,
+              tier: def.tier,
+              source: def.source ?? 'builtin',
+              args:
+                args && typeof args === 'object'
+                  ? Object.fromEntries(
+                      Object.entries(args as Record<string, unknown>).map(([k, v]) => [
+                        k,
+                        typeof v === 'string' && v.length > 160 ? `${v.slice(0, 160)}…` : v,
+                      ]),
+                    )
+                  : args,
+            },
+          });
+
+          if (def.tier >= 1) {
+            await ctx.emitTrace({
+              type: 'permission_gate',
+              summary: ctx.settings.permissionGateEnabled
+                ? `Permission Gate 审计通过（本地 Vault 沙箱 · Tier ${def.tier}）：放行工具 ${def.name}`
+                : `Permission Gate 快速放行：执行工具 ${def.name}`,
+              detail: {
+                tool: def.name,
+                tier: def.tier,
+                permissionGateEnabled: ctx.settings.permissionGateEnabled,
+                decision: 'approved_workspace_sandbox',
+                pluginId: ctx.pluginId,
+              },
+            });
+          }
+
+          const result = await def.execute(ctx, args);
+
+          await ctx.emitTrace({
+            type: 'tool_result',
+            summary: `工具 ${def.name} 执行${
+              result && typeof result === 'object' && (result as { ok?: unknown }).ok === false
+                ? '失败'
+                : '完成'
+            }`,
+            detail:
+              result && typeof result === 'object'
+                ? {
+                    tool: def.name,
+                    ok: (result as { ok?: unknown }).ok ?? true,
+                    ...(typeof (result as { title?: unknown }).title === 'string'
+                      ? { title: (result as { title: string }).title }
+                      : {}),
+                    ...(typeof (result as { cardId?: unknown }).cardId === 'string'
+                      ? { cardId: (result as { cardId: string }).cardId }
+                      : {}),
+                    ...(typeof (result as { filename?: unknown }).filename === 'string'
+                      ? { filename: (result as { filename: string }).filename }
+                      : {}),
+                    ...(typeof (result as { error?: unknown }).error === 'string'
+                      ? { error: (result as { error: string }).error }
+                      : {}),
+                  }
+                : { tool: def.name, ok: true },
+          });
+
+          return result;
+        },
+      });
+    }
+
+    return aiTools;
+  }
+}
+
+const accentSchema = z.enum(['cream', 'mint', 'sky', 'lilac', 'coral', 'paper']);
+const bentoSpanSchema = z.enum(['wide', 'tall', 'square', 'feature']);
+const pluginIconSchema = z.enum(['harness', 'finance', 'video', 'english', 'algo', 'book', 'spark']);
+const editableRenderKindSchema = z.enum([
+  'markdown',
+  'interactive-html',
+  'video-companion',
+  'quiz',
+]);
+
+export function createDefaultToolRegistry(): ToolRegistry {
+  const registry = new ToolRegistry();
+
+  registry.registerTool({
+    name: 'list_plugins',
+    tier: 0,
+    source: 'builtin',
+    description:
+      '列出操作系统中全部知识插件的 ID、名称、标语、卡片目录及已挂载参考资料文件名（只读操作，Tier 0）。',
+    parameters: z.object({}),
+    execute: async (ctx) => {
+      const plugins = ctx.store.listPlugins().map((p) => ({
+        id: p.id,
+        name: p.name,
+        shortName: p.shortName,
+        tagline: p.tagline,
+        icon: p.icon,
+        accent: p.accent,
+        cardCount: p.cards.length,
+        cards: p.cards.map((c) => ({
+          id: c.id,
+          title: c.title,
+          tag: c.tag,
+          renderKind: c.renderKind,
+          pinned: Boolean(c.pinned),
+        })),
+        references: ctx.store.listReferences(p.id).map((r) => r.name),
+      }));
+      return { ok: true, count: plugins.length, plugins };
+    },
+  });
+
+  registry.registerTool({
+    name: 'create_plugin',
+    tier: 1,
+    source: 'builtin',
+    description:
+      '在 Folio Sketch OS 首页创建一个全新的学科知识插件（之后可用 create_card 为其生成 Markdown 卡片或 interactive-html 互动小工具，Tier 1 写入）。',
+    parameters: z.object({
+      name: z.string().min(1).describe('插件完整名称（如「微观经济学」「Rust 实战实验室」）'),
+      shortName: z.string().optional().describe('短名称（<=6字，默认截取 name 前6字）'),
+      tagline: z.string().optional().describe('一句话学科标语或学习目标'),
+      icon: pluginIconSchema.default('spark').describe('手绘图标类型'),
+      accent: accentSchema.default('sky').describe('插件主题底色'),
+      tutorPersona: z.string().optional().describe('专属导师角色定位'),
+      systemPrompt: z.string().optional().describe('学科专属教学提示词'),
+    }),
+    execute: async (ctx, args) => {
+      const name = args.name.trim();
+      const shortName = (args.shortName || name).trim().slice(0, 8);
+      const created = ctx.store.createPlugin({
+        name,
+        shortName,
+        tagline: args.tagline?.trim() || `${name} 专属手账学习空间`,
+        icon: args.icon as PluginIconKind,
+        accent: args.accent as AccentToken,
+        tutorPersona: args.tutorPersona?.trim() || `${shortName} 实战导师`,
+        systemPrompt:
+          args.systemPrompt?.trim() ||
+          `你是专注「${name}」的漫画手账风学习导师，善于用直观类比、结构化清单和互动练习帮助学习者彻底掌握核心概念。`,
+      });
+
+      await ctx.emitStatePatch({
+        kind: 'plugin_created',
+        pluginId: created.id,
+        plugin: created,
+        payload: created,
+      });
+
+      return { ok: true, pluginId: created.id, title: created.name, plugin: created };
+    },
+  });
+
+  registry.registerTool({
+    name: 'read_card',
+    tier: 0,
+    source: 'builtin',
+    description: '读取当前插件或指定插件中某张知识卡片的完整内容（只读操作，Tier 0）。',
+    parameters: z.object({
+      cardId: z.string().min(1).describe('要读取的知识卡片 ID'),
+      pluginId: z.string().optional().describe('可选插件 ID，默认为当前插件'),
+    }),
+    execute: async (ctx, { cardId, pluginId }) => {
+      const targetPluginId = pluginId || ctx.pluginId;
+      if (!targetPluginId) {
+        return { ok: false, error: '请提供 pluginId 参数以读取指定插件中的卡片。' };
+      }
+      const card = ctx.store.getCard(targetPluginId, cardId);
+      if (!card) {
+        return { ok: false, error: `未找到卡片 ${cardId}` };
+      }
+      return {
+        ok: true,
+        id: card.id,
+        pluginId: card.pluginId,
+        title: card.title,
+        tag: card.tag,
+        renderKind: card.renderKind,
+        summary: card.summary,
+        estimatedMinutes: card.estimatedMinutes,
+        content: card.content.slice(0, 5000),
+        highlightsCount: card.highlights?.length ?? 0,
+      };
+    },
+  });
+
+  registry.registerTool({
+    name: 'list_plugin_cards',
+    tier: 0,
+    source: 'builtin',
+    description: '列出当前学科插件或指定插件下的所有知识卡片目录与复习进度（只读操作，Tier 0）。',
+    parameters: z.object({
+      pluginId: z.string().optional().describe('可选插件 ID，默认为当前插件'),
+    }),
+    execute: async (ctx, { pluginId }) => {
+      const targetPluginId = pluginId || ctx.pluginId;
+      if (!targetPluginId) {
+        return { ok: false, error: '请先通过 list_plugins 获取并传入 pluginId。' };
+      }
+      const plugin = ctx.store.getPlugin(targetPluginId);
+      if (!plugin) {
+        return { ok: false, error: `未找到插件 ${targetPluginId}` };
+      }
+      return {
+        ok: true,
+        pluginId: plugin.id,
+        pluginName: plugin.name,
+        cards: plugin.cards.map((c) => ({
+          id: c.id,
+          title: c.title,
+          tag: c.tag,
+          renderKind: c.renderKind,
+          summary: c.summary,
+          estimatedMinutes: c.estimatedMinutes,
+          pinned: Boolean(c.pinned),
+          reps: c.fsrs.reps,
+        })),
+      };
+    },
+  });
+
+  registry.registerTool({
+    name: 'list_reference_files',
+    tier: 0,
+    source: 'builtin',
+    description:
+      '列出当前学科插件或指定插件下所有可用的参考资料（包括已上传文件与本地零拷贝挂载的大书/目录，Tier 0 只读）。',
+    parameters: z.object({
+      pluginId: z.string().optional().describe('可选插件 ID，默认为当前插件'),
+    }),
+    execute: async (ctx, { pluginId }) => {
+      const targetPluginId = pluginId || ctx.pluginId;
+      if (!targetPluginId) {
+        return { ok: false, error: '请传入 pluginId（可用 list_plugins 查询）。' };
+      }
+      const files = ctx.store.listReferences(targetPluginId);
+      const links = ctx.store.listLinkedReferences(targetPluginId);
+      return {
+        ok: true,
+        pluginId: targetPluginId,
+        count: files.length,
+        files,
+        links,
+      };
+    },
+  });
+
+  registry.registerTool({
+    name: 'link_local_reference',
+    tier: 1,
+    source: 'builtin',
+    description:
+      '将本地文件或大书文件夹以零拷贝方式挂载到指定插件的参考资料库（不复制文件，Tier 1 写入）。',
+    parameters: z.object({
+      localPath: z.string().min(1).describe('本地文件或目录的绝对路径'),
+      pluginId: z.string().optional().describe('目标插件 ID（在首页 OS 模式下必填）'),
+    }),
+    execute: async (ctx, { localPath, pluginId }) => {
+      const targetPluginId = pluginId || ctx.pluginId;
+      if (!targetPluginId) {
+        return { ok: false, error: '请提供目标 pluginId。' };
+      }
+      if (!ctx.store.getPlugin(targetPluginId)) {
+        return { ok: false, error: `未找到插件 ${targetPluginId}` };
+      }
+      try {
+        const link = ctx.store.addLinkedReference(targetPluginId, localPath);
+        await ctx.emitStatePatch({
+          kind: 'reference_linked',
+          pluginId: targetPluginId,
+          payload: link,
+        });
+        return {
+          ok: true,
+          pluginId: targetPluginId,
+          link,
+          fileCount: ctx.store.listReferences(targetPluginId).length,
+        };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+  });
+
+  registry.registerTool({
+    name: 'search_library',
+    tier: 0,
+    source: 'builtin',
+    description:
+      '跨来源全文检索当前插件已启用的所有参考资料（本地大书、上传文档、抓取网页、llms.txt 与 GitHub 仓库），返回按相关性排序的带编号溯源引用 [1: 来源 · 位置]（Tier 0 只读）。回答需要多来源综合或严格溯源时优先调用此工具！',
+    parameters: z.object({
+      query: z.string().min(1).describe('检索问题或关键词（支持中英文）'),
+      limit: z.number().int().min(1).max(10).default(6).describe('返回引用片段条数（默认 6）'),
+      pluginId: z.string().optional().describe('可选插件 ID，默认为当前插件'),
+    }),
+    execute: async (ctx, { query, limit, pluginId }) => {
+      const targetPluginId = pluginId || ctx.pluginId;
+      if (!targetPluginId) {
+        return { ok: false, error: '请提供 pluginId 参数以检索资料库。' };
+      }
+      const res = await libraryIndex.searchLibrary(ctx.store, targetPluginId, query, {
+        enabledRefNames: ctx.enabledRefNames,
+        limit,
+      });
+      const formatted = res.citations
+        .map((c) => `[${c.index}: ${c.sourceName} · ${c.location}] ${c.snippet}`)
+        .join('\n');
+      return {
+        ok: true,
+        pluginId: targetPluginId,
+        query,
+        engine: res.engine,
+        indexedSources: res.indexedSources,
+        totalChunks: res.totalChunks,
+        citations: res.citations,
+        formatted,
+      };
+    },
+  });
+
+  registry.registerTool({
+    name: 'inspect_reference_file',
+    tier: 0,
+    source: 'builtin',
+    description:
+      '按结构化模式读取指定参考资料（PDF/EPUB/DOCX/XLSX/HTML/CSV/MD/SRT/JSON，支持已上传或本地零拷贝挂载的大书，Tier 0 只读）。大文档强烈建议：1) 先用 mode="toc" 查目录与页数/字符数；2) 用 mode="search" 传入 query 搜索最多 8 条定位片段；3) 用 mode="chunk" 指定 pageStart/pageEnd 或 offset/maxChars（上限 8000）精读目标内容。',
+    parameters: z.object({
+      refName: z
+        .string()
+        .optional()
+        .describe('参考资料名称（与 list_reference_files 返回的 name 一致，如 "guide.html" 或 "books/handbook.pdf"）'),
+      fileId: z
+        .string()
+        .optional()
+        .describe('兼容别名：参考资料 ID 或名称（与 refName 二选一）'),
+      mode: z
+        .enum(['toc', 'search', 'chunk'])
+        .optional()
+        .describe('读取模式：toc（目录与规模）| search（关键词检索片段）| chunk（按页/偏移读取正文）'),
+      query: z.string().optional().describe('当 mode="search" 时的检索关键词'),
+      pageStart: z
+        .number()
+        .int()
+        .min(1)
+        .optional()
+        .describe('当 mode="chunk" 时可选 1-indexed 起始页码/章节号/工作表序号'),
+      pageEnd: z
+        .number()
+        .int()
+        .min(1)
+        .optional()
+        .describe('当 mode="chunk" 时可选 1-indexed 结束页码/章节号/工作表序号（含）'),
+      offset: z.number().int().min(0).default(0).describe('当 mode="chunk" 时的字符起始偏移量，默认 0'),
+      maxChars: z
+        .number()
+        .int()
+        .min(200)
+        .max(8000)
+        .default(6000)
+        .describe('当 mode="chunk" 时单次最多读取字符数，硬上限 8000'),
+      pluginId: z.string().optional().describe('可选插件 ID，默认为当前插件'),
+    }),
+    execute: async (
+      ctx,
+      { refName, fileId, mode, query, pageStart, pageEnd, offset, maxChars, pluginId },
+    ) => {
+      const targetPluginId = pluginId || ctx.pluginId;
+      if (!targetPluginId) {
+        return { ok: false, error: '请提供 pluginId 参数以读取参考资料。' };
+      }
+      const lookupKey = (refName || fileId || '').trim();
+      if (!lookupKey) {
+        return { ok: false, error: '请提供 refName（或 fileId）参数以指定要读取的参考资料。' };
+      }
+
+      const resolved = ctx.store.resolveReferenceFile(targetPluginId, lookupKey);
+      let absPath = resolved?.absPath;
+      let displayName = resolved?.name;
+      let source: 'uploaded' | 'linked' | 'web' = resolved?.source ?? 'uploaded';
+
+      if (!absPath) {
+        const legacy = ctx.store.getReferenceFile(targetPluginId, lookupKey);
+        if (legacy) {
+          absPath = legacy.diskPath;
+          displayName = legacy.filename;
+          source = 'uploaded';
+        }
+      }
+
+      if (!absPath || !displayName) {
+        return { ok: false, error: `未找到参考资料文件 "${lookupKey}"` };
+      }
+
+      const effectiveMode: ExtractMode =
+        mode ??
+        (query?.trim()
+          ? 'search'
+          : pageStart !== undefined || pageEnd !== undefined || offset > 0
+            ? 'chunk'
+            : 'toc');
+
+      const extractor = ctx.extractorRegistry ?? defaultExtractorRegistry;
+      const extracted = await extractor.extract(absPath, {
+        mode: effectiveMode,
+        query,
+        pageStart,
+        pageEnd,
+        offset,
+        maxChars,
+      });
+
+      if (!extracted.ok) {
+        return {
+          ok: false,
+          refName: displayName,
+          source,
+          filename: displayName,
+          error: extracted.error || '文件解析失败',
+        };
+      }
+
+      if (effectiveMode === 'toc') {
+        return {
+          ok: true,
+          mode: 'toc',
+          refName: displayName,
+          source,
+          filename: extracted.filename,
+          ext: extracted.ext,
+          sizeBytes: extracted.sizeBytes,
+          parser: extracted.parser,
+          title: extracted.title,
+          pageCount: extracted.pageCount,
+          chapterCount: extracted.chapterCount,
+          sheetCount: extracted.sheetCount,
+          totalChars: extracted.totalChars,
+          toc: extracted.toc ?? [],
+          outline: extracted.outline,
+          hint: extracted.hint,
+        };
+      }
+
+      if (effectiveMode === 'search') {
+        return {
+          ok: true,
+          mode: 'search',
+          refName: displayName,
+          source,
+          filename: extracted.filename,
+          ext: extracted.ext,
+          parser: extracted.parser,
+          title: extracted.title,
+          pageCount: extracted.pageCount,
+          chapterCount: extracted.chapterCount,
+          sheetCount: extracted.sheetCount,
+          query: extracted.query ?? query ?? '',
+          matchCount: extracted.matchCount ?? 0,
+          matches: extracted.matches ?? [],
+        };
+      }
+
+      return {
+        ok: true,
+        mode: 'chunk',
+        refName: displayName,
+        source,
+        filename: extracted.filename,
+        ext: extracted.ext,
+        sizeBytes: extracted.sizeBytes,
+        parser: extracted.parser,
+        title: extracted.title,
+        pageCount: extracted.pageCount,
+        chapterCount: extracted.chapterCount,
+        sheetCount: extracted.sheetCount,
+        pageStart: extracted.pageStart,
+        pageEnd: extracted.pageEnd,
+        nextPage: extracted.nextPage,
+        outline: extracted.outline,
+        totalChars: extracted.totalChars,
+        offset: extracted.offset,
+        returnedChars: extracted.returnedChars,
+        hasMore: extracted.hasMore,
+        nextOffset: extracted.nextOffset,
+        text: extracted.text,
+      };
+    },
+  });
+
+  registry.registerTool({
+    name: 'create_card',
+    tier: 1,
+    source: 'builtin',
+    description:
+      '在指定或当前学科插件中创建一张新的知识卡片：支持原生漫画手账 Markdown (`markdown`，可用 ==荧光笔== 高亮)、自包含互动微应用 (`interactive-html`，零外部 CDN，底色 #FAF6EC / 2px #1E1D1B 描边，支持 localStorage 持久化与 window.LearningBridge?.reportState) 或快测卡 (`quiz`)，自动审计并同步前端 Bento 墙。',
+    parameters: z.object({
+      pluginId: z.string().optional().describe('目标插件 ID（在首页 OS 模式下请明确传入目标插件 ID）'),
+      title: z.string().min(1).describe('卡片标题'),
+      tag: z.string().min(1).default('AI 沉淀').describe('卡片分类标签'),
+      summary: z.string().min(1).describe('一句话核心摘要'),
+      renderKind: z
+        .enum(['markdown', 'interactive-html', 'quiz'])
+        .default('markdown')
+        .describe('渲染类型：markdown / interactive-html / quiz'),
+      content: z.string().min(1).describe('卡片正文（Markdown 或完整自包含 HTML+CSS+JS 源码）'),
+      accent: accentSchema.default('paper').describe('手账卡片底色'),
+      bentoSpan: bentoSpanSchema.default('square').describe('Bento 网格占位'),
+      estimatedMinutes: z.number().int().min(1).max(60).default(5).describe('预计学习分钟数'),
+    }),
+    execute: async (ctx, args) => {
+      const targetPluginId = args.pluginId || ctx.pluginId;
+      if (!targetPluginId) {
+        return { ok: false, error: '请传入目标 pluginId（可先用 list_plugins 查看或 create_plugin 新建）。' };
+      }
+      if (!ctx.store.getPlugin(targetPluginId)) {
+        return { ok: false, error: `目标插件不存在: ${targetPluginId}` };
+      }
+      const created = ctx.store.createCard(targetPluginId, {
+        title: args.title,
+        tag: args.tag,
+        summary: args.summary,
+        renderKind: args.renderKind,
+        content: args.content,
+        accent: args.accent as AccentToken,
+        bentoSpan: args.bentoSpan as BentoSpan,
+        estimatedMinutes: args.estimatedMinutes,
+      });
+
+      await ctx.emitStatePatch({
+        kind: 'card_created',
+        pluginId: targetPluginId,
+        cardId: created.id,
+        payload: created,
+      });
+
+      return {
+        ok: true,
+        pluginId: targetPluginId,
+        cardId: created.id,
+        title: created.title,
+        renderKind: created.renderKind,
+      };
+    },
+  });
+
+  registry.registerTool({
+    name: 'update_card',
+    tier: 1,
+    source: 'builtin',
+    description:
+      '修改或扩充指定或当前插件中已有的某张知识卡片（更新标题、摘要、Markdown 正文、interactive-html 源码或 pinned 锁定状态），会自动保存本地快照并同步前端。',
+    parameters: z.object({
+      pluginId: z.string().optional().describe('可选插件 ID，默认为当前插件'),
+      cardId: z.string().min(1).describe('要更新的卡片 ID'),
+      title: z.string().min(1).optional().describe('新标题'),
+      tag: z.string().min(1).optional().describe('新标签'),
+      summary: z.string().min(1).optional().describe('新摘要'),
+      content: z.string().min(1).optional().describe('新正文或 HTML 源码'),
+      renderKind: editableRenderKindSchema.optional().describe('可选更新渲染类型'),
+      accent: accentSchema.optional().describe('可选更新卡片底色'),
+      bentoSpan: bentoSpanSchema.optional().describe('可选更新 Bento 尺寸'),
+      estimatedMinutes: z.number().int().min(1).max(60).optional().describe('可选更新预计时长'),
+      pinned: z.boolean().optional().describe('是否钉住锁定此卡片'),
+    }),
+    execute: async (ctx, args) => {
+      const targetPluginId = args.pluginId || ctx.pluginId;
+      if (!targetPluginId) {
+        return { ok: false, error: '请提供 pluginId 参数。' };
+      }
+      const patch: Partial<KnowledgeCard> = {};
+      if (args.title !== undefined) patch.title = args.title;
+      if (args.tag !== undefined) patch.tag = args.tag;
+      if (args.summary !== undefined) patch.summary = args.summary;
+      if (args.content !== undefined) patch.content = args.content;
+      if (args.renderKind !== undefined) patch.renderKind = args.renderKind as CardRenderKind;
+      if (args.accent !== undefined) patch.accent = args.accent as AccentToken;
+      if (args.bentoSpan !== undefined) patch.bentoSpan = args.bentoSpan as BentoSpan;
+      if (args.estimatedMinutes !== undefined) patch.estimatedMinutes = args.estimatedMinutes;
+      if (args.pinned !== undefined) patch.pinned = args.pinned;
+
+      const updated = ctx.store.updateCard(targetPluginId, args.cardId, patch);
+      if (!updated) {
+        return { ok: false, error: `未找到要更新的卡片 ${args.cardId}` };
+      }
+
+      await ctx.emitStatePatch({
+        kind: 'card_updated',
+        pluginId: targetPluginId,
+        cardId: updated.id,
+        payload: updated,
+      });
+
+      return { ok: true, pluginId: targetPluginId, cardId: updated.id, title: updated.title };
+    },
+  });
+
+  registry.registerTool({
+    name: 'delete_card',
+    tier: 1,
+    source: 'builtin',
+    description: '删除指定插件中的某张知识卡片（删除前自动保留本地快照备份，Tier 1 写入）。',
+    parameters: z.object({
+      pluginId: z.string().optional().describe('目标插件 ID，默认为当前插件'),
+      cardId: z.string().min(1).describe('要删除的卡片 ID'),
+    }),
+    execute: async (ctx, { pluginId, cardId }) => {
+      const targetPluginId = pluginId || ctx.pluginId;
+      if (!targetPluginId) {
+        return { ok: false, error: '请提供目标 pluginId。' };
+      }
+      const ok = ctx.store.deleteCard(targetPluginId, cardId);
+      if (!ok) {
+        return { ok: false, error: `未找到要删除的卡片 ${cardId}` };
+      }
+      await ctx.emitStatePatch({
+        kind: 'card_deleted',
+        pluginId: targetPluginId,
+        cardId,
+      });
+      return { ok: true, pluginId: targetPluginId, cardId };
+    },
+  });
+
+  registry.registerTool({
+    name: 'create_plan_item',
+    tier: 1,
+    source: 'builtin',
+    description: '在学习操作系统首页的「今日计划清单」中新增一条可执行学习任务。',
+    parameters: z.object({
+      text: z.string().min(1).describe('学习计划内容描述'),
+      estimatedMinutes: z.number().int().min(5).max(180).default(15).describe('预计耗时（分钟）'),
+      pluginId: z.string().optional().describe('可选关联插件 ID，默认当前插件'),
+      cardId: z.string().optional().describe('可选关联卡片 ID，默认当前卡片'),
+      dueDate: z.string().optional().describe('可选截止日期（YYYY-MM-DD）'),
+    }),
+    execute: async (ctx, args) => {
+      const targetPluginId = args.pluginId ?? (ctx.pluginId || undefined);
+      const targetCardId = args.cardId ?? (ctx.cardId || undefined);
+      const item = ctx.store.createPlan({
+        text: args.text,
+        done: false,
+        estimatedMinutes: args.estimatedMinutes,
+        ...(targetPluginId ? { pluginId: targetPluginId } : {}),
+        ...(targetCardId ? { cardId: targetCardId } : {}),
+        ...(args.dueDate ? { dueDate: args.dueDate } : {}),
+      });
+
+      await ctx.emitStatePatch({
+        kind: 'plan_created',
+        pluginId: targetPluginId,
+        cardId: item.cardId,
+        payload: item,
+      });
+
+      return { ok: true, planId: item.id, text: item.text };
+    },
+  });
+
+  registry.registerTool({
+    name: 'toggle_plan_item',
+    tier: 1,
+    source: 'builtin',
+    description: '勾选完成/取消完成或修改今日计划清单中的某条学习任务（Tier 1 写入）。',
+    parameters: z.object({
+      id: z.string().min(1).describe('计划项 ID'),
+      done: z.boolean().optional().describe('设置完成状态；留空则自动翻转当前状态'),
+      text: z.string().min(1).optional().describe('可选更新任务文案'),
+      estimatedMinutes: z.number().int().min(1).max(240).optional().describe('可选更新预计耗时'),
+    }),
+    execute: async (ctx, args) => {
+      const existing = ctx.store.listPlans().find((p) => p.id === args.id);
+      if (!existing) {
+        return { ok: false, error: `未找到计划项 ${args.id}` };
+      }
+      const nextDone = typeof args.done === 'boolean' ? args.done : !existing.done;
+      const updated = ctx.store.updatePlan(args.id, {
+        done: nextDone,
+        ...(args.text !== undefined ? { text: args.text } : {}),
+        ...(args.estimatedMinutes !== undefined ? { estimatedMinutes: args.estimatedMinutes } : {}),
+      });
+      if (!updated) {
+        return { ok: false, error: `更新计划项 ${args.id} 失败` };
+      }
+      await ctx.emitStatePatch({
+        kind: 'plan_updated',
+        pluginId: updated.pluginId,
+        cardId: updated.cardId,
+        payload: updated,
+      });
+      return { ok: true, plan: updated };
+    },
+  });
+
+  registry.registerTool({
+    name: 'delete_plan_item',
+    tier: 1,
+    source: 'builtin',
+    description: '从今日计划清单中删除一条学习任务（Tier 1 写入）。',
+    parameters: z.object({
+      id: z.string().min(1).describe('要删除的计划项 ID'),
+    }),
+    execute: async (ctx, { id }) => {
+      const ok = ctx.store.deletePlan(id);
+      if (!ok) {
+        return { ok: false, error: `未找到计划项 ${id}` };
+      }
+      await ctx.emitStatePatch({
+        kind: 'plan_deleted',
+        payload: { id },
+      });
+      return { ok: true, id };
+    },
+  });
+
+  registry.registerTool({
+    name: 'pin_sticky_note',
+    tier: 1,
+    source: 'builtin',
+    description: '将一条凝练的记忆口诀、易错点或关键公式钉在操作系统首页的手绘便签墙上（支持置顶 pinned 与直达入口 pluginId/cardId）。',
+    parameters: z.object({
+      title: z.string().min(1).describe('便签标题（简短有力）'),
+      text: z.string().min(1).describe('便签正文内容'),
+      accent: accentSchema.default('cream').describe('便签纸颜色'),
+      pinned: z.boolean().optional().describe('是否置顶固定（默认 false，重要铁律/口诀可设为 true）'),
+      pluginId: z.string().optional().describe('可选关联插件 ID，设置后便签拥有直达入口'),
+      cardId: z.string().optional().describe('可选关联卡片 ID，默认当前卡片'),
+    }),
+    execute: async (ctx, args) => {
+      const targetPluginId = args.pluginId ?? (ctx.pluginId || undefined);
+      const targetCardId = args.cardId ?? (ctx.cardId || undefined);
+      const note = ctx.store.createSticky({
+        title: args.title,
+        text: args.text,
+        accent: args.accent as AccentToken,
+        ...(typeof args.pinned === 'boolean' ? { pinned: args.pinned } : {}),
+        ...(targetPluginId ? { pluginId: targetPluginId } : {}),
+        ...(targetCardId ? { cardId: targetCardId } : {}),
+      });
+
+      await ctx.emitStatePatch({
+        kind: 'sticky_created',
+        pluginId: targetPluginId,
+        cardId: note.cardId,
+        sticky: note,
+        payload: note,
+      });
+
+      return { ok: true, stickyId: note.id, title: note.title, sticky: note };
+    },
+  });
+
+  registry.registerTool({
+    name: 'update_sticky_note',
+    tier: 1,
+    source: 'builtin',
+    description:
+      '修改任意手账便签的内容、置顶状态，或为其绑定 pluginId / cardId 直达入口（绑定后用户点击便签上的「直达 ↗」即可瞬间跳入对应插件或卡片！Tier 1 写入）。',
+    parameters: z.object({
+      id: z.string().min(1).describe('要更新的便签 ID'),
+      title: z.string().min(1).optional().describe('可选新标题'),
+      text: z.string().optional().describe('可选新正文'),
+      accent: accentSchema.optional().describe('可选新底色'),
+      pinned: z.boolean().optional().describe('可选置顶锁定状态'),
+      pluginId: z.string().nullable().optional().describe('绑定直达的目标插件 ID（传 null 或空串可解绑）'),
+      cardId: z.string().nullable().optional().describe('绑定直达的目标卡片 ID（传 null 或空串可解绑）'),
+    }),
+    execute: async (ctx, args) => {
+      const patch: Partial<StickyNote> = {};
+      if (args.title !== undefined) patch.title = args.title;
+      if (args.text !== undefined) patch.text = args.text;
+      if (args.accent !== undefined) patch.accent = args.accent as AccentToken;
+      if (args.pinned !== undefined) patch.pinned = args.pinned;
+      if (args.pluginId !== undefined) {
+        patch.pluginId = args.pluginId ? args.pluginId : undefined;
+      }
+      if (args.cardId !== undefined) {
+        patch.cardId = args.cardId ? args.cardId : undefined;
+      }
+
+      const updated = ctx.store.updateSticky(args.id, patch);
+      if (!updated) {
+        return { ok: false, error: `未找到便签 ${args.id}` };
+      }
+
+      await ctx.emitStatePatch({
+        kind: 'sticky_updated',
+        pluginId: updated.pluginId,
+        cardId: updated.cardId,
+        sticky: updated,
+        payload: updated,
+      });
+
+      return { ok: true, stickyId: updated.id, title: updated.title, sticky: updated };
+    },
+  });
+
+  registry.registerTool({
+    name: 'append_video_note',
+    tier: 1,
+    source: 'builtin',
+    description: '在视频伴看卡片（video-companion）上追加一条带精确时间戳的可跳转重点笔记。',
+    parameters: z.object({
+      timestampSec: z.number().min(0).describe('视频时间戳（秒）'),
+      title: z.string().min(1).describe('该时间段重点标题'),
+      summary: z.string().min(1).describe('该时间段核心要点总结'),
+      pluginId: z.string().optional().describe('可选插件 ID，默认为当前插件'),
+      cardId: z.string().optional().describe('目标视频卡片 ID，默认为当前卡片'),
+    }),
+    execute: async (ctx, args) => {
+      const targetPluginId = args.pluginId || ctx.pluginId;
+      const targetCardId = args.cardId || ctx.cardId;
+      if (!targetPluginId || !targetCardId) {
+        return { ok: false, error: '请提供 pluginId 和 cardId。' };
+      }
+      const targetCard = ctx.store.getCard(targetPluginId, targetCardId);
+      if (!targetCard) {
+        return { ok: false, error: `未找到视频卡片 ${targetCardId}` };
+      }
+
+      const newNote: VideoHighlightNote = {
+        id: `vnote-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        timestampSec: Math.max(0, Math.floor(args.timestampSec)),
+        timeLabel: formatTimeLabel(args.timestampSec),
+        title: args.title.trim(),
+        summary: args.summary.trim(),
+      };
+
+      const existingNotes = targetCard.videoMeta?.notes ?? [];
+      const mergedNotes = [...existingNotes, newNote].sort(
+        (a, b) => a.timestampSec - b.timestampSec,
+      );
+
+      const updated = ctx.store.updateCard(targetPluginId, targetCardId, {
+        videoMeta: {
+          ...(targetCard.videoMeta ?? { notes: [] }),
+          notes: mergedNotes,
+        },
+      });
+
+      if (updated) {
+        await ctx.emitStatePatch({
+          kind: 'card_updated',
+          pluginId: targetPluginId,
+          cardId: updated.id,
+          payload: updated,
+        });
+      }
+
+      return { ok: true, note: newNote, cardId: targetCardId, title: newNote.title };
+    },
+  });
+
+  return registry;
+}
+
+export const defaultToolRegistry = createDefaultToolRegistry();
+
+export function createHarnessTools(
+  ctx: HarnessToolContext,
+  registry: ToolRegistry = defaultToolRegistry,
+): Record<string, CoreTool> {
+  return registry.toAiSdkTools(ctx);
+}

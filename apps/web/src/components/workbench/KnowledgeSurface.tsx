@@ -1,0 +1,217 @@
+import { useEffect, useState } from 'react';
+import type {
+  KnowledgeCard,
+  KnowledgePluginWithCards,
+} from '@learning-os/shared';
+import {
+  BookOpen,
+  Check,
+  Clock,
+  StickyNote,
+} from 'lucide-react';
+import { useOSStore } from '../../store/useOSStore';
+import { getCardRenderer, getCardRendererMeta } from './renderers';
+
+interface KnowledgeSurfaceProps {
+  plugin: KnowledgePluginWithCards;
+  card: KnowledgeCard;
+  isDropTarget?: boolean;
+  onOpenAgentMobile?: () => void;
+}
+
+const FSRS_RATINGS: Array<{
+  rating: 1 | 2 | 3 | 4;
+  label: string;
+  fillClass: string;
+}> = [
+  { rating: 1, label: '重来', fillClass: 'fill-coral' },
+  { rating: 2, label: '困难', fillClass: 'fill-cream' },
+  { rating: 3, label: '掌握', fillClass: 'fill-mint' },
+  { rating: 4, label: '轻松', fillClass: 'fill-sky' },
+];
+
+function formatNextReviewHint(card: KnowledgeCard): string {
+  const days = card.fsrs?.scheduledDays ?? 0;
+  if (days >= 1) {
+    return `约 ${Math.round(days)} 天后复习`;
+  }
+  return '已记录本次复习';
+}
+
+export function KnowledgeSurface({
+  plugin,
+  card,
+  isDropTarget = false,
+  onOpenAgentMobile,
+}: KnowledgeSurfaceProps) {
+  const [selectedText, setSelectedText] = useState('');
+  const [stickySaved, setStickySaved] = useState(false);
+  const [lastRated, setLastRated] = useState<1 | 2 | 3 | 4 | null>(null);
+  const [reviewing, setReviewing] = useState(false);
+
+  const reviewCard = useOSStore((s) => s.reviewCard);
+  const addSticky = useOSStore((s) => s.addSticky);
+
+  useEffect(() => {
+    setSelectedText('');
+    setLastRated(null);
+  }, [card.id]);
+
+  const kindMeta = getCardRendererMeta(card.renderKind);
+  const KindIcon = kindMeta.icon;
+  const CardRenderer = getCardRenderer(card.renderKind);
+
+  const handleReview = async (rating: 1 | 2 | 3 | 4) => {
+    if (reviewing) return;
+    setReviewing(true);
+    try {
+      await reviewCard(plugin.id, card.id, rating);
+      setLastRated(rating);
+      window.setTimeout(() => {
+        setLastRated((curr) => (curr === rating ? null : curr));
+      }, 2400);
+    } finally {
+      setReviewing(false);
+    }
+  };
+
+  const handlePinSticky = async () => {
+    const body = selectedText.trim() || card.summary || card.title;
+    await addSticky(card.title, body, card.accent, plugin.id, card.id);
+    setStickySaved(true);
+    window.setTimeout(() => setStickySaved(false), 1800);
+  };
+
+  return (
+    <div className="flex flex-col h-full min-h-0 relative fill-paper">
+      {/* Compact Comic Sketchbook Card Header */}
+      <div className="px-3 pt-2.5 pb-2 border-b-2 border-current shrink-0 space-y-2">
+        {/* Top Meta Strip + Pin Sticky Button */}
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border-[1.5px] border-current text-[11px] font-black fill-${card.accent}`}
+            >
+              #{card.tag || '核心'}
+            </span>
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border-[1.5px] border-current text-[11px] font-black ${kindMeta.badgeFill}`}
+            >
+              <KindIcon className="w-3 h-3" />
+              {kindMeta.label}
+            </span>
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-current/50 fill-paper text-[11px] font-extrabold">
+              <Clock className="w-3 h-3" />
+              {card.estimatedMinutes} min
+            </span>
+            {card.fsrs && (
+              <span className="text-[11px] font-bold opacity-70">
+                {card.fsrs.reps > 0 ? `已复习 ${card.fsrs.reps} 次` : '新知识卡'}
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handlePinSticky()}
+            className={`ink-btn px-2.5 py-1 text-xs font-black inline-flex items-center gap-1 cursor-pointer ${
+              stickySaved ? 'fill-mint' : 'fill-cream'
+            }`}
+            title={selectedText ? '将当前选中文本贴到桌面便签' : '将卡片摘要贴到桌面便签'}
+          >
+            {stickySaved ? (
+              <>
+                <Check className="w-3.5 h-3.5" />
+                已贴桌面便签
+              </>
+            ) : (
+              <>
+                <StickyNote className="w-3.5 h-3.5" />
+                贴便签
+              </>
+            )}
+          </button>
+        </div>
+
+        {/* Heavy Bold Card Title + Summary */}
+        <div>
+          <h1 className="text-lg sm:text-[22px] font-black tracking-[-0.02em] leading-tight">
+            {card.title}
+          </h1>
+          {card.summary && (
+            <p className="text-xs font-bold opacity-75 mt-0.5 leading-snug">
+              {card.summary}
+            </p>
+          )}
+        </div>
+
+        {/* Memory Consolidation (FSRS) 4-Button Quick Review Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+          <div className="flex flex-wrap items-center gap-1">
+            <span
+              title="按掌握手感由 FSRS 遗忘曲线算法动态计算下次复习日期"
+              className="text-[11px] font-black opacity-80 mr-0.5 cursor-help underline decoration-dotted underline-offset-2"
+            >
+              记忆巩固（防遗忘）:
+            </span>
+            {FSRS_RATINGS.map((item) => {
+              const active = lastRated === item.rating;
+              return (
+                <button
+                  key={item.rating}
+                  type="button"
+                  disabled={reviewing}
+                  onClick={() => void handleReview(item.rating)}
+                  className={`px-2 py-0.5 rounded-lg border-[1.5px] border-current text-[11px] font-black transition-all cursor-pointer ${
+                    item.fillClass
+                  } ${
+                    active
+                      ? 'shadow-[2px_2px_0_var(--shadow-ink)] -translate-y-[1px]'
+                      : 'opacity-90 hover:opacity-100 hover:-translate-y-[1px]'
+                  }`}
+                >
+                  {item.label}({item.rating})
+                </button>
+              );
+            })}
+          </div>
+          {lastRated !== null && (
+            <span className="text-[11px] font-black em-green">
+              ✓ {formatNextReviewHint(card)}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Main Scrollable Card Body Resolved via Pluggable cardRendererRegistry */}
+      <div className="flex-1 overflow-y-auto ink-scroll px-3 py-2.5 min-h-0 flex flex-col">
+        <CardRenderer
+          plugin={plugin}
+          card={card}
+          onOpenAgentMobile={onOpenAgentMobile}
+          onSelectionChange={setSelectedText}
+        />
+      </div>
+
+      {/* Drop Target Dashed Ink Halo Overlay */}
+      {isDropTarget && (
+        <div
+          style={{
+            backgroundColor: 'color-mix(in srgb, var(--fill-sky) 86%, transparent)',
+          }}
+          className="pointer-events-none absolute inset-1.5 z-20 rounded-xl border-[2.5px] border-dashed border-current backdrop-blur-[1px] flex flex-col items-center justify-center p-4 text-center"
+        >
+          <div className="ink-card fill-paper px-4 py-2.5 flex flex-col items-center gap-1">
+            <BookOpen className="w-6 h-6" />
+            <span className="text-sm font-black">松手切换精读此卡片</span>
+            <span className="text-xs font-bold opacity-80">
+              放入左侧手账主画布立即展开学习
+            </span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default KnowledgeSurface;

@@ -1,0 +1,1269 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+import { serve } from '@hono/node-server';
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { streamSSE } from 'hono/streaming';
+import QRCode from 'qrcode';
+import { z } from 'zod';
+import type {
+  AccentToken,
+  AgentChatRequest,
+  AppSettings,
+  BentoSpan,
+  CardRenderKind,
+  ExtractCardsRequest,
+  ForgePluginRequest,
+  KnowledgeCard,
+  NetworkInfoResponse,
+  OSCommandRequest,
+  PluginIconKind,
+  StickyNote,
+} from '@learning-os/shared';
+import { createVaultStore, vaultStore, type VaultStore } from './vault/store.js';
+import {
+  fetchAvailableModels,
+  testEndpointConnection,
+  type ModelRole,
+} from './llm/router.js';
+import {
+  extractCardsFromReferencesWithHarness,
+  forgePluginWithHarness,
+  runAgentLoop,
+  runOSHarnessLoop,
+  summarizeTranscriptChunks,
+} from './harness/agent-loop.js';
+import { libraryIndex } from './harness/library-index.js';
+import { defaultSkillRegistry } from './harness/skills.js';
+import { ingestWebSource } from './harness/web-ingestor.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+function loadWorkspaceEnv(): void {
+  const candidates = [
+    path.resolve(__dirname, '../../../.env.local'),
+    path.resolve(__dirname, '../../../.env'),
+    path.resolve(__dirname, '../../.env.local'),
+    path.resolve(__dirname, '../../.env'),
+  ];
+  for (const envPath of candidates) {
+    if (fs.existsSync(envPath)) {
+      dotenv.config({ path: envPath, override: false });
+    }
+  }
+}
+
+loadWorkspaceEnv();
+
+function isPrivateLanIpv4(ip: string): boolean {
+  if (ip.startsWith('192.168.')) return true;
+  if (ip.startsWith('10.')) return true;
+  const match = /^172\.(\d+)\./.exec(ip);
+  if (match) {
+    const second = Number(match[1]);
+    return second >= 16 && second <= 31;
+  }
+  return false;
+}
+
+function detectLanIpv4Addresses(): string[] {
+  const nets = os.networkInterfaces();
+  const preferred: string[] = [];
+  const others: string[] = [];
+
+  for (const [ifaceName, entries] of Object.entries(nets)) {
+    if (!entries) continue;
+    const lowerName = ifaceName.toLowerCase();
+    const isLikelyVirtual = /vethernet|wsl|docker|vmware|virtualbox|hyper-v|loopback|tailscale/.test(
+      lowerName,
+    );
+
+    for (const info of entries) {
+      if (info.family !== 'IPv4' || info.internal) continue;
+      if (info.address.startsWith('169.254.')) continue; // APIPA link-local
+
+      if (isPrivateLanIpv4(info.address) && !isLikelyVirtual) {
+        preferred.push(info.address);
+      } else {
+        others.push(info.address);
+      }
+    }
+  }
+
+  return Array.from(new Set([...preferred, ...others]));
+}
+
+const STATIC_MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.map': 'application/json; charset=utf-8',
+};
+
+function isServeWebFlagEnabled(): boolean {
+  const raw = (process.env.SERVE_WEB || '').trim().toLowerCase();
+  return raw === '1' || raw === 'true' || raw === 'yes';
+}
+
+export function resolveWebDistDir(explicitDir?: string | null): string | null {
+  if (explicitDir === null) return null;
+
+  const explicit = (explicitDir ?? process.env.WEB_DIST_DIR ?? '').trim();
+  if (explicit) {
+    const resolved = path.resolve(explicit);
+    if (fs.existsSync(path.join(resolved, 'index.html'))) {
+      return resolved;
+    }
+    return null;
+  }
+
+  if (!isServeWebFlagEnabled()) {
+    return null;
+  }
+
+  const candidates = [
+    path.resolve(__dirname, 'web'),
+    path.resolve(__dirname, '../../web/dist'),
+    path.resolve(__dirname, '../../../apps/web/dist'),
+    path.resolve(process.cwd(), 'apps/web/dist'),
+    path.resolve(process.cwd(), '../web/dist'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(path.join(candidate, 'index.html'))) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function isPathWithinRoot(targetPath: string, rootDir: string): boolean {
+  const rel = path.relative(rootDir, targetPath);
+  return !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+export async function getNetworkInfo(
+  port = Number(process.env.PORT || 3456),
+  webPort?: number,
+  servingWeb?: boolean,
+): Promise<NetworkInfoResponse> {
+  const ips = detectLanIpv4Addresses();
+  const isHostingWebDirectly =
+    servingWeb ?? Boolean(resolveWebDistDir() || isServeWebFlagEnabled());
+  const effectiveWebPort =
+    webPort ?? (isHostingWebDirectly ? port : Number(process.env.WEB_PORT || 5173));
+  const lanUrls = ips.map((ip) => `http://${ip}:${effectiveWebPort}`);
+
+  let qrSvg: string | null = null;
+  if (lanUrls.length > 0) {
+    try {
+      qrSvg = await QRCode.toString(lanUrls[0], {
+        type: 'svg',
+        margin: 1,
+        color: {
+          dark: '#1E1D1B',
+          light: '#FAF6EC',
+        },
+      });
+    } catch {
+      qrSvg = null;
+    }
+  }
+
+  return {
+    port,
+    webPort: effectiveWebPort,
+    lanUrls,
+    qrSvg,
+  };
+}
+
+const agentChatSchema = z.object({
+  pluginId: z.string().min(1),
+  cardId: z.string().min(1),
+  message: z.string().min(1),
+  mode: z.enum(['explain', 'socratic', 'quiz', 'reasoner']).default('explain'),
+  compareCardId: z.string().optional(),
+  widgetTelemetry: z.record(z.unknown()).optional(),
+  frameDataUrl: z.string().optional(),
+  videoTimestampSec: z.number().min(0).optional(),
+  skillCommand: z.string().optional(),
+  mentionedRefNames: z.array(z.string().min(1)).optional(),
+  mentionedStickyIds: z.array(z.string().min(1)).optional(),
+  interruptedPreviousText: z.string().optional(),
+  enabledRefNames: z.array(z.string()).optional(),
+  strictGrounding: z.boolean().optional(),
+});
+
+const osCommandSchema = z.object({
+  message: z.string().min(1),
+  mode: z.enum(['auto', 'reasoner']).optional().default('auto'),
+  stickyId: z.string().min(1).optional(),
+  pluginId: z.string().min(1).optional(),
+  cardId: z.string().min(1).optional(),
+  skillCommand: z.string().min(1).optional(),
+  localPaths: z.array(z.string().min(1)).optional(),
+  interruptedPreviousText: z.string().optional(),
+});
+
+const forgePluginSchema = z
+  .object({
+    topic: z.string().optional().default(''),
+    goal: z.string().optional(),
+    dailyMinutes: z.number().int().min(5).max(240).optional(),
+    icon: z.enum(['harness', 'finance', 'video', 'english', 'algo', 'book', 'spark']).optional(),
+    localPaths: z.array(z.string().min(1)).optional(),
+    uploadedFiles: z
+      .array(
+        z.object({
+          name: z.string().min(1),
+          contentBase64: z.string().optional(),
+          contentText: z.string().optional(),
+        }),
+      )
+      .optional(),
+    webUrls: z
+      .array(
+        z.object({
+          url: z.string().min(1),
+          kind: z.enum(['auto', 'webpage', 'llms-txt', 'github']).optional(),
+        }),
+      )
+      .optional(),
+    mode: z.enum(['ai-extract', 'blank']).optional().default('ai-extract'),
+  })
+  .refine(
+    (data) =>
+      data.topic.trim().length > 0 ||
+      (data.localPaths && data.localPaths.length > 0) ||
+      (data.uploadedFiles && data.uploadedFiles.length > 0) ||
+      (data.webUrls && data.webUrls.length > 0),
+    {
+      message: 'Please provide a topic or attach at least one reference file, local path, or web URL.',
+    },
+  );
+
+const extractCardsSchema = z.object({
+  refNames: z.array(z.string().min(1)).optional(),
+  localPaths: z.array(z.string().min(1)).optional(),
+  focusPrompt: z.string().optional(),
+  maxCards: z.number().int().min(1).max(5).optional(),
+});
+
+const chunkNotesSchema = z.object({
+  pluginId: z.string().min(1),
+  cardId: z.string().min(1),
+  transcriptText: z.string().min(1),
+  chunkMinutes: z.number().min(5).max(20).optional(),
+});
+
+export interface CreateAppOptions {
+  webDistDir?: string | null;
+  port?: number;
+}
+
+export function createApp(store: VaultStore, options: CreateAppOptions = {}): Hono {
+  const app = new Hono();
+  const webDistDir = resolveWebDistDir(options.webDistDir);
+
+  app.use('*', cors());
+
+  app.onError((err, c) => {
+    const message = err instanceof Error ? err.message : 'Internal server error';
+    return c.json({ error: message }, 500);
+  });
+
+  // Health & LAN Mobile QR Discovery
+  app.get('/api/health', (c) => {
+    return c.json({
+      ok: true,
+      status: 'ok',
+      service: 'learning-os-server',
+      servingWeb: Boolean(webDistDir),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Optional one-click generic demo workspace seeding (for fresh empty vaults)
+  app.post('/api/vault/seed-demo', (c) => {
+    store.seedDemoWorkspace();
+    return c.json({
+      ok: true,
+      plugins: store.listPlugins(),
+      plans: store.listPlans(),
+      stickies: store.listStickies(),
+    });
+  });
+
+  app.get('/api/network', async (c) => {
+    const port = options.port ?? Number(process.env.PORT || 3456);
+    const info = await getNetworkInfo(port, undefined, Boolean(webDistDir || isServeWebFlagEnabled()));
+    return c.json(info);
+  });
+
+  // Plugins
+  app.get('/api/plugins', (c) => {
+    return c.json(store.listPlugins());
+  });
+
+  app.post('/api/plugins', async (c) => {
+    const body = (await c.req.json()) as Partial<{
+      id?: string;
+      name: string;
+      shortName: string;
+      tagline: string;
+      icon: PluginIconKind;
+      accent: AccentToken;
+      tutorPersona: string;
+      systemPrompt: string;
+    }>;
+
+    if (!body.name?.trim()) {
+      return c.json({ error: 'name is required' }, 400);
+    }
+
+    const created = store.createPlugin({
+      ...(body.id ? { id: body.id } : {}),
+      name: body.name.trim(),
+      shortName: body.shortName?.trim() || body.name.trim().slice(0, 6),
+      tagline: body.tagline?.trim() || `${body.name.trim()} 学习工作台`,
+      icon: body.icon ?? 'spark',
+      accent: body.accent ?? 'sky',
+      tutorPersona: body.tutorPersona?.trim() || `${body.name.trim()} 专属导师`,
+      systemPrompt: body.systemPrompt?.trim() || `你是 ${body.name.trim()} 学科的精讲与启发导师。`,
+    });
+
+    return c.json(created, 201);
+  });
+
+  app.get('/api/plugins/:pluginId', (c) => {
+    const plugin = store.getPlugin(c.req.param('pluginId'));
+    if (!plugin) {
+      return c.json({ error: 'Plugin not found' }, 404);
+    }
+    return c.json(plugin);
+  });
+
+  // Cards
+  app.post('/api/plugins/:pluginId/cards', async (c) => {
+    const pluginId = c.req.param('pluginId');
+    if (!store.getPlugin(pluginId)) {
+      return c.json({ error: 'Plugin not found' }, 404);
+    }
+    const body = (await c.req.json()) as Partial<KnowledgeCard>;
+    if (!body.title?.trim()) {
+      return c.json({ error: 'title is required' }, 400);
+    }
+
+    const card = store.createCard(pluginId, {
+      ...(body.id ? { id: body.id } : {}),
+      title: body.title.trim(),
+      tag: body.tag?.trim() || '精读笔记',
+      bentoSpan: (body.bentoSpan ?? 'square') as BentoSpan,
+      accent: (body.accent ?? 'paper') as AccentToken,
+      estimatedMinutes: body.estimatedMinutes ?? 5,
+      summary: body.summary?.trim() || body.title.trim(),
+      renderKind: (body.renderKind ?? 'markdown') as CardRenderKind,
+      content: body.content ?? '',
+      ...(body.highlights ? { highlights: body.highlights } : {}),
+      ...(body.videoMeta ? { videoMeta: body.videoMeta } : {}),
+    });
+
+    return c.json(card, 201);
+  });
+
+  app.post('/api/plugins/:pluginId/cards/reorder', async (c) => {
+    const pluginId = c.req.param('pluginId');
+    if (!store.getPlugin(pluginId)) {
+      return c.json({ error: 'Plugin not found' }, 404);
+    }
+    const body = (await c.req.json()) as {
+      orderedCardIds?: string[];
+      orderedIds?: string[];
+      cardIds?: string[];
+    };
+    const ids = body.orderedCardIds ?? body.orderedIds ?? body.cardIds;
+    if (!Array.isArray(ids)) {
+      return c.json({ error: 'orderedCardIds array is required' }, 400);
+    }
+    const reordered = store.reorderCards(pluginId, ids);
+    return c.json(reordered);
+  });
+
+  app.patch('/api/plugins/:pluginId/cards/:cardId', async (c) => {
+    const pluginId = c.req.param('pluginId');
+    const cardId = c.req.param('cardId');
+    const patch = (await c.req.json()) as Partial<KnowledgeCard>;
+    const updated = store.updateCard(pluginId, cardId, patch);
+    if (!updated) {
+      return c.json({ error: 'Card not found' }, 404);
+    }
+    return c.json(updated);
+  });
+
+  app.delete('/api/plugins/:pluginId/cards/:cardId', (c) => {
+    const ok = store.deleteCard(c.req.param('pluginId'), c.req.param('cardId'));
+    if (!ok) {
+      return c.json({ error: 'Card not found' }, 404);
+    }
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/plugins/:pluginId/cards/:cardId/review', async (c) => {
+    const pluginId = c.req.param('pluginId');
+    const cardId = c.req.param('cardId');
+    const body = (await c.req.json()) as { rating?: number };
+    const rating = body.rating;
+    if (rating !== 1 && rating !== 2 && rating !== 3 && rating !== 4) {
+      return c.json({ error: 'rating must be 1 | 2 | 3 | 4' }, 400);
+    }
+    const updated = store.reviewCard(pluginId, cardId, rating);
+    if (!updated) {
+      return c.json({ error: 'Card not found' }, 404);
+    }
+    return c.json(updated);
+  });
+
+  // Reference Files (Uploaded + Zero-Copy Local Linked Files & Directories)
+  app.get('/api/plugins/:pluginId/references', (c) => {
+    const pluginId = c.req.param('pluginId');
+    if (!store.getPlugin(pluginId)) {
+      return c.json({ error: 'Plugin not found' }, 404);
+    }
+    return c.json({
+      files: store.listReferences(pluginId),
+      links: store.listLinkedReferences(pluginId),
+    });
+  });
+
+  app.post('/api/plugins/:pluginId/references/link', async (c) => {
+    const pluginId = c.req.param('pluginId');
+    if (!store.getPlugin(pluginId)) {
+      return c.json({ error: 'Plugin not found' }, 404);
+    }
+
+    let body: { localPath?: string };
+    try {
+      body = (await c.req.json()) as { localPath?: string };
+    } catch {
+      return c.json({ error: 'Invalid JSON body; localPath is required' }, 400);
+    }
+
+    const localPath = body.localPath?.trim();
+    if (!localPath) {
+      return c.json({ error: 'localPath is required' }, 400);
+    }
+
+    try {
+      const link = store.addLinkedReference(pluginId, localPath);
+      return c.json(
+        {
+          link,
+          files: store.listReferences(pluginId),
+          links: store.listLinkedReferences(pluginId),
+        },
+        201,
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to link local path';
+      return c.json({ error: message }, 400);
+    }
+  });
+
+  app.delete('/api/plugins/:pluginId/references/link/:linkId', (c) => {
+    const pluginId = c.req.param('pluginId');
+    const linkId = c.req.param('linkId');
+    if (!store.getPlugin(pluginId)) {
+      return c.json({ error: 'Plugin not found' }, 404);
+    }
+
+    const removed = store.removeLinkedReference(pluginId, linkId);
+    if (!removed) {
+      return c.json({ error: 'Linked reference not found' }, 404);
+    }
+
+    return c.json({
+      ok: true,
+      files: store.listReferences(pluginId),
+      links: store.listLinkedReferences(pluginId),
+    });
+  });
+
+  // NotebookLM Online URL Ingestion (webpage / llms.txt / GitHub repo)
+  app.post('/api/plugins/:pluginId/references/url', async (c) => {
+    const pluginId = c.req.param('pluginId');
+    if (!store.getPlugin(pluginId)) {
+      return c.json({ error: 'Plugin not found' }, 404);
+    }
+    let body: { url?: string; kind?: 'auto' | 'webpage' | 'llms-txt' | 'github' };
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return c.json({ error: 'Invalid JSON body; url is required' }, 400);
+    }
+    if (!body.url?.trim()) {
+      return c.json({ error: 'url is required' }, 400);
+    }
+    try {
+      const ingested = await ingestWebSource({ url: body.url, kind: body.kind });
+      const reference = store.saveWebReference(pluginId, {
+        filename: ingested.filename,
+        content: ingested.content,
+        url: ingested.url,
+        sourceKind: ingested.sourceKind,
+        pageCount: ingested.pageCount,
+      });
+      await libraryIndex.ensureIndexed(store, pluginId).catch(() => {});
+      return c.json(
+        {
+          reference,
+          files: store.listReferences(pluginId),
+          links: store.listLinkedReferences(pluginId),
+        },
+        201,
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return c.json({ error: message }, 400);
+    }
+  });
+
+  // NotebookLM Per-Source Enable/Disable Toggle
+  app.post('/api/plugins/:pluginId/references/toggle', async (c) => {
+    const pluginId = c.req.param('pluginId');
+    if (!store.getPlugin(pluginId)) {
+      return c.json({ error: 'Plugin not found' }, 404);
+    }
+    let body: { name?: string; enabled?: boolean };
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return c.json({ error: 'Invalid JSON body' }, 400);
+    }
+    if (!body.name?.trim() || typeof body.enabled !== 'boolean') {
+      return c.json({ error: 'name and boolean enabled are required' }, 400);
+    }
+    const files = store.setReferenceEnabled(pluginId, body.name.trim(), body.enabled);
+    return c.json({
+      ok: true,
+      files,
+      links: store.listLinkedReferences(pluginId),
+    });
+  });
+
+  // Rebuild Cross-Source LibraryIndex (SQLite FTS5 + fail-soft JS BM25)
+  app.post('/api/plugins/:pluginId/references/reindex', async (c) => {
+    const pluginId = c.req.param('pluginId');
+    if (!store.getPlugin(pluginId)) {
+      return c.json({ error: 'Plugin not found' }, 404);
+    }
+    const summary = await libraryIndex.reindexPlugin(store, pluginId);
+    return c.json({
+      ok: true,
+      ...summary,
+    });
+  });
+
+  app.post('/api/plugins/:pluginId/references', async (c) => {
+    const pluginId = c.req.param('pluginId');
+    if (!store.getPlugin(pluginId)) {
+      return c.json({ error: 'Plugin not found' }, 404);
+    }
+
+    const contentType = (c.req.header('content-type') || '').toLowerCase();
+    let filename = '';
+    let buffer: Buffer | null = null;
+
+    if (contentType.includes('multipart/form-data')) {
+      const formData = await c.req.formData();
+      const uploaded = formData.get('file');
+      if (
+        !uploaded ||
+        typeof uploaded === 'string' ||
+        typeof uploaded.arrayBuffer !== 'function'
+      ) {
+        return c.json({ error: 'multipart field "file" is required' }, 400);
+      }
+      filename = uploaded.name || 'reference.txt';
+      buffer = Buffer.from(await uploaded.arrayBuffer());
+    } else {
+      const body = (await c.req.json()) as {
+        filename?: string;
+        contentBase64?: string;
+        content?: string;
+      };
+      if (!body.filename?.trim()) {
+        return c.json({ error: 'filename is required' }, 400);
+      }
+      filename = body.filename.trim();
+      if (typeof body.contentBase64 === 'string') {
+        buffer = Buffer.from(body.contentBase64, 'base64');
+      } else if (typeof body.content === 'string') {
+        buffer = Buffer.from(body.content, 'utf8');
+      } else {
+        return c.json({ error: 'contentBase64 or content is required' }, 400);
+      }
+    }
+
+    if (!buffer || buffer.length === 0) {
+      return c.json({ error: 'Uploaded file is empty' }, 400);
+    }
+    if (buffer.length > 30 * 1024 * 1024) {
+      return c.json({ error: 'File exceeds 30MB limit' }, 413);
+    }
+
+    const saved = store.saveReferenceFile(pluginId, filename, buffer);
+    return c.json(
+      {
+        id: saved.id,
+        pluginId: saved.pluginId,
+        name: saved.filename,
+        filename: saved.filename,
+        ext: saved.ext,
+        size: saved.sizeBytes,
+        sizeBytes: saved.sizeBytes,
+        source: 'uploaded' as const,
+        uploadedAt: saved.uploadedAt,
+        modifiedAt: saved.uploadedAt,
+      },
+      201,
+    );
+  });
+
+  // Search
+  app.get('/api/search', (c) => {
+    const q = c.req.query('q') ?? '';
+    return c.json(store.searchCards(q));
+  });
+
+  // Plans
+  app.get('/api/plans', (c) => {
+    return c.json(store.listPlans());
+  });
+
+  app.post('/api/plans', async (c) => {
+    const body = (await c.req.json()) as Partial<{
+      text: string;
+      done: boolean;
+      estimatedMinutes: number;
+      pluginId?: string;
+      cardId?: string;
+      dueDate?: string;
+    }>;
+    if (!body.text?.trim()) {
+      return c.json({ error: 'text is required' }, 400);
+    }
+    const created = store.createPlan({
+      text: body.text.trim(),
+      done: Boolean(body.done),
+      estimatedMinutes: body.estimatedMinutes ?? 15,
+      ...(body.pluginId ? { pluginId: body.pluginId } : {}),
+      ...(body.cardId ? { cardId: body.cardId } : {}),
+      ...(body.dueDate ? { dueDate: body.dueDate } : {}),
+    });
+    return c.json(created, 201);
+  });
+
+  app.patch('/api/plans/:id', async (c) => {
+    const patch = (await c.req.json()) as Record<string, unknown>;
+    const updated = store.updatePlan(c.req.param('id'), patch);
+    if (!updated) {
+      return c.json({ error: 'Plan item not found' }, 404);
+    }
+    return c.json(updated);
+  });
+
+  app.delete('/api/plans/:id', (c) => {
+    const ok = store.deletePlan(c.req.param('id'));
+    if (!ok) {
+      return c.json({ error: 'Plan item not found' }, 404);
+    }
+    return c.json({ ok: true });
+  });
+
+  // Stickies
+  app.get('/api/stickies', (c) => {
+    return c.json(store.listStickies());
+  });
+
+  app.post('/api/stickies', async (c) => {
+    const body = (await c.req.json()) as Partial<{
+      title: string;
+      text: string;
+      accent: AccentToken;
+      pinned?: boolean;
+      pluginId?: string;
+      cardId?: string;
+    }>;
+    if (!body.title?.trim() && !body.text?.trim()) {
+      return c.json({ error: 'title or text is required' }, 400);
+    }
+    const created = store.createSticky({
+      title: body.title?.trim() || '速记便签',
+      text: body.text?.trim() || '',
+      accent: body.accent ?? 'cream',
+      ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}),
+      ...(body.pluginId ? { pluginId: body.pluginId } : {}),
+      ...(body.cardId ? { cardId: body.cardId } : {}),
+    });
+    return c.json(created, 201);
+  });
+
+  app.patch('/api/stickies/:id', async (c) => {
+    const patch = (await c.req.json()) as Partial<StickyNote>;
+    const updated = store.updateSticky(c.req.param('id'), patch);
+    if (!updated) {
+      return c.json({ error: 'Sticky note not found' }, 404);
+    }
+    return c.json(updated);
+  });
+
+  app.delete('/api/stickies/:id', (c) => {
+    const ok = store.deleteSticky(c.req.param('id'));
+    if (!ok) {
+      return c.json({ error: 'Sticky note not found' }, 404);
+    }
+    return c.json({ ok: true });
+  });
+
+  // Chats
+  app.get('/api/chats/:cardId', (c) => {
+    return c.json(store.getChatHistory(c.req.param('cardId')));
+  });
+
+  app.delete('/api/chats/:cardId', (c) => {
+    store.clearChatHistory(c.req.param('cardId'));
+    return c.json({ ok: true });
+  });
+
+  // Settings
+  app.get('/api/settings', (c) => {
+    return c.json(store.getPublicSettings());
+  });
+
+  app.put('/api/settings', async (c) => {
+    const patch = (await c.req.json()) as Partial<AppSettings>;
+    const updated = store.updateSettings(patch);
+    return c.json(updated);
+  });
+
+  app.post('/api/settings/test', async (c) => {
+    let role: ModelRole = 'primary';
+    try {
+      const body = (await c.req.json()) as { role?: ModelRole };
+      if (body.role === 'primary' || body.role === 'reasoner' || body.role === 'vision') {
+        role = body.role;
+      }
+    } catch {
+      // Allow empty body defaulting to 'primary'
+    }
+    const result = await testEndpointConnection(store.getSettings(), role);
+    return c.json(result);
+  });
+
+  app.get('/api/settings/models', async (c) => {
+    const rawRole = c.req.query('role');
+    const role: ModelRole =
+      rawRole === 'reasoner' || rawRole === 'vision' ? rawRole : 'primary';
+    const result = await fetchAvailableModels(store.getSettings(), role);
+
+    // Persist auto-detected physical context window & native vision support for active primary model
+    if (role === 'primary' && result.ok && result.activeCapability) {
+      const capPatch: Partial<AppSettings> = {};
+      if (typeof result.activeCapability.contextWindow === 'number') {
+        capPatch.primaryModelContextLimit = result.activeCapability.contextWindow;
+      }
+      if (typeof result.activeCapability.supportsVision === 'boolean') {
+        capPatch.primarySupportsVision = result.activeCapability.supportsVision;
+      }
+      if (Object.keys(capPatch).length > 0) {
+        try {
+          store.updateSettings(capPatch);
+        } catch {
+          // Non-fatal capability cache update
+        }
+      }
+    }
+
+    return c.json(result);
+  });
+
+  // Learning Skills Registry (built-in + vault/skills/*.md)
+  app.get('/api/skills', (c) => {
+    return c.json(defaultSkillRegistry.listSkills(store.getVaultDir()));
+  });
+
+  // Agent Harness SSE Chat (with real AbortSignal interruption + Skill & @-mention injection)
+  app.post('/api/agent/chat', async (c) => {
+    const raw = await c.req.json();
+    const parsed = agentChatSchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid agent chat payload', issues: parsed.error.issues }, 400);
+    }
+
+    const reqBody: AgentChatRequest = parsed.data;
+    if (!store.getPlugin(reqBody.pluginId)) {
+      return c.json({ error: `Plugin not found: ${reqBody.pluginId}` }, 404);
+    }
+    if (!store.getCard(reqBody.pluginId, reqBody.cardId)) {
+      return c.json({ error: `Card not found: ${reqBody.cardId}` }, 404);
+    }
+
+    const reqSignal = c.req.raw.signal;
+
+    return streamSSE(c, async (stream) => {
+      const abortController = new AbortController();
+      const onExternalAbort = () => {
+        if (!abortController.signal.aborted) {
+          abortController.abort();
+        }
+      };
+      if (reqSignal) {
+        if (reqSignal.aborted) {
+          abortController.abort();
+        } else {
+          reqSignal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+      }
+      stream.onAbort(onExternalAbort);
+
+      try {
+        const result = await runAgentLoop(store, reqBody, {
+          abortSignal: abortController.signal,
+          onTrace: async (evt) => {
+            if (abortController.signal.aborted) return;
+            await stream.writeSSE({
+              event: 'trace',
+              data: JSON.stringify(evt),
+            });
+          },
+          onBudget: async (budget) => {
+            if (abortController.signal.aborted) return;
+            await stream.writeSSE({
+              event: 'budget',
+              data: JSON.stringify(budget),
+            });
+          },
+          onTextDelta: async (delta) => {
+            if (abortController.signal.aborted) return;
+            await stream.writeSSE({
+              event: 'text_delta',
+              data: JSON.stringify({ delta }),
+            });
+          },
+          onStatePatch: async (patch) => {
+            if (abortController.signal.aborted) return;
+            await stream.writeSSE({
+              event: 'state_patch',
+              data: JSON.stringify(patch),
+            });
+          },
+        });
+
+        if (!abortController.signal.aborted && !result.aborted) {
+          await stream.writeSSE({
+            event: 'done',
+            data: JSON.stringify({
+              message: result.message,
+              budget: result.budget,
+              offlineMode: result.offlineMode,
+              modelUsed: result.modelUsed,
+            }),
+          });
+        }
+      } catch (err) {
+        if (abortController.signal.aborted) {
+          return;
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        await stream.writeSSE({
+          event: 'error',
+          data: JSON.stringify({ message }),
+        });
+      } finally {
+        reqSignal?.removeEventListener('abort', onExternalAbort);
+      }
+    });
+  });
+
+  // OS-Level Freeform Master Harness SSE Endpoint (full OS tool access + Sticky-to-AI portal binding)
+  app.post('/api/agent/os-command', async (c) => {
+    const raw = await c.req.json();
+    const parsed = osCommandSchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid OS command payload', issues: parsed.error.issues }, 400);
+    }
+
+    const reqBody: OSCommandRequest = parsed.data;
+    const reqSignal = c.req.raw.signal;
+
+    return streamSSE(c, async (stream) => {
+      const abortController = new AbortController();
+      const onExternalAbort = () => {
+        if (!abortController.signal.aborted) {
+          abortController.abort();
+        }
+      };
+      if (reqSignal) {
+        if (reqSignal.aborted) {
+          abortController.abort();
+        } else {
+          reqSignal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+      }
+      stream.onAbort(onExternalAbort);
+
+      try {
+        const result = await runOSHarnessLoop(store, reqBody, {
+          abortSignal: abortController.signal,
+          onTrace: async (evt) => {
+            if (abortController.signal.aborted) return;
+            await stream.writeSSE({
+              event: 'trace',
+              data: JSON.stringify(evt),
+            });
+          },
+          onBudget: async (budget) => {
+            if (abortController.signal.aborted) return;
+            await stream.writeSSE({
+              event: 'budget',
+              data: JSON.stringify(budget),
+            });
+          },
+          onTextDelta: async (delta) => {
+            if (abortController.signal.aborted) return;
+            await stream.writeSSE({
+              event: 'text_delta',
+              data: JSON.stringify({ delta }),
+            });
+          },
+          onStatePatch: async (patch) => {
+            if (abortController.signal.aborted) return;
+            await stream.writeSSE({
+              event: 'state_patch',
+              data: JSON.stringify(patch),
+            });
+          },
+        });
+
+        if (!abortController.signal.aborted && !result.aborted) {
+          await stream.writeSSE({
+            event: 'done',
+            data: JSON.stringify({
+              message: result.message,
+              budget: result.budget,
+              offlineMode: result.offlineMode,
+              modelUsed: result.modelUsed,
+              statePatches: result.statePatches,
+            }),
+          });
+        }
+      } catch (err) {
+        if (abortController.signal.aborted) {
+          return;
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        await stream.writeSSE({
+          event: 'error',
+          data: JSON.stringify({ message }),
+        });
+      } finally {
+        reqSignal?.removeEventListener('abort', onExternalAbort);
+      }
+    });
+  });
+
+  // Agent Plugin Forger (supports reference-first AI extraction & blank mode)
+  app.post('/api/agent/forge-plugin', async (c) => {
+    const raw = await c.req.json();
+    const parsed = forgePluginSchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid forge plugin payload', issues: parsed.error.issues }, 400);
+    }
+    try {
+      const forged = await forgePluginWithHarness(store, parsed.data as ForgePluginRequest);
+      return c.json(forged, 201);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return c.json({ error: message }, 400);
+    }
+  });
+
+  // Extract native manga Bento cards from plugin's uploaded/linked reference materials
+  app.post('/api/plugins/:pluginId/extract-cards', async (c) => {
+    const pluginId = c.req.param('pluginId');
+    if (!store.getPlugin(pluginId)) {
+      return c.json({ error: 'Plugin not found' }, 404);
+    }
+    let raw: unknown = {};
+    try {
+      raw = await c.req.json();
+    } catch {
+      raw = {};
+    }
+    const parsed = extractCardsSchema.safeParse(raw ?? {});
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid extract-cards payload', issues: parsed.error.issues }, 400);
+    }
+    try {
+      const result = await extractCardsFromReferencesWithHarness(
+        store,
+        pluginId,
+        parsed.data as ExtractCardsRequest,
+      );
+      return c.json(result, 201);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return c.json({ error: message }, 400);
+    }
+  });
+
+  // Video Map-Reduce Chunk Notes
+  app.post('/api/video/chunk-notes', async (c) => {
+    const raw = await c.req.json();
+    const parsed = chunkNotesSchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid video chunk payload', issues: parsed.error.issues }, 400);
+    }
+
+    const { pluginId, cardId, transcriptText, chunkMinutes } = parsed.data;
+    const card = store.getCard(pluginId, cardId);
+    if (!card) {
+      return c.json({ error: `Card not found: ${cardId}` }, 404);
+    }
+
+    const chunkResult = await summarizeTranscriptChunks(
+      store,
+      store.getSettings(),
+      transcriptText,
+      chunkMinutes,
+    );
+
+    const existingNotes = card.videoMeta?.notes ?? [];
+    const mergedNotes = [...existingNotes, ...chunkResult.notes].sort(
+      (a, b) => a.timestampSec - b.timestampSec,
+    );
+
+    const updated = store.updateCard(pluginId, cardId, {
+      videoMeta: {
+        ...(card.videoMeta ?? { notes: [] }),
+        transcript:
+          chunkResult.transcript.length > 0
+            ? chunkResult.transcript
+            : card.videoMeta?.transcript,
+        notes: mergedNotes,
+      },
+    });
+
+    if (!updated) {
+      return c.json({ error: 'Failed to save video highlight notes' }, 500);
+    }
+
+    return c.json({
+      card: updated,
+      notes: chunkResult.notes,
+      chunkCount: chunkResult.chunkCount,
+      offlineMode: chunkResult.offlineMode,
+    });
+  });
+
+  // Production / Electron Desktop Static SPA Hosting (serves WEB_DIST_DIR for non-/api routes)
+  if (webDistDir) {
+    const indexHtmlPath = path.join(webDistDir, 'index.html');
+    app.get('*', (c) => {
+      const reqPath = c.req.path;
+      if (reqPath === '/api' || reqPath.startsWith('/api/')) {
+        return c.json({ error: 'API route not found' }, 404);
+      }
+
+      let decodedPath = reqPath;
+      try {
+        decodedPath = decodeURIComponent(reqPath);
+      } catch {
+        return c.text('Bad Request', 400);
+      }
+
+      const relPath = decodedPath.replace(/^\/+/, '');
+      if (relPath) {
+        const candidatePath = path.resolve(webDistDir, relPath);
+        if (isPathWithinRoot(candidatePath, webDistDir) && fs.existsSync(candidatePath)) {
+          try {
+            if (fs.statSync(candidatePath).isFile()) {
+              const ext = path.extname(candidatePath).toLowerCase();
+              const mime = STATIC_MIME_TYPES[ext] ?? 'application/octet-stream';
+              const content = fs.readFileSync(candidatePath);
+              const cacheControl =
+                relPath.startsWith('assets/') && ext !== '.html'
+                  ? 'public, max-age=31536000, immutable'
+                  : 'no-cache';
+              return new Response(content, {
+                status: 200,
+                headers: {
+                  'Content-Type': mime,
+                  'Cache-Control': cacheControl,
+                },
+              });
+            }
+          } catch {
+            // Fall through to SPA index fallback
+          }
+        }
+      }
+
+      // SPA fallback to index.html for client-side routes
+      const html = fs.readFileSync(indexHtmlPath);
+      return new Response(html, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        },
+      });
+    });
+  }
+
+  return app;
+}
+
+export interface StartServerOptions {
+  host?: string;
+  port?: number;
+  webDistDir?: string | null;
+  vaultDir?: string;
+  samplesDir?: string;
+  pythonExtractorPath?: string;
+  store?: VaultStore;
+}
+
+export interface StartedServerHandle {
+  port: number;
+  host: string;
+  close: () => Promise<void>;
+}
+
+/**
+ * Starts the Hono server in-process (used directly by Electron `main.cjs` AND CLI entrypoint).
+ * Resolves once the HTTP listener is bound and returns a clean `close()` handle.
+ */
+export async function startServer(
+  options: StartServerOptions = {},
+): Promise<StartedServerHandle> {
+  if (options.samplesDir) {
+    process.env.SAMPLES_DIR = options.samplesDir;
+  }
+  if (options.pythonExtractorPath) {
+    process.env.PYTHON_EXTRACTOR_PATH = options.pythonExtractorPath;
+  }
+
+  const host = options.host ?? process.env.HOST ?? '0.0.0.0';
+  const requestedPort =
+    options.port !== undefined ? options.port : Number(process.env.PORT || 3456);
+
+  const ownsStore = !options.store && Boolean(options.vaultDir);
+  const activeStore = options.store ?? (options.vaultDir ? createVaultStore(options.vaultDir) : vaultStore);
+
+  await activeStore.init();
+  const webDistDir = resolveWebDistDir(options.webDistDir);
+
+  // Use a mutable ref so `/api/network` reports the actual bound port even when requestedPort === 0
+  let actualPort = requestedPort;
+  const app = createApp(activeStore, {
+    webDistDir,
+    get port() {
+      return actualPort;
+    },
+  });
+
+  const server = await new Promise<ReturnType<typeof serve>>((resolve, reject) => {
+    let settled = false;
+    const srv = serve(
+      {
+        fetch: app.fetch,
+        hostname: host,
+        port: requestedPort,
+      },
+      (info) => {
+        actualPort = info.port;
+        if (!settled) {
+          settled = true;
+          resolve(srv);
+        }
+      },
+    );
+    srv.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+  });
+
+  const netInfo = await getNetworkInfo(actualPort, undefined, Boolean(webDistDir));
+  if (process.env.LEARNING_OS_EMBEDDED !== '1' && process.env.VITEST !== 'true') {
+    try {
+      console.log(`[圈圈划划 (MarkLoop)] Server listening on http://${host}:${actualPort}`);
+      if (webDistDir) {
+        console.log(`[圈圈划划 (MarkLoop)] Static Web SPA hosted from: ${webDistDir}`);
+      }
+      if (netInfo.lanUrls.length > 0) {
+        console.log(`[圈圈划划 (MarkLoop)] Mobile LAN PWA URL: ${netInfo.lanUrls[0]}`);
+      }
+    } catch {
+      // Ignore stdout EPIPE in GUI environments
+    }
+  }
+
+  const close = async (): Promise<void> => {
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+    if (ownsStore) {
+      activeStore.close();
+    }
+  };
+
+  return {
+    port: actualPort,
+    host,
+    close,
+  };
+}
+
+function isSameModulePath(a: string, b: string): boolean {
+  const ra = path.resolve(a);
+  const rb = path.resolve(b);
+  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
+
+const isMainModule =
+  process.env.VITEST !== 'true' &&
+  process.env.LEARNING_OS_EMBEDDED !== '1' &&
+  Boolean(process.argv[1]) &&
+  isSameModulePath(process.argv[1], __filename);
+
+if (isMainModule) {
+  startServer().catch((err) => {
+    try {
+      console.error('[圈圈划划 (MarkLoop)] Fatal startup error:', err);
+    } catch {
+      // ignore stderr failure
+    }
+    process.exitCode = 1;
+  });
+}

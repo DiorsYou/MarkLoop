@@ -1,0 +1,310 @@
+export type CardRenderKind = 'markdown' | 'interactive-html' | 'video-companion' | 'quiz';
+
+export type BentoSpan = 'wide' | 'tall' | 'square' | 'feature';
+
+export type AccentToken = 'cream' | 'mint' | 'sky' | 'lilac' | 'coral' | 'paper';
+
+export type PluginIconKind =
+  | 'harness'
+  | 'finance'
+  | 'video'
+  | 'english'
+  | 'algo'
+  | 'book'
+  | 'spark';
+
+export interface FSRSCardState {
+  due: string;
+  stability: number;
+  difficulty: number;
+  elapsedDays: number;
+  scheduledDays: number;
+  reps: number;
+  lapses: number;
+  state: number;
+  lastReview?: string;
+}
+
+export interface VideoHighlightNote {
+  id: string;
+  timestampSec: number;
+  timeLabel: string;
+  title: string;
+  summary: string;
+  frameDataUrl?: string;
+}
+
+export interface KnowledgeCard {
+  id: string;
+  pluginId: string;
+  title: string;
+  tag: string;
+  bentoSpan: BentoSpan;
+  accent: AccentToken;
+  estimatedMinutes: number;
+  summary: string;
+  renderKind: CardRenderKind;
+  content: string; // Markdown text OR full sandboxed HTML source for interactive-html
+  highlights?: Array<{
+    id: string;
+    text: string;
+    color: 'yellow' | 'mint' | 'coral' | 'sky';
+  }>;
+  videoMeta?: {
+    sourceUrl?: string;
+    durationSec?: number;
+    transcript?: Array<{ startSec: number; endSec: number; text: string }>;
+    notes: VideoHighlightNote[];
+  };
+  fsrs: FSRSCardState;
+  pinned?: boolean;
+  order: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KnowledgePluginManifest {
+  id: string;
+  name: string;
+  shortName: string;
+  tagline: string;
+  icon: PluginIconKind;
+  accent: AccentToken;
+  tutorPersona: string;
+  systemPrompt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KnowledgePluginWithCards extends KnowledgePluginManifest {
+  cards: KnowledgeCard[];
+}
+
+export interface StudyPlanItem {
+  id: string;
+  text: string;
+  done: boolean;
+  estimatedMinutes: number;
+  pluginId?: string;
+  cardId?: string;
+  dueDate?: string;
+  createdAt: string;
+}
+
+export interface StickyNote {
+  id: string;
+  title: string;
+  text: string;
+  accent: AccentToken;
+  pinned?: boolean;
+  pluginId?: string;
+  cardId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp: string;
+  comparedCardTitle?: string;
+  modelUsed?: string;
+}
+
+export type ProviderKind =
+  | 'deepseek'
+  | 'openai-compatible'
+  | 'openai'
+  | 'anthropic'
+  | 'google'
+  | 'ollama';
+
+export interface ModelEndpointConfig {
+  provider: ProviderKind;
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+}
+
+export interface ModelCapabilityInfo {
+  id: string;
+  name?: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  supportsVision?: boolean;
+  supportsReasoning?: boolean;
+  supportsTools?: boolean;
+  source: 'api' | 'catalog' | 'fallback';
+}
+
+export interface SourceCitation {
+  index: number;
+  sourceName: string;
+  location: string;
+  snippet: string;
+}
+
+export interface AppSettings {
+  theme: 'sketch-light' | 'chalk-dark';
+  primary: ModelEndpointConfig;
+  reasoner: ModelEndpointConfig;
+  vision: ModelEndpointConfig & { enabled: boolean };
+  compactionThresholdPct: number;
+  maxContextTokens: number;
+  permissionGateEnabled: boolean;
+  /** Auto-detected physical context window of active primary model (e.g. 1_000_000 for deepseek-v4.1-flash) */
+  primaryModelContextLimit?: number;
+  /** Auto-detected native vision support on active primary model (modalities.input includes image/*) */
+  primarySupportsVision?: boolean;
+  /** Preset context budget tier: 'agile' (128K) | 'deep' (50%) | 'max' (100% of model limit) | 'custom' */
+  contextBudgetMode?: 'agile' | 'deep' | 'max' | 'custom';
+  /** NotebookLM-style strict source grounding mode */
+  strictSourceGrounding?: boolean;
+}
+
+export interface PublicSettings {
+  theme: AppSettings['theme'];
+  primary: Omit<ModelEndpointConfig, 'apiKey'> & { hasApiKey: boolean; apiKeyMasked: string };
+  reasoner: Omit<ModelEndpointConfig, 'apiKey'> & { hasApiKey: boolean; apiKeyMasked: string };
+  vision: Omit<ModelEndpointConfig, 'apiKey'> & {
+    enabled: boolean;
+    hasApiKey: boolean;
+    apiKeyMasked: string;
+  };
+  compactionThresholdPct: number;
+  maxContextTokens: number;
+  permissionGateEnabled: boolean;
+  primaryModelContextLimit?: number;
+  primarySupportsVision?: boolean;
+  contextBudgetMode?: 'agile' | 'deep' | 'max' | 'custom';
+  strictSourceGrounding?: boolean;
+}
+
+export interface ContextBudgetSnapshot {
+  systemTokens: number;
+  cardTokens: number;
+  compareTokens: number;
+  historyTokens: number;
+  totalTokens: number;
+  maxTokens: number;
+  usagePct: number;
+  compacted: boolean;
+  cachePrefixStable: boolean;
+}
+
+export interface HarnessTraceEvent {
+  id: string;
+  timestamp: string;
+  type:
+    | 'loop_start'
+    | 'context_built'
+    | 'compaction'
+    | 'tool_call'
+    | 'permission_gate'
+    | 'tool_result'
+    | 'vision_bridge'
+    | 'llm_done'
+    | 'error';
+  summary: string;
+  detail?: Record<string, unknown>;
+}
+
+export interface LearningSkillDefinition {
+  id: string;
+  command: string;
+  name: string;
+  description: string;
+  category: 'create' | 'drill' | 'analyze' | 'session';
+  preferredMode?: AgentChatRequest['mode'];
+  promptTemplate: string;
+  localAction?: 'clear_chat';
+}
+
+export interface AgentChatRequest {
+  pluginId: string;
+  cardId: string;
+  message: string;
+  mode: 'explain' | 'socratic' | 'quiz' | 'reasoner';
+  compareCardId?: string;
+  widgetTelemetry?: Record<string, unknown>;
+  frameDataUrl?: string; // Single frame capture from video player for Vision Slot -> DeepSeek bridge
+  videoTimestampSec?: number;
+  /** Optional Learning Skill slash command (e.g. '/card', '/feynman', '/quiz', '/plan', '/sticky', '/deep') */
+  skillCommand?: string;
+  /** Explicit @-mentioned reference filenames from this plugin's reference library */
+  mentionedRefNames?: string[];
+  /** Explicit @-mentioned sticky note IDs */
+  mentionedStickyIds?: string[];
+  /** Partial assistant output when the user interrupted mid-stream and steered with a follow-up */
+  interruptedPreviousText?: string;
+  /** NotebookLM-style subset of enabled reference filenames for this query */
+  enabledRefNames?: string[];
+  /** NotebookLM-style strict grounding: answer strictly from selected sources with [n: source · loc] citations */
+  strictGrounding?: boolean;
+}
+
+export interface OSCommandRequest {
+  message: string;
+  mode?: 'auto' | 'reasoner';
+  stickyId?: string;
+  pluginId?: string;
+  cardId?: string;
+  skillCommand?: string;
+  localPaths?: string[];
+  interruptedPreviousText?: string;
+}
+
+export interface ForgePluginRequest {
+  topic: string;
+  goal?: string;
+  dailyMinutes?: number;
+  icon?: PluginIconKind;
+  /** Zero-copy local file or folder paths to mount onto the newly created plugin before AI extraction */
+  localPaths?: string[];
+  /** Uploaded reference files (UTF-8 text or base64) attached directly during plugin creation */
+  uploadedFiles?: Array<{
+    name: string;
+    contentBase64?: string;
+    contentText?: string;
+  }>;
+  /** 'ai-extract' (default): AI inspects references & generates native cards; 'blank': instant starter plugin */
+  mode?: 'ai-extract' | 'blank';
+  /** Optional online URLs (webpage / llms.txt / GitHub repo) to ingest into the new plugin's library */
+  webUrls?: Array<{ url: string; kind?: 'auto' | 'webpage' | 'llms-txt' | 'github' }>;
+}
+
+export interface ExtractCardsRequest {
+  refNames?: string[];
+  localPaths?: string[];
+  focusPrompt?: string;
+  maxCards?: number;
+}
+
+export interface ExtractCardsResponse {
+  cards: KnowledgeCard[];
+  plans: StudyPlanItem[];
+  extractedFrom: string[];
+  offlineMode: boolean;
+}
+
+export interface DesktopBridge {
+  isDesktop: boolean;
+  platform: string;
+  pickFiles: () => Promise<string[]>;
+  pickFolder: () => Promise<string | null>;
+  revealInExplorer: (localPath: string) => Promise<void>;
+  floatSticky: (sticky: {
+    id: string;
+    title: string;
+    text: string;
+    accent: AccentToken;
+  }) => Promise<void>;
+}
+
+export interface NetworkInfoResponse {
+  port: number;
+  webPort: number;
+  lanUrls: string[];
+  qrSvg: string | null;
+}

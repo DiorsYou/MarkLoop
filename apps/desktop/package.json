@@ -1,0 +1,56 @@
+{
+  "name": "markloop-desktop",
+  "productName": "圈圈划划",
+  "version": "0.1.0",
+  "author": "MarkLoop",
+  "private": true,
+  "description": "圈圈划划 (MarkLoop) — Local-First AI Learning OS Standalone Desktop App",
+  "main": "main.cjs",
+  "scripts": {
+    "icon": "python scripts/generate-icon.py",
+    "prepare-bundle": "node scripts/prepare-bundle.mjs",
+    "start": "electron .",
+    "pack:dir": "node scripts/run-builder.mjs --win dir",
+    "pack:portable": "node scripts/run-builder.mjs --win portable",
+    "install:local": "node scripts/install-local.mjs"
+  },
+  "devDependencies": {
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.25.2"
+  },
+  "build": {
+    "appId": "com.diorsyou.markloop",
+    "productName": "圈圈划划",
+    "directories": {
+      "output": "release"
+    },
+    "asar": true,
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "assets/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "app-bundle",
+        "to": "app-bundle",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    }
+  }
+}

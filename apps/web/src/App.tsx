@@ -1,0 +1,665 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  Activity,
+  AlertTriangle,
+  ArrowUpRight,
+  ChevronRight,
+  Link2,
+  Loader2,
+  Lock,
+  Moon,
+  PictureInPicture2,
+  Pin,
+  Plus,
+  Settings,
+  Sparkles,
+  Sun,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { AccentToken, KnowledgePluginWithCards, StickyNote } from '@learning-os/shared';
+import { floatDesktopSticky, getFloatStickyLabel } from './lib/desktop';
+import { useOSStore } from './store/useOSStore';
+import { PluginIcon } from './components/icons/PluginIcons';
+import { OSHome } from './components/home/OSHome';
+import { StudyWorkbench } from './components/workbench/StudyWorkbench';
+import { ForgePluginModal } from './components/modals/ForgePluginModal';
+import { SettingsModal } from './components/modals/SettingsModal';
+import { XRayDrawer } from './components/xray/XRayDrawer';
+
+function stickyFillClass(accent: AccentToken): string {
+  switch (accent) {
+    case 'cream':
+      return 'fill-cream';
+    case 'mint':
+      return 'fill-mint';
+    case 'sky':
+      return 'fill-sky';
+    case 'lilac':
+      return 'fill-lilac';
+    case 'coral':
+      return 'fill-coral';
+    case 'paper':
+    default:
+      return 'fill-paper';
+  }
+}
+
+interface FloatingStickyCardProps {
+  sticky: StickyNote;
+  plugins: KnowledgePluginWithCards[];
+  pluginShortName?: string;
+  floatLabel: string;
+  onUpdate: (id: string, patch: Partial<StickyNote>) => Promise<void>;
+  onRemove: (id: string) => Promise<void>;
+  onJump?: () => void;
+}
+
+function FloatingStickyCard({
+  sticky,
+  plugins,
+  pluginShortName,
+  floatLabel,
+  onUpdate,
+  onRemove,
+  onJump,
+}: FloatingStickyCardProps) {
+  const [title, setTitle] = useState(sticky.title);
+  const [text, setText] = useState(sticky.text);
+  const [linkPickerOpen, setLinkPickerOpen] = useState(false);
+  const [draftPluginId, setDraftPluginId] = useState(sticky.pluginId ?? '');
+  const [draftCardId, setDraftCardId] = useState(sticky.cardId ?? '');
+  const isPinned = Boolean(sticky.pinned);
+
+  useEffect(() => {
+    setTitle(sticky.title);
+    setText(sticky.text);
+  }, [sticky.id, sticky.title, sticky.text]);
+
+  useEffect(() => {
+    setDraftPluginId(sticky.pluginId ?? '');
+    setDraftCardId(sticky.cardId ?? '');
+  }, [sticky.pluginId, sticky.cardId, linkPickerOpen]);
+
+  const selectedPlugin = useMemo(
+    () => plugins.find((p) => p.id === draftPluginId) ?? null,
+    [plugins, draftPluginId],
+  );
+
+  const commit = () => {
+    if (title !== sticky.title || text !== sticky.text) {
+      void onUpdate(sticky.id, {
+        title: title.trim() || '便签',
+        text,
+      });
+    }
+  };
+
+  const handleFloat = () => {
+    commit();
+    void floatDesktopSticky({
+      id: sticky.id,
+      title: title.trim() || sticky.title || '便签',
+      text,
+      accent: sticky.accent,
+    });
+  };
+
+  return (
+    <div
+      className={`rounded-xl border-2 border-[var(--ink)] p-2.5 shadow-[2px_2px_0_var(--shadow-ink)] space-y-1.5 ${stickyFillClass(
+        sticky.accent,
+      )}`}
+    >
+      <div className="flex items-center gap-1">
+        <input
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') e.currentTarget.blur();
+          }}
+          aria-label="便签标题"
+          placeholder="便签标题..."
+          className="w-full bg-transparent text-xs font-black tracking-tight text-[var(--ink)] outline-none placeholder:text-[var(--ink-muted)]"
+        />
+        <button
+          type="button"
+          onClick={() => void onUpdate(sticky.id, { pinned: !isPinned })}
+          title={isPinned ? '已固定（防误删），点击取消固定' : '固定便签'}
+          className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-[1.5px] border-[var(--ink)] transition-colors ${
+            isPinned
+              ? 'bg-[var(--ink)] text-[var(--bg-surface)]'
+              : 'bg-[var(--bg-surface)] text-[var(--ink)]'
+          }`}
+        >
+          <Pin className="w-3 h-3 stroke-[2.5]" />
+        </button>
+        <button
+          type="button"
+          onClick={handleFloat}
+          title="钉在桌面：弹出独立置顶悬浮小窗"
+          aria-label="钉在桌面"
+          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] text-[var(--ink)] hover:bg-[var(--fill-sky)] transition-colors"
+        >
+          <PictureInPicture2 className="w-3 h-3 stroke-[2.5]" />
+        </button>
+        {isPinned ? (
+          <span
+            title="已固定防误删"
+            className="inline-flex items-center justify-center p-0.5 text-[var(--ink-soft)]"
+          >
+            <Lock className="w-3 h-3" />
+          </span>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void onRemove(sticky.id)}
+            title="删除便签"
+            className="p-0.5 text-[var(--ink-soft)] hover:text-[var(--em-red)] transition-colors"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+
+      {linkPickerOpen ? (
+        <div className="rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] p-2 space-y-1.5">
+          <select
+            value={draftPluginId}
+            onChange={(e) => {
+              setDraftPluginId(e.target.value);
+              setDraftCardId('');
+            }}
+            aria-label="选择要挂接的插件"
+            className="ink-input w-full px-1.5 py-1 text-[11px] font-extrabold"
+          >
+            <option value="">-- 选择知识插件 --</option>
+            {plugins.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          {selectedPlugin && selectedPlugin.cards.length > 0 && (
+            <select
+              value={draftCardId}
+              onChange={(e) => setDraftCardId(e.target.value)}
+              aria-label="选择具体卡片（可选）"
+              className="ink-input w-full px-1.5 py-1 text-[11px] font-extrabold"
+            >
+              <option value="">直达插件首页</option>
+              {selectedPlugin.cards.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.title}
+                </option>
+              ))}
+            </select>
+          )}
+          <div className="flex items-center justify-between">
+            {sticky.pluginId ? (
+              <button
+                type="button"
+                onClick={() => {
+                  void onUpdate(sticky.id, { pluginId: '', cardId: '' });
+                  setLinkPickerOpen(false);
+                }}
+                className="text-[10.5px] font-black text-[var(--em-red)] hover:underline"
+              >
+                解除入口
+              </button>
+            ) : (
+              <span />
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                void onUpdate(sticky.id, {
+                  pluginId: draftPluginId,
+                  cardId: draftPluginId ? draftCardId : '',
+                });
+                setLinkPickerOpen(false);
+              }}
+              className="ink-btn fill-mint px-2 py-0.5 text-[10.5px]"
+            >
+              保存入口
+            </button>
+          </div>
+        </div>
+      ) : (
+        <textarea
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+              e.currentTarget.blur();
+            }
+          }}
+          rows={2}
+          aria-label="便签内容"
+          placeholder="记一句提醒或公式..."
+          className="w-full resize-none bg-transparent text-[11.5px] font-semibold leading-relaxed text-[var(--ink)] outline-none placeholder:text-[var(--ink-muted)] ink-scroll"
+        />
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-1 pt-0.5">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={handleFloat}
+            className="inline-flex items-center gap-1 rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] font-black hover:bg-[var(--fill-sky)] hover:-translate-y-0.5 transition-all"
+            title="弹出独立置顶悬浮小窗（钉在屏幕最上层，切应用/切网页都可见）"
+          >
+            <PictureInPicture2 className="w-3 h-3" />
+            <span>{floatLabel}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setLinkPickerOpen((v) => !v)}
+            className={`inline-flex items-center gap-0.5 rounded-md border-[1.5px] border-[var(--ink)] px-1.5 py-0.5 text-[10.5px] font-black hover:-translate-y-0.5 transition-all ${
+              linkPickerOpen ? 'fill-sky' : 'bg-[var(--bg-surface)] hover:bg-[var(--fill-cream)]'
+            }`}
+          >
+            <Link2 className="w-3 h-3" />
+            <span>{sticky.pluginId ? '改入口' : '挂接入口'}</span>
+          </button>
+        </div>
+
+        {onJump && (
+          <button
+            type="button"
+            onClick={onJump}
+            className="inline-flex items-center gap-0.5 rounded-md border-[1.5px] border-[var(--ink)] fill-mint px-1.5 py-0.5 text-[10.5px] font-black hover:-translate-y-0.5 transition-transform"
+          >
+            <span>{pluginShortName ?? '直达'}</span>
+            <ArrowUpRight className="w-3 h-3" />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function App() {
+  const bootstrap = useOSStore((s) => s.bootstrap);
+  const loading = useOSStore((s) => s.loading);
+  const error = useOSStore((s) => s.error);
+  const clearError = useOSStore((s) => s.clearError);
+  const level = useOSStore((s) => s.level);
+  const theme = useOSStore((s) => s.theme);
+  const plugins = useOSStore((s) => s.plugins);
+  const stickies = useOSStore((s) => s.stickies);
+  const activePluginId = useOSStore((s) => s.activePluginId);
+  const activeCardId = useOSStore((s) => s.activeCardId);
+  const traces = useOSStore((s) => s.traces);
+  const xrayOpen = useOSStore((s) => s.xrayOpen);
+  const settings = useOSStore((s) => s.settings);
+
+  const goHome = useOSStore((s) => s.goHome);
+  const openPlugin = useOSStore((s) => s.openPlugin);
+  const addSticky = useOSStore((s) => s.addSticky);
+  const updateSticky = useOSStore((s) => s.updateSticky);
+  const removeSticky = useOSStore((s) => s.removeSticky);
+  const toggleTheme = useOSStore((s) => s.toggleTheme);
+  const setXrayOpen = useOSStore((s) => s.setXrayOpen);
+  const setSettingsOpen = useOSStore((s) => s.setSettingsOpen);
+  const setForgeOpen = useOSStore((s) => s.setForgeOpen);
+
+  const [stickyPopoverOpen, setStickyPopoverOpen] = useState(false);
+  const [stickyFilter, setStickyFilter] = useState<'pinned' | 'all'>('pinned');
+
+  useEffect(() => {
+    void bootstrap();
+  }, [bootstrap]);
+
+  useEffect(() => {
+    if (level === 'home') {
+      setStickyPopoverOpen(false);
+    }
+  }, [level]);
+
+  const floatLabel = getFloatStickyLabel();
+  const pluginMap = useMemo(
+    () => new Map(plugins.map((p) => [p.id, p])),
+    [plugins],
+  );
+  const activePlugin = plugins.find((p) => p.id === activePluginId) ?? null;
+  const activeCard = activePlugin?.cards.find((c) => c.id === activeCardId) ?? null;
+  const hasLiveApi = Boolean(
+    settings?.primary.hasApiKey || settings?.primary.provider === 'ollama',
+  );
+
+  const sortedStickies = useMemo(
+    () =>
+      [...stickies].sort((a, b) => {
+        const ap = a.pinned ? 1 : 0;
+        const bp = b.pinned ? 1 : 0;
+        if (ap !== bp) return bp - ap;
+        return Date.parse(b.updatedAt || b.createdAt || '') - Date.parse(a.updatedAt || a.createdAt || '');
+      }),
+    [stickies],
+  );
+  const pinnedStickies = useMemo(
+    () => sortedStickies.filter((s) => Boolean(s.pinned)),
+    [sortedStickies],
+  );
+  const displayedStickies = stickyFilter === 'pinned' ? pinnedStickies : sortedStickies;
+
+  const handleQuickAddWorkbenchSticky = () => {
+    const accents: AccentToken[] = ['cream', 'mint', 'sky', 'coral', 'lilac'];
+    const nextAccent = accents[stickies.length % accents.length];
+    void addSticky(
+      activeCard ? `${activeCard.title.slice(0, 12)} 速记` : '随身便签',
+      '',
+      nextAccent,
+      activePluginId ?? undefined,
+      activeCardId ?? undefined,
+    );
+    setStickyFilter('all');
+  };
+
+  return (
+    <div className="sketch-paper min-h-dvh lg:h-dvh w-full flex flex-col p-2.5 sm:p-3 gap-2.5 lg:overflow-hidden">
+      {/* Compact Full-Bleed Top Comic Ink Bar */}
+      <header className="ink-box shrink-0 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 relative z-30">
+        {/* Left: Home Logo + Breadcrumb */}
+        <div className="flex items-center gap-1.5 min-w-0">
+          <button
+            type="button"
+            onClick={goHome}
+            className="flex items-center gap-2 rounded-xl pr-2 py-0.5 hover:bg-[var(--fill-cream)] transition-colors shrink-0"
+            title="回到手账桌面首页"
+          >
+            <PluginIcon kind="book" className="w-8 h-8 shrink-0" />
+            <div className="text-left leading-none">
+              <span className="block text-[15px] font-black tracking-tight">
+                圈圈划划
+              </span>
+              <span className="hidden sm:block text-[10px] font-extrabold text-[var(--ink-muted)] mt-0.5 tracking-wide">
+                MarkLoop
+              </span>
+            </div>
+          </button>
+
+          {level === 'plugin' && activePlugin && (
+            <nav
+              aria-label="当前路径"
+              className="flex items-center gap-1 min-w-0 text-xs font-black"
+            >
+              <ChevronRight className="w-3.5 h-3.5 shrink-0 text-[var(--ink-muted)]" />
+              <button
+                type="button"
+                onClick={goHome}
+                className="hidden md:inline text-[var(--ink-muted)] hover:text-[var(--ink)] shrink-0"
+              >
+                书架
+              </button>
+              <ChevronRight className="hidden md:inline w-3.5 h-3.5 shrink-0 text-[var(--ink-muted)]" />
+              <span className="inline-flex items-center gap-1 rounded-lg border-[1.5px] border-[var(--ink)] fill-cream px-2 py-0.5 truncate max-w-[140px] sm:max-w-[200px]">
+                <PluginIcon kind={activePlugin.icon} className="w-4 h-4 shrink-0" />
+                <span className="truncate">{activePlugin.name}</span>
+              </span>
+              {activeCard && (
+                <>
+                  <ChevronRight className="hidden sm:inline w-3.5 h-3.5 shrink-0 text-[var(--ink-muted)]" />
+                  <span className="hidden sm:inline truncate max-w-[190px] text-[var(--ink-soft)]">
+                    {activeCard.title}
+                  </span>
+                </>
+              )}
+            </nav>
+          )}
+        </div>
+
+        {/* Right: Quick OS Action Buttons */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {level === 'plugin' && (
+            <button
+              type="button"
+              onClick={() => setStickyPopoverOpen((v) => !v)}
+              className={`ink-btn px-2.5 py-1 text-xs ${
+                stickyPopoverOpen ? 'fill-coral' : pinnedStickies.length > 0 ? 'fill-cream' : ''
+              }`}
+              title="随身挂出已固定的手账便签（不遮挡学习）"
+            >
+              <Pin className="w-3.5 h-3.5" />
+              <span>固定便签 ({pinnedStickies.length})</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setForgeOpen(true)}
+            title="新建知识插件 · 导入参考资料，AI 自动拆卡片"
+            className="ink-btn fill-cream px-2.5 py-1 text-xs"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>+ 新建知识库</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setXrayOpen(!xrayOpen)}
+            className={`ink-btn px-2.5 py-1 text-xs ${xrayOpen ? 'fill-coral' : 'fill-sky'}`}
+          >
+            <Activity className="w-3.5 h-3.5" />
+            <span>X-Ray</span>
+            {traces.length > 0 && (
+              <span className="rounded-full border border-[var(--ink)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-black leading-tight">
+                {traces.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void toggleTheme()}
+            className="ink-btn px-2.5 py-1 text-xs"
+            title={theme === 'sketch-light' ? '切换到黑板粉笔暗色模式' : '切换到暖纸手账浅色模式'}
+          >
+            {theme === 'sketch-light' ? (
+              <>
+                <Moon className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">粉笔暗色</span>
+              </>
+            ) : (
+              <>
+                <Sun className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">暖纸浅色</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true, 'api')}
+            className="ink-btn fill-mint px-2.5 py-1 text-xs"
+          >
+            <Settings className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">API & 手机扫码</span>
+            <span className="sm:hidden">设置</span>
+            <span
+              className={`h-2 w-2 rounded-full border border-[var(--ink)] ${
+                hasLiveApi ? 'bg-[#10B981]' : 'bg-[#F59E0B]'
+              }`}
+            />
+          </button>
+        </div>
+      </header>
+
+      {/* Level 2: Non-blocking Floating Pinned Stickies Popover inside Study Workbench */}
+      <AnimatePresence>
+        {level === 'plugin' && stickyPopoverOpen && (
+          <motion.aside
+            key="workbench-sticky-popover"
+            initial={{ opacity: 0, y: -10, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -8, scale: 0.97 }}
+            transition={{ type: 'spring', stiffness: 430, damping: 32 }}
+            className="fixed top-[62px] right-3 z-40 w-[348px] max-w-[calc(100vw-24px)] max-h-[76dvh] ink-box flex flex-col overflow-hidden"
+          >
+            <div className="flex items-center justify-between gap-2 border-b-2 border-[var(--ink)] bg-[var(--bg-muted)] px-3 py-2">
+              <div className="flex items-center gap-1.5">
+                <Pin className="w-4 h-4 stroke-[2.5]" />
+                <span className="text-xs font-black">随身固定便签</span>
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={handleQuickAddWorkbenchSticky}
+                  className="ink-btn fill-cream px-2 py-0.5 text-[11px]"
+                  title="新建一张关联当前卡片的便签"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>新便签</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStickyPopoverOpen(false)}
+                  aria-label="收起随身便签"
+                  className="ink-btn p-1"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Pinned vs All Switcher */}
+            <div className="flex items-center gap-1.5 px-3 pt-2 pb-1.5 border-b border-dashed border-[var(--ink-muted)]">
+              <button
+                type="button"
+                onClick={() => setStickyFilter('pinned')}
+                className={`rounded-lg border-[1.5px] border-[var(--ink)] px-2 py-0.5 text-[11px] font-black transition-colors ${
+                  stickyFilter === 'pinned' ? 'fill-cream' : 'bg-[var(--bg-surface)]'
+                }`}
+              >
+                已固定 ({pinnedStickies.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setStickyFilter('all')}
+                className={`rounded-lg border-[1.5px] border-[var(--ink)] px-2 py-0.5 text-[11px] font-black transition-colors ${
+                  stickyFilter === 'all' ? 'fill-sky' : 'bg-[var(--bg-surface)]'
+                }`}
+              >
+                全部便签 ({sortedStickies.length})
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto ink-scroll p-2.5 space-y-2">
+              {displayedStickies.length === 0 ? (
+                <div className="rounded-xl border-2 border-dashed border-[var(--ink-muted)] p-4 text-center space-y-1.5">
+                  <p className="text-xs font-black">
+                    {stickyFilter === 'pinned' ? '还没有已固定的便签' : '暂无便签'}
+                  </p>
+                  <p className="text-[11px] font-semibold text-[var(--ink-muted)]">
+                    {stickyFilter === 'pinned'
+                      ? '切换到「全部便签」点图钉即可固定并防误删，随时伴读'
+                      : '点击上方「新便签」随时记下当前卡片的灵感提醒'}
+                  </p>
+                </div>
+              ) : (
+                displayedStickies.map((sticky) => {
+                  const linked = sticky.pluginId ? pluginMap.get(sticky.pluginId) : undefined;
+                  return (
+                    <FloatingStickyCard
+                      key={sticky.id}
+                      sticky={sticky}
+                      plugins={plugins}
+                      pluginShortName={linked?.shortName}
+                      floatLabel={floatLabel}
+                      onUpdate={updateSticky}
+                      onRemove={removeSticky}
+                      onJump={
+                        sticky.pluginId
+                          ? () => {
+                              void openPlugin(sticky.pluginId!, sticky.cardId);
+                            }
+                          : undefined
+                      }
+                    />
+                  );
+                })
+              )}
+            </div>
+          </motion.aside>
+        )}
+      </AnimatePresence>
+
+      {/* Non-blocking Dismissible Error Strip */}
+      {error && (
+        <div className="ink-box fill-coral shrink-0 px-3 py-1.5 flex items-center justify-between gap-2 text-xs font-black">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span className="truncate">{error}</span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void bootstrap()}
+              className="ink-btn px-2 py-0.5 text-[11px]"
+            >
+              重试
+            </button>
+            <button
+              type="button"
+              onClick={clearError}
+              aria-label="关闭提示"
+              className="p-0.5 hover:opacity-75"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Two-Level Stage: Home Desktop <-> Study Workbench */}
+      <main className="flex-1 min-h-0 relative">
+        {loading && plugins.length === 0 ? (
+          <div className="ink-box h-full min-h-[360px] flex flex-col items-center justify-center gap-3 p-6">
+            <PluginIcon kind="book" className="w-16 h-16 animate-bounce" />
+            <div className="flex items-center gap-2 text-sm font-black">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>正在展开你的本地漫画手账知识库...</span>
+            </div>
+          </div>
+        ) : (
+          <AnimatePresence mode="wait">
+            {level === 'home' ? (
+              <motion.div
+                key="level-home"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.16, ease: 'easeOut' }}
+                className="h-full min-h-0"
+              >
+                <OSHome />
+              </motion.div>
+            ) : (
+              <motion.div
+                key="level-plugin"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.16, ease: 'easeOut' }}
+                className="h-full min-h-0"
+              >
+                <StudyWorkbench />
+              </motion.div>
+            )}
+          </AnimatePresence>
+        )}
+      </main>
+
+      {/* Modals & Right Slide-Over X-Ray Drawer */}
+      <ForgePluginModal />
+      <SettingsModal />
+      <XRayDrawer />
+    </div>
+  );
+}
+
+export default App;

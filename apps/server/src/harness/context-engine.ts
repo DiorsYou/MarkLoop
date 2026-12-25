@@ -1,0 +1,557 @@
+import { generateText, type CoreMessage } from 'ai';
+import type {
+  AgentChatRequest,
+  AppSettings,
+  ChatMessage,
+  ContextBudgetSnapshot,
+  HarnessTraceEvent,
+  KnowledgeCard,
+  KnowledgePluginManifest,
+  LearningSkillDefinition,
+  StickyNote,
+} from '@learning-os/shared';
+import { resolveLanguageModel } from '../llm/router.js';
+
+const CJK_CHAR_REGEX = /[\u3400-\u9FFF\uF900-\uFAFF\u3000-\u303F\uFF00-\uFFEF]/g;
+
+/**
+ * Heuristic token estimator calibrated for mixed Chinese/English learning content:
+ * ~1 token per 2 CJK/full-width chars, ~1 token per 4 ASCII/Latin chars.
+ */
+export function estimateTokens(text: string): number {
+  if (!text) return 0;
+  const cjkMatches = text.match(CJK_CHAR_REGEX);
+  const cjkCount = cjkMatches ? cjkMatches.length : 0;
+  const otherCount = text.length - cjkCount;
+  return Math.ceil(cjkCount / 2 + otherCount / 4);
+}
+
+export function formatTimeLabel(totalSec: number): string {
+  const safe = Math.max(0, Math.floor(totalSec));
+  const hours = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (hours > 0) {
+    return `${pad(hours)}:${pad(mins)}:${pad(secs)}`;
+  }
+  return `${pad(mins)}:${pad(secs)}`;
+}
+
+/**
+ * Extracts transcript lines within +/- windowSec (default 120s) around the active video timestamp.
+ */
+export function extractVideoTranscriptWindow(
+  card: KnowledgeCard,
+  videoTimestampSec: number | undefined,
+  windowSec = 120,
+): string | null {
+  if (videoTimestampSec === undefined || Number.isNaN(videoTimestampSec)) {
+    return null;
+  }
+  const transcript = card.videoMeta?.transcript;
+  if (!transcript || transcript.length === 0) {
+    return null;
+  }
+  const minSec = Math.max(0, videoTimestampSec - windowSec);
+  const maxSec = videoTimestampSec + windowSec;
+  const slice = transcript.filter((seg) => seg.endSec >= minSec && seg.startSec <= maxSec);
+  if (slice.length === 0) {
+    return null;
+  }
+  return slice
+    .map((seg) => `[${formatTimeLabel(seg.startSec)}-${formatTimeLabel(seg.endSec)}] ${seg.text.trim()}`)
+    .join('\n');
+}
+
+/**
+ * Stable, byte-for-byte deterministic system prefix per plugin.
+ * No volatile timestamps, card IDs, or telemetry are placed here so DeepSeek automatic Context Caching hits!
+ */
+export function buildStableSystemPrefix(plugin: KnowledgePluginManifest): string {
+  return [
+    '你是 圈圈划划 (MarkLoop) 内置的专属学习导师 Agent。',
+    '',
+    '## 全局教学与 Harness 准则（Stable Prefix）',
+    '1. 表达清晰直接、重点突出，善用 **粗体**、分点清单和简洁类比，避免空泛说教。',
+    '2. 当用户操作了「活沙盒交互组件（Widget Telemetry）」时，先结合他们当前调节的具体数值进行诊断与解释。',
+    '3. 当用户拖入「对比卡片（Compare Card）」时，明确对比两张知识卡片的异同、适用边界与联结关系。',
+    '4. 当涉及网课时间戳与画面解析时，紧扣当前时间点前后字幕与 Vision Bridge 提取的视觉信息。',
+    '5. 当插件存在用户上传或本地零拷贝挂载的参考资料（PDF/EPUB/Word/Excel/HTML/Markdown/SRT）时，先调用 `inspect_reference_file` 的 `mode="toc"` 获取目录与页数，再按需用 `mode="search"` 定位关键词所在页/章节/偏移，最后用 `mode="chunk"`（指定 `pageStart`/`pageEnd` 或 `offset`/`maxChars`）只读取目标片段——切勿试图一次性吞入整本大书！读取完成后可自主组合 `create_card`（含 `interactive-html` 活沙盒）、`update_card`、`create_plan_item`、`pin_sticky_note` 为用户沉淀知识体系。',
+    '',
+    '## 当前学科插件设定',
+    `- 插件名称：${plugin.name} (${plugin.shortName})`,
+    `- 学科标语：${plugin.tagline}`,
+    `- 导师角色：${plugin.tutorPersona}`,
+    '',
+    '## 学科专属指令',
+    plugin.systemPrompt.trim(),
+  ].join('\n');
+}
+
+const MODE_INSTRUCTIONS: Record<AgentChatRequest['mode'], string> = {
+  explain: '当前模式【精讲解释】：用直观类比 + 核心要点拆解当前概念，必要时给出具体例子。',
+  socratic: '当前模式【启发追问】：先简要点破关键线索，再提出 1-2 个由浅入深的苏格拉底式问题引导用户自己推导。',
+  quiz: '当前模式【即时出题】：围绕当前卡片设计 1-2 道高质量自测题（概念辨析或场景应用），等待作答并准备解析。',
+  reasoner: '当前模式【深度推理 Reasoner】：从第一性原理出发做严谨链路推导、边界条件分析与反例检验。',
+};
+
+function truncateText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars)}\n...（已按上下文预算截断，共 ${text.length} 字符）`;
+}
+
+export interface ReferenceContextItem {
+  id?: string;
+  name?: string;
+  filename?: string;
+  ext: string;
+  size?: number;
+  sizeBytes?: number;
+  source?: 'uploaded' | 'linked' | 'web';
+  sourceKind?: 'webpage' | 'llms-txt' | 'github';
+  sourceUrl?: string;
+  enabled?: boolean;
+}
+
+function buildCardContextBlock(params: {
+  card: KnowledgeCard;
+  mode: AgentChatRequest['mode'];
+  widgetTelemetry?: Record<string, unknown>;
+  videoTimestampSec?: number;
+  visionDescription?: string | null;
+  hasAttachedFrame?: boolean;
+  nativePrimaryVisionUsed?: boolean;
+  referenceFiles?: ReferenceContextItem[];
+  strictGrounding?: boolean;
+  activeSkill?: LearningSkillDefinition | null;
+  mentionedRefNames?: string[];
+  mentionedStickies?: StickyNote[];
+  interruptedPreviousText?: string;
+}): string {
+  const {
+    card,
+    mode,
+    widgetTelemetry,
+    videoTimestampSec,
+    visionDescription,
+    hasAttachedFrame,
+    nativePrimaryVisionUsed,
+    referenceFiles,
+    strictGrounding,
+    activeSkill,
+    mentionedRefNames,
+    mentionedStickies,
+    interruptedPreviousText,
+  } = params;
+  const parts: string[] = [];
+
+  parts.push(`## 当前学习模式\n${MODE_INSTRUCTIONS[mode]}`);
+
+  if (activeSkill && activeSkill.promptTemplate.trim()) {
+    parts.push(
+      `[激活学习技能 ${activeSkill.command} · ${activeSkill.name}]\n${activeSkill.promptTemplate.trim()}`,
+    );
+  }
+
+  const contentPreview =
+    card.renderKind === 'interactive-html'
+      ? `（该卡片为交互式 HTML 活沙盒组件，摘要：${card.summary}；源码片段：\n${truncateText(card.content, 1800)}）`
+      : truncateText(card.content, 6000);
+
+  parts.push(
+    [
+      '## 当前知识卡片（Active Card）',
+      `- ID: ${card.id}`,
+      `- 标题: ${card.title}`,
+      `- 标签: ${card.tag} | 类型: ${card.renderKind} | 预计时长: ${card.estimatedMinutes} 分钟 | FSRS 已复习: ${card.fsrs.reps} 次 (遗忘 ${card.fsrs.lapses} 次)`,
+      `- 摘要: ${card.summary}`,
+      `- 正文内容:\n${contentPreview}`,
+    ].join('\n'),
+  );
+
+  if (card.highlights && card.highlights.length > 0) {
+    const hlLines = card.highlights.slice(-10).map((h) => `- [${h.color}] ${h.text}`);
+    parts.push(`## 用户荧光笔划重点\n${hlLines.join('\n')}`);
+  }
+
+  if (widgetTelemetry && Object.keys(widgetTelemetry).length > 0) {
+    parts.push(
+      `## 活沙盒实时遥测（Live Widget Telemetry）\n\`\`\`json\n${JSON.stringify(widgetTelemetry, null, 2)}\n\`\`\``,
+    );
+  }
+
+  if (videoTimestampSec !== undefined && !Number.isNaN(videoTimestampSec)) {
+    parts.push(`## 当前视频播放位置\n时间点：${formatTimeLabel(videoTimestampSec)} (${Math.floor(videoTimestampSec)}s)`);
+    const excerpt = extractVideoTranscriptWindow(card, videoTimestampSec, 120);
+    if (excerpt) {
+      parts.push(`## 视频前后 ±120s 字幕片段\n${truncateText(excerpt, 3500)}`);
+    }
+  }
+
+  if (card.videoMeta?.notes && card.videoMeta.notes.length > 0) {
+    const recentNotes = card.videoMeta.notes
+      .slice(0, 12)
+      .map((n) => `- [${n.timeLabel}] ${n.title}: ${n.summary}`);
+    parts.push(`## 已有视频时间轴重点笔记\n${recentNotes.join('\n')}`);
+  }
+
+  if (visionDescription) {
+    parts.push(`## Vision Bridge 画面转述结果\n${visionDescription}`);
+  } else if (nativePrimaryVisionUsed) {
+    parts.push(
+      '## 视频单帧画面已原生注入\n当前视频单帧截图已直接随用户消息传入你的多模态视觉输入，请直接读取图中的公式、代码、图表与字幕并结合当前卡片作答！',
+    );
+  } else if (hasAttachedFrame) {
+    parts.push(
+      '## 视频截图附注\n用户截取了当前视频单帧画面，但主模型未启用原生视觉且 Vision Slot 尚未配置；请结合当前时间戳字幕与卡片知识作答，并提示可在设置中启用支持看图的主模型或视觉槽位。',
+    );
+  }
+
+  if (referenceFiles && referenceFiles.length > 0) {
+    const refLines = referenceFiles.slice(0, 40).map((f) => {
+      const displayName = f.name || f.filename || f.id || 'reference';
+      const bytes = f.size ?? f.sizeBytes ?? 0;
+      const sizeStr =
+        bytes >= 1024 * 1024
+          ? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+          : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+      const sourceLabel =
+        f.source === 'linked'
+          ? '本地直连·零拷贝'
+          : f.source === 'web'
+            ? f.sourceKind === 'github'
+              ? 'GitHub 快照'
+              : f.sourceKind === 'llms-txt'
+                ? 'llms.txt 文档'
+                : '网页快照'
+            : '已上传';
+      return `- "${displayName}" (${f.ext || 'file'}, ${sizeStr}, ${sourceLabel})`;
+    });
+    const extraCount = referenceFiles.length > 40 ? `\n（其余 ${referenceFiles.length - 40} 份可调用 list_reference_files 查看）` : '';
+    parts.push(
+      `## 当前插件已启用的参考资料（跨来源检索请调用 search_library，精读单文件先 inspect_reference_file(refName, mode="toc")）\n${refLines.join('\n')}${extraCount}`,
+    );
+  }
+
+  if (strictGrounding) {
+    parts.push(
+      [
+        '## [NotebookLM 严格资料库溯源模式 · Strict Grounding]',
+        '1. **必须先调用 `search_library`**（或 `inspect_reference_file`）在上方「已启用的参考资料」中检索真实依据，严禁脱离资料库凭空编造事实。',
+        '2. **每个核心论断都必须附带行内编号引用**，格式严格为 **`[1: 来源文件名 · 位置]`**（例如 `[1: handbook.pdf · Page 12]`），编号与 `search_library` 返回的引用编号对应。',
+        '3. 如果已勾选的参考资料中**找不到直接依据**，请诚实明确告知：「当前勾选的资料库中未找到支持该结论的直接依据」，并列出你实际检索过的来源名称。',
+      ].join('\n'),
+    );
+  }
+
+  if (mentionedRefNames && mentionedRefNames.length > 0) {
+    const listed = mentionedRefNames.map((name) => `- "${name}"`).join('\n');
+    parts.push(
+      `## 用户通过 @ 显式点名的参考资料\n${listed}\n请优先调用 \`inspect_reference_file(refName, mode="toc"|"search"|"chunk")\` 精准查阅上述资料原文后作答！`,
+    );
+  }
+
+  if (mentionedStickies && mentionedStickies.length > 0) {
+    const stickyLines = mentionedStickies.map(
+      (s) => `- 【${s.title}】${s.pinned ? '[已置顶] ' : ''}${s.text.trim()}`,
+    );
+    parts.push(`## 用户通过 @ 显式引用的手账便签\n${stickyLines.join('\n')}`);
+  }
+
+  if (interruptedPreviousText && interruptedPreviousText.trim()) {
+    parts.push(
+      `[用户中途打断了你刚才的这段回答，请立刻顺着用户最新的插话调整方向，不要重复已说完的部分]\n${interruptedPreviousText.trim().slice(-800)}`,
+    );
+  }
+
+  return parts.join('\n\n');
+}
+
+function buildCompareContextBlock(compareCard: KnowledgeCard | null | undefined): string {
+  if (!compareCard) return '';
+  const body =
+    compareCard.renderKind === 'interactive-html'
+      ? `（交互式 HTML 组件，摘要：${compareCard.summary}）`
+      : truncateText(compareCard.content, 3000);
+  return [
+    '## 拖入对比的知识卡片（Compare Card）',
+    `- ID: ${compareCard.id}`,
+    `- 标题: ${compareCard.title}`,
+    `- 标签: ${compareCard.tag} | 类型: ${compareCard.renderKind}`,
+    `- 摘要: ${compareCard.summary}`,
+    `- 内容:\n${body}`,
+  ].join('\n');
+}
+
+function buildExtractiveCompactionSummary(olderMessages: ChatMessage[]): string {
+  const userPoints: string[] = [];
+  const assistantPoints: string[] = [];
+
+  for (const msg of olderMessages) {
+    const clean = msg.content.replace(/\s+/g, ' ').trim();
+    if (!clean) continue;
+    const snippet = clean.length > 110 ? `${clean.slice(0, 110)}…` : clean;
+    if (msg.role === 'user') {
+      userPoints.push(`- 提问：${snippet}`);
+    } else {
+      assistantPoints.push(`- 结论：${snippet}`);
+    }
+  }
+
+  return [
+    `[上下文交接摘要 · 已折叠较早 ${olderMessages.length} 条对话]`,
+    '已讨论问题：',
+    ...(userPoints.slice(-5).length > 0 ? userPoints.slice(-5) : ['- （无）']),
+    '核心要点沉淀：',
+    ...(assistantPoints.slice(-5).length > 0 ? assistantPoints.slice(-5) : ['- （无）']),
+  ].join('\n');
+}
+
+async function compactHistoryMessages(
+  settings: AppSettings,
+  olderMessages: ChatMessage[],
+  allowRemoteLlm: boolean,
+): Promise<{ summary: string; strategy: 'llm' | 'extractive' }> {
+  if (allowRemoteLlm) {
+    const resolved = resolveLanguageModel(settings, 'primary');
+    if (resolved) {
+      try {
+        const transcript = olderMessages
+          .map((m) => `${m.role === 'user' ? '学习者' : '导师'}: ${truncateText(m.content, 500)}`)
+          .join('\n');
+        const res = await generateText({
+          model: resolved.model,
+          system:
+            '你是上下文压缩器（Context Compactor）。请将以下较早的学习对话折叠成简洁的状态交接摘要（保留已掌握概念、关键公式/参数、未决问题和对比过的卡片），不超过 280 字。',
+          prompt: transcript,
+          maxTokens: 380,
+          abortSignal: AbortSignal.timeout(12_000),
+        });
+        const text = res.text.trim();
+        if (text) {
+          return {
+            summary: `[上下文交接摘要 · LLM 压缩 ${olderMessages.length} 条对话]\n${text}`,
+            strategy: 'llm',
+          };
+        }
+      } catch {
+        // Fall through cleanly to deterministic extractive compaction
+      }
+    }
+  }
+
+  return {
+    summary: buildExtractiveCompactionSummary(olderMessages),
+    strategy: 'extractive',
+  };
+}
+
+export interface BuildContextInput {
+  settings: AppSettings;
+  plugin: KnowledgePluginManifest;
+  card: KnowledgeCard;
+  compareCard?: KnowledgeCard | null;
+  history: ChatMessage[];
+  userMessage: string;
+  mode: AgentChatRequest['mode'];
+  widgetTelemetry?: Record<string, unknown>;
+  videoTimestampSec?: number;
+  visionDescription?: string | null;
+  hasAttachedFrame?: boolean;
+  nativePrimaryVisionUsed?: boolean;
+  referenceFiles?: ReferenceContextItem[];
+  strictGrounding?: boolean;
+  activeSkill?: LearningSkillDefinition | null;
+  mentionedRefNames?: string[];
+  mentionedStickies?: StickyNote[];
+  interruptedPreviousText?: string;
+  allowRemoteCompaction?: boolean;
+  onTrace?: (event: HarnessTraceEvent) => void | Promise<void>;
+}
+
+export interface BuiltContextResult {
+  systemPrefix: string;
+  messages: CoreMessage[];
+  budget: ContextBudgetSnapshot;
+  compactionSummary: string | null;
+  compactionTrace: HarnessTraceEvent | null;
+  transcriptExcerpt: string | null;
+}
+
+const KEEP_RECENT_MESSAGES = 4;
+const COMPACTION_MIN_HISTORY = 6;
+
+export class ContextEngine {
+  async buildContext(input: BuildContextInput): Promise<BuiltContextResult> {
+    const {
+      settings,
+      plugin,
+      card,
+      compareCard,
+      history,
+      userMessage,
+      mode,
+      widgetTelemetry,
+      videoTimestampSec,
+      visionDescription,
+      hasAttachedFrame,
+      nativePrimaryVisionUsed,
+      referenceFiles,
+      strictGrounding,
+      activeSkill,
+      mentionedRefNames,
+      mentionedStickies,
+      interruptedPreviousText,
+      allowRemoteCompaction = true,
+      onTrace,
+    } = input;
+
+    // 1. Stable cacheable prefix (DeepSeek Context Caching friendly)
+    const systemPrefix = buildStableSystemPrefix(plugin);
+    const cachePrefixStable = systemPrefix.length > 0;
+
+    // 2. Dynamic per-turn context blocks
+    const transcriptExcerpt = extractVideoTranscriptWindow(card, videoTimestampSec, 120);
+    const cardBlock = buildCardContextBlock({
+      card,
+      mode,
+      widgetTelemetry,
+      videoTimestampSec,
+      visionDescription,
+      hasAttachedFrame,
+      nativePrimaryVisionUsed,
+      referenceFiles,
+      strictGrounding,
+      activeSkill,
+      mentionedRefNames,
+      mentionedStickies,
+      interruptedPreviousText,
+    });
+    const compareBlock = buildCompareContextBlock(compareCard);
+
+    const systemTokens = estimateTokens(systemPrefix);
+    const cardTokens = estimateTokens(cardBlock);
+    const compareTokens = estimateTokens(compareBlock);
+    const userMsgTokens = estimateTokens(userMessage);
+
+    const maxTokens = Math.max(512, settings.maxContextTokens || 64_000);
+    const thresholdPct = Math.max(10, Math.min(99, settings.compactionThresholdPct || 75));
+
+    const computeHistoryTokens = (msgs: ChatMessage[], extraSummary?: string | null): number => {
+      let sum = userMsgTokens;
+      if (extraSummary) {
+        sum += estimateTokens(extraSummary);
+      }
+      for (const m of msgs) {
+        sum += estimateTokens(m.content) + 4;
+      }
+      return sum;
+    };
+
+    const initialHistoryTokens = computeHistoryTokens(history);
+    const initialTotalTokens = systemTokens + cardTokens + compareTokens + initialHistoryTokens;
+    const initialUsagePct = Number(((initialTotalTokens / maxTokens) * 100).toFixed(1));
+
+    let effectiveHistory = history;
+    let compactionSummary: string | null = null;
+    let compacted = false;
+    let compactionTrace: HarnessTraceEvent | null = null;
+
+    // 3. Automatic Context Compaction when usage exceeds threshold and history has > 6 messages
+    if (initialUsagePct >= thresholdPct && history.length > COMPACTION_MIN_HISTORY) {
+      const splitIdx = Math.max(1, history.length - KEEP_RECENT_MESSAGES);
+      const olderMessages = history.slice(0, splitIdx);
+      const recentMessages = history.slice(splitIdx);
+
+      const { summary, strategy } = await compactHistoryMessages(
+        settings,
+        olderMessages,
+        allowRemoteCompaction,
+      );
+
+      compactionSummary = summary;
+      effectiveHistory = recentMessages;
+      compacted = true;
+
+      const afterHistoryTokens = computeHistoryTokens(effectiveHistory, compactionSummary);
+      const afterTotalTokens = systemTokens + cardTokens + compareTokens + afterHistoryTokens;
+      const afterUsagePct = Number(((afterTotalTokens / maxTokens) * 100).toFixed(1));
+
+      compactionTrace = {
+        id: `trace-compact-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: new Date().toISOString(),
+        type: 'compaction',
+        summary: `触发自动上下文压缩（${strategy === 'llm' ? 'LLM 摘要' : '确定性抽取'}）：折叠 ${olderMessages.length} 条历史，占用 ${initialUsagePct}% → ${afterUsagePct}%`,
+        detail: {
+          strategy,
+          foldedMessages: olderMessages.length,
+          keptMessages: recentMessages.length,
+          beforeTokens: initialTotalTokens,
+          afterTokens: afterTotalTokens,
+          beforeUsagePct: initialUsagePct,
+          afterUsagePct,
+          thresholdPct,
+        },
+      };
+
+      if (onTrace) {
+        await onTrace(compactionTrace);
+      }
+    }
+
+    const historyTokens = computeHistoryTokens(effectiveHistory, compactionSummary);
+    const totalTokens = systemTokens + cardTokens + compareTokens + historyTokens;
+    const usagePct = Number(Math.min(100, (totalTokens / maxTokens) * 100).toFixed(1));
+
+    const budget: ContextBudgetSnapshot = {
+      systemTokens,
+      cardTokens,
+      compareTokens,
+      historyTokens,
+      totalTokens,
+      maxTokens,
+      usagePct,
+      compacted,
+      cachePrefixStable,
+    };
+
+    // 4. Assemble CoreMessage[] preserving stable system prefix in `system`
+    const messages: CoreMessage[] = [];
+
+    const contextHeader = [cardBlock, compareBlock, compactionSummary].filter(Boolean).join('\n\n');
+    if (contextHeader) {
+      messages.push({
+        role: 'user',
+        content: `[学习工作台上下文注入]\n\n${contextHeader}`,
+      });
+      messages.push({
+        role: 'assistant',
+        content: '已载入当前知识卡片、组件遥测与学习上下文，请直接提问。',
+      });
+    }
+
+    for (const msg of effectiveHistory) {
+      messages.push({
+        role: msg.role,
+        content: msg.content,
+      });
+    }
+
+    messages.push({
+      role: 'user',
+      content: userMessage,
+    });
+
+    return {
+      systemPrefix,
+      messages,
+      budget,
+      compactionSummary,
+      compactionTrace,
+      transcriptExcerpt,
+    };
+  }
+}
+
+export const contextEngine = new ContextEngine();

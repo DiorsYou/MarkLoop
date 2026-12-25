@@ -1,0 +1,274 @@
+import type { AccentToken, DesktopBridge } from '@learning-os/shared';
+
+interface DocumentPictureInPictureApi {
+  requestWindow: (options?: { width?: number; height?: number }) => Promise<Window>;
+  window?: Window | null;
+}
+
+declare global {
+  interface Window {
+    learningOSDesktop?: DesktopBridge;
+    documentPictureInPicture?: DocumentPictureInPictureApi;
+  }
+}
+
+const ACCENT_BG_MAP: Record<AccentToken, string> = {
+  paper: '#FAF6EC',
+  cream: '#FDF0C4',
+  mint: '#D4F3E4',
+  sky: '#D4ECFD',
+  lilac: '#E8DDFD',
+  coral: '#FCDFD8',
+};
+
+const openPopupWindows = new Map<string, Window>();
+
+function renderMangaStickyIntoWindow(
+  targetWin: Window,
+  sticky: { id: string; title: string; text: string; accent: AccentToken },
+  badgeLabel: string,
+): void {
+  const doc = targetWin.document;
+  const bg = ACCENT_BG_MAP[sticky.accent] ?? ACCENT_BG_MAP.cream;
+  const titleText = sticky.title?.trim() || '手账便签';
+  const bodyText = sticky.text?.trim() || '（空白便签）';
+
+  doc.title = `${titleText} · 圈圈划划`;
+
+  // Clear existing body/head safely
+  if (doc.head) {
+    doc.head.textContent = '';
+  }
+  if (doc.body) {
+    doc.body.textContent = '';
+  }
+
+  const metaCharset = doc.createElement('meta');
+  metaCharset.setAttribute('charset', 'UTF-8');
+  doc.head.appendChild(metaCharset);
+
+  const style = doc.createElement('style');
+  style.textContent = `
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background-color: ${bg};
+      background-image: radial-gradient(rgba(30, 29, 27, 0.13) 1.2px, transparent 1.2px);
+      background-size: 16px 16px;
+      color: #1E1D1B;
+      font-family: "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+    }
+    .frame {
+      height: 100%;
+      width: 100%;
+      border: 3px solid #1E1D1B;
+      display: flex;
+      flex-direction: column;
+      padding: 10px 12px 12px;
+      gap: 8px;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 6px;
+      border-bottom: 2px dashed rgba(30, 29, 27, 0.35);
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: #FFFDF8;
+      border: 2px solid #1E1D1B;
+      border-radius: 7px;
+      padding: 2px 7px;
+      font-size: 11px;
+      font-weight: 900;
+      box-shadow: 2px 2px 0 #1E1D1B;
+    }
+    .close-btn {
+      background: #FFFDF8;
+      color: #1E1D1B;
+      border: 2px solid #1E1D1B;
+      border-radius: 7px;
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 900;
+      cursor: pointer;
+      box-shadow: 2px 2px 0 #1E1D1B;
+    }
+    .close-btn:hover {
+      background: #FCDFD8;
+    }
+    .title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 900;
+      line-height: 1.3;
+      letter-spacing: -0.02em;
+      word-break: break-word;
+    }
+    .body {
+      flex: 1;
+      overflow-y: auto;
+      margin: 0;
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1.62;
+      white-space: pre-wrap;
+      word-break: break-word;
+      padding-right: 4px;
+    }
+  `;
+  doc.head.appendChild(style);
+
+  const frame = doc.createElement('div');
+  frame.className = 'frame';
+
+  const topbar = doc.createElement('div');
+  topbar.className = 'topbar';
+
+  const badge = doc.createElement('span');
+  badge.className = 'badge';
+  badge.textContent = badgeLabel;
+
+  const closeBtn = doc.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'close-btn';
+  closeBtn.textContent = '关闭';
+  closeBtn.addEventListener('click', () => {
+    targetWin.close();
+  });
+
+  topbar.appendChild(badge);
+  topbar.appendChild(closeBtn);
+
+  const heading = doc.createElement('h1');
+  heading.className = 'title';
+  heading.textContent = titleText;
+
+  const body = doc.createElement('div');
+  body.className = 'body';
+  body.textContent = bodyText;
+
+  frame.appendChild(topbar);
+  frame.appendChild(heading);
+  frame.appendChild(body);
+  doc.body.appendChild(frame);
+}
+
+export function getDesktopBridge(): DesktopBridge | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = window.learningOSDesktop;
+  if (!bridge || !bridge.isDesktop) return null;
+  return bridge;
+}
+
+export function isDesktopApp(): boolean {
+  return getDesktopBridge() !== null;
+}
+
+export function getDesktopPlatform(): string | null {
+  return getDesktopBridge()?.platform ?? null;
+}
+
+export function getFloatStickyLabel(): string {
+  if (isDesktopApp()) return '钉在桌面';
+  if (typeof window !== 'undefined' && 'documentPictureInPicture' in window) {
+    return '钉在桌面';
+  }
+  return '悬浮置顶';
+}
+
+export async function pickDesktopFiles(): Promise<string[]> {
+  const bridge = getDesktopBridge();
+  if (!bridge) return [];
+  try {
+    const picked = await bridge.pickFiles();
+    return Array.isArray(picked)
+      ? picked.filter((p): p is string => typeof p === 'string' && p.length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function pickDesktopFolder(): Promise<string | null> {
+  const bridge = getDesktopBridge();
+  if (!bridge) return null;
+  try {
+    const picked = await bridge.pickFolder();
+    return typeof picked === 'string' && picked.length > 0 ? picked : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function revealDesktopPath(localPath: string): Promise<void> {
+  const bridge = getDesktopBridge();
+  if (!bridge || !localPath) return;
+  try {
+    await bridge.revealInExplorer(localPath);
+  } catch {
+    // Ignore shell reveal errors cleanly
+  }
+}
+
+export async function floatDesktopSticky(sticky: {
+  id: string;
+  title: string;
+  text: string;
+  accent: AccentToken;
+}): Promise<boolean> {
+  // 1. Native Electron always-on-top mini window
+  const bridge = getDesktopBridge();
+  if (bridge && typeof bridge.floatSticky === 'function') {
+    try {
+      await bridge.floatSticky(sticky);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  if (typeof window === 'undefined') return false;
+
+  // 2. Chrome / Edge 116+ Document Picture-in-Picture (true OS-level always-on-top floating window!)
+  if (window.documentPictureInPicture && typeof window.documentPictureInPicture.requestWindow === 'function') {
+    try {
+      const pipWin = await window.documentPictureInPicture.requestWindow({
+        width: 320,
+        height: 250,
+      });
+      renderMangaStickyIntoWindow(pipWin, sticky, '置顶便签 · Always on Top');
+      return true;
+    } catch {
+      // Fall through to popup window fallback
+    }
+  }
+
+  // 3. Clean fallback popup window for browsers without Document PiP
+  try {
+    const existing = openPopupWindows.get(sticky.id);
+    if (existing && !existing.closed) {
+      renderMangaStickyIntoWindow(existing, sticky, '悬浮便签');
+      existing.focus();
+      return true;
+    }
+    const safeName = `sticky_${sticky.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+    const popup = window.open('', safeName, 'width=320,height=250,resizable=yes');
+    if (!popup) return false;
+    openPopupWindows.set(sticky.id, popup);
+    renderMangaStickyIntoWindow(popup, sticky, '悬浮便签');
+    popup.focus();
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -1,0 +1,830 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  DndContext,
+  DragOverlay,
+  PointerSensor,
+  TouchSensor,
+  pointerWithin,
+  rectIntersection,
+  useDroppable,
+  useSensor,
+  useSensors,
+  type CollisionDetection,
+  type DragEndEvent,
+  type DragStartEvent,
+} from '@dnd-kit/core';
+import type { KnowledgeCard } from '@learning-os/shared';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  ArrowLeft,
+  BookOpen,
+  ChevronRight,
+  ChevronUp,
+  LayoutGrid,
+  Link2,
+  MessageSquare,
+  PanelRightOpen,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import { useOSStore } from '../../store/useOSStore';
+import { PluginIcon } from '../icons/PluginIcons';
+import { AgentPane } from './AgentPane';
+import {
+  getFootprint,
+  reorderByTargetSlot,
+  rotateBentoSpan,
+} from './backpack';
+import { BentoCardWall } from './BentoCardWall';
+import { KnowledgeSurface } from './KnowledgeSurface';
+
+const tacticalCollisionDetection: CollisionDetection = (args) => {
+  const pointerCollisions = pointerWithin(args);
+  if (pointerCollisions.length > 0) {
+    return pointerCollisions;
+  }
+  return rectIntersection(args);
+};
+
+const SPLITS_STORAGE_KEY = 'learningos:workbench-splits-v1';
+
+interface WorkbenchSplits {
+  knowledgePct: number;
+  agentPct: number;
+  bentoPct: number;
+  bentoCollapsed: boolean;
+}
+
+const DEFAULT_SPLITS: WorkbenchSplits = {
+  knowledgePct: 38,
+  agentPct: 30,
+  bentoPct: 32,
+  bentoCollapsed: false,
+};
+
+const MIN_KNOWLEDGE_PCT = 20;
+const MIN_AGENT_PCT = 20;
+const MIN_BENTO_PCT = 18;
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(Math.max(value, min), max);
+}
+
+function normalizeSplits(input: Partial<WorkbenchSplits>): WorkbenchSplits {
+  const kRaw = typeof input.knowledgePct === 'number' && Number.isFinite(input.knowledgePct)
+    ? input.knowledgePct
+    : DEFAULT_SPLITS.knowledgePct;
+  const aRaw = typeof input.agentPct === 'number' && Number.isFinite(input.agentPct)
+    ? input.agentPct
+    : DEFAULT_SPLITS.agentPct;
+  const bRaw = typeof input.bentoPct === 'number' && Number.isFinite(input.bentoPct)
+    ? input.bentoPct
+    : DEFAULT_SPLITS.bentoPct;
+
+  const total = kRaw + aRaw + bRaw;
+  if (total <= 0) return { ...DEFAULT_SPLITS };
+
+  let k = (kRaw / total) * 100;
+  let a = (aRaw / total) * 100;
+  let b = (bRaw / total) * 100;
+
+  k = clamp(k, MIN_KNOWLEDGE_PCT, 100 - MIN_AGENT_PCT - MIN_BENTO_PCT);
+  b = clamp(b, MIN_BENTO_PCT, 100 - k - MIN_AGENT_PCT);
+  a = Math.max(MIN_AGENT_PCT, 100 - k - b);
+
+  // Re-normalize to exact 100
+  const sum = k + a + b;
+  return {
+    knowledgePct: Number(((k / sum) * 100).toFixed(2)),
+    agentPct: Number(((a / sum) * 100).toFixed(2)),
+    bentoPct: Number(((b / sum) * 100).toFixed(2)),
+    bentoCollapsed: Boolean(input.bentoCollapsed),
+  };
+}
+
+function loadSavedSplits(): WorkbenchSplits {
+  if (typeof window === 'undefined') return { ...DEFAULT_SPLITS };
+  try {
+    const raw = window.localStorage.getItem(SPLITS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_SPLITS };
+    const parsed = JSON.parse(raw) as Partial<WorkbenchSplits>;
+    return normalizeSplits(parsed);
+  } catch {
+    return { ...DEFAULT_SPLITS };
+  }
+}
+
+function saveSplits(splits: WorkbenchSplits): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SPLITS_STORAGE_KEY, JSON.stringify(splits));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function DroppableKnowledgePane({
+  children,
+  isDraggingAny,
+  flexWeight,
+}: {
+  children: (isOver: boolean) => React.ReactNode;
+  isDraggingAny: boolean;
+  flexWeight: number;
+}) {
+  const { setNodeRef, isOver } = useDroppable({ id: 'drop-knowledge' });
+  return (
+    <div
+      ref={setNodeRef}
+      style={{ flex: `${flexWeight} 1 0%`, minWidth: '250px' }}
+      className={`min-w-0 flex flex-col overflow-hidden relative transition-shadow ${
+        isDraggingAny && !isOver ? 'ring-1 ring-inset ring-dashed ring-current/35' : ''
+      }`}
+    >
+      {children(isOver)}
+    </div>
+  );
+}
+
+function DroppableAgentPane({
+  children,
+  isDraggingAny,
+  flexWeight,
+}: {
+  children: (isOver: boolean) => React.ReactNode;
+  isDraggingAny: boolean;
+  flexWeight: number;
+}) {
+  const { setNodeRef, isOver } = useDroppable({ id: 'drop-agent' });
+  return (
+    <div
+      ref={setNodeRef}
+      style={{ flex: `${flexWeight} 1 0%`, minWidth: '250px' }}
+      className={`min-w-0 flex flex-col overflow-hidden relative transition-shadow ${
+        isDraggingAny && !isOver ? 'ring-1 ring-inset ring-dashed ring-current/35' : ''
+      }`}
+    >
+      {children(isOver)}
+    </div>
+  );
+}
+
+export function StudyWorkbench() {
+  const plugins = useOSStore((s) => s.plugins);
+  const activePluginId = useOSStore((s) => s.activePluginId);
+  const activeCardId = useOSStore((s) => s.activeCardId);
+  const compareCardId = useOSStore((s) => s.compareCardId);
+  const streamingCardId = useOSStore((s) => s.streamingCardId);
+  const goHome = useOSStore((s) => s.goHome);
+  const selectCard = useOSStore((s) => s.selectCard);
+  const setCompareCard = useOSStore((s) => s.setCompareCard);
+  const sendAgentMessage = useOSStore((s) => s.sendAgentMessage);
+  const updateCard = useOSStore((s) => s.updateCard);
+  const reorderCards = useOSStore((s) => s.reorderCards);
+
+  const [draggingCard, setDraggingCard] = useState<KnowledgeCard | null>(null);
+  const [mobileView, setMobileView] = useState<'wall' | 'study'>('study');
+  const [mobileAgentOpen, setMobileAgentOpen] = useState(false);
+
+  // Resizable 3-column desktop split state
+  const desktopRowRef = useRef<HTMLDivElement | null>(null);
+  const [splits, setSplits] = useState<WorkbenchSplits>(() => loadSavedSplits());
+  const [activeSplitter, setActiveSplitter] = useState<'spine' | 'gutter' | null>(null);
+
+  const splitsRef = useRef(splits);
+  splitsRef.current = splits;
+
+  useEffect(() => {
+    saveSplits(splits);
+  }, [splits]);
+
+  const resetSplits = useCallback(() => {
+    setSplits({ ...DEFAULT_SPLITS });
+  }, []);
+
+  const toggleBentoCollapsed = useCallback(() => {
+    setSplits((prev) => ({ ...prev, bentoCollapsed: !prev.bentoCollapsed }));
+  }, []);
+
+  const startSplitterDrag = useCallback(
+    (which: 'spine' | 'gutter', e: React.PointerEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      const rowWidth = Math.max(
+        desktopRowRef.current?.getBoundingClientRect().width ?? window.innerWidth,
+        640
+      );
+      const startX = e.clientX;
+      const snapshot = splitsRef.current;
+
+      setActiveSplitter(which);
+
+      const handlePointerMove = (moveEvent: PointerEvent) => {
+        const deltaPct = ((moveEvent.clientX - startX) / rowWidth) * 100;
+
+        if (which === 'spine') {
+          const totalKA = snapshot.knowledgePct + snapshot.agentPct;
+          if (snapshot.bentoCollapsed) {
+            const scaledDelta = deltaPct * (totalKA / 100);
+            const minPane = totalKA * 0.22;
+            const nextK = clamp(
+              snapshot.knowledgePct + scaledDelta,
+              minPane,
+              totalKA - minPane
+            );
+            const nextA = totalKA - nextK;
+            setSplits((prev) => ({
+              ...prev,
+              knowledgePct: Number(nextK.toFixed(2)),
+              agentPct: Number(nextA.toFixed(2)),
+            }));
+          } else {
+            const nextK = clamp(
+              snapshot.knowledgePct + deltaPct,
+              MIN_KNOWLEDGE_PCT,
+              totalKA - MIN_AGENT_PCT
+            );
+            const nextA = totalKA - nextK;
+            setSplits((prev) => ({
+              ...prev,
+              knowledgePct: Number(nextK.toFixed(2)),
+              agentPct: Number(nextA.toFixed(2)),
+            }));
+          }
+        } else {
+          // Gutter between Agent Pane and Bento Card Wall
+          const totalAB = snapshot.agentPct + snapshot.bentoPct;
+          const nextA = clamp(
+            snapshot.agentPct + deltaPct,
+            MIN_AGENT_PCT,
+            totalAB - MIN_BENTO_PCT
+          );
+          const nextB = totalAB - nextA;
+          setSplits((prev) => ({
+            ...prev,
+            agentPct: Number(nextA.toFixed(2)),
+            bentoPct: Number(nextB.toFixed(2)),
+          }));
+        }
+      };
+
+      const handlePointerUp = () => {
+        setActiveSplitter(null);
+        window.removeEventListener('pointermove', handlePointerMove);
+        window.removeEventListener('pointerup', handlePointerUp);
+        window.removeEventListener('pointercancel', handlePointerUp);
+      };
+
+      window.addEventListener('pointermove', handlePointerMove);
+      window.addEventListener('pointerup', handlePointerUp);
+      window.addEventListener('pointercancel', handlePointerUp);
+    },
+    []
+  );
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 180, tolerance: 6 } })
+  );
+
+  const activePlugin = useMemo(() => {
+    if (!plugins.length) return null;
+    return plugins.find((p) => p.id === activePluginId) ?? plugins[0];
+  }, [plugins, activePluginId]);
+
+  const activeCard = useMemo(() => {
+    if (!activePlugin || activePlugin.cards.length === 0) return null;
+    return activePlugin.cards.find((c) => c.id === activeCardId) ?? activePlugin.cards[0];
+  }, [activePlugin, activeCardId]);
+
+  const compareCard = useMemo(() => {
+    if (!activePlugin || !compareCardId) return null;
+    return activePlugin.cards.find((c) => c.id === compareCardId) ?? null;
+  }, [activePlugin, compareCardId]);
+
+  // Tactical Backpack: press 'R' while dragging a card to rotate wide (2×1) <-> tall (1×2) live!
+  useEffect(() => {
+    if (!draggingCard || !activePlugin) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'r' && e.key !== 'R') return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      e.preventDefault();
+      const nextSpan = rotateBentoSpan(draggingCard.bentoSpan);
+      setDraggingCard((prev) => (prev ? { ...prev, bentoSpan: nextSpan } : prev));
+      void updateCard(activePlugin.id, draggingCard.id, { bentoSpan: nextSpan });
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [draggingCard, activePlugin, updateCard]);
+
+  const triggerCompareWithAgent = (targetCard: KnowledgeCard) => {
+    if (!activeCard) return;
+    if (targetCard.id === activeCard.id) {
+      void sendAgentMessage({
+        message: `请帮我提炼当前卡片《${targetCard.title}》的 3 个核心要点与最容易踩坑的地方。`,
+        mode: 'explain',
+      });
+      return;
+    }
+    setCompareCard(targetCard.id);
+    void sendAgentMessage({
+      message: `请将《${targetCard.title}》与当前精读卡片《${activeCard.title}》进行联动对比：它们的核心联系、关键差异以及在实战中的配合方式是什么？`,
+      mode: 'explain',
+      compareCardId: targetCard.id,
+    });
+  };
+
+  const handleDragStart = (event: DragStartEvent) => {
+    const card = (event.active.data.current as { card?: KnowledgeCard } | undefined)?.card;
+    if (card) {
+      setDraggingCard(card);
+    }
+  };
+
+  const handleDragEnd = (event: DragEndEvent) => {
+    const dragged = (event.active.data.current as { card?: KnowledgeCard } | undefined)?.card;
+    const overId = event.over?.id;
+    setDraggingCard(null);
+
+    if (!dragged || !overId) return;
+
+    if (overId === 'drop-knowledge') {
+      if (compareCardId === dragged.id) {
+        setCompareCard(null);
+      }
+      void selectCard(dragged.id);
+    } else if (overId === 'drop-agent') {
+      triggerCompareWithAgent(dragged);
+    } else if (
+      typeof overId === 'string' &&
+      overId.startsWith('slot:') &&
+      activePlugin
+    ) {
+      const targetCardId = overId.slice(5);
+      if (targetCardId && targetCardId !== dragged.id) {
+        const nextOrderedIds = reorderByTargetSlot(
+          activePlugin.cards,
+          dragged.id,
+          targetCardId
+        );
+        if (nextOrderedIds) {
+          void reorderCards(activePlugin.id, nextOrderedIds);
+        }
+      }
+    }
+  };
+
+  const handleDragCancel = () => {
+    setDraggingCard(null);
+  };
+
+  if (!activePlugin) {
+    return (
+      <div className="flex-1 flex items-center justify-center p-4">
+        <div className="ink-box fill-paper p-6 max-w-sm w-full text-center space-y-3">
+          <div className="text-base font-black">尚未选择知识插件</div>
+          <p className="text-xs font-bold opacity-75">
+            返回学习台桌面挑选一个学科插件，或让 AI 即刻生成新插件。
+          </p>
+          <button
+            type="button"
+            onClick={goHome}
+            className="ink-btn fill-cream px-4 py-2 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            返回学习台桌面
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const leftGroupWeight = splits.knowledgePct + splits.agentPct;
+  const readoutKnowledge = splits.bentoCollapsed
+    ? Math.round((splits.knowledgePct / Math.max(leftGroupWeight, 1)) * 100)
+    : Math.round(splits.knowledgePct);
+  const readoutAgent = splits.bentoCollapsed
+    ? 100 - readoutKnowledge
+    : Math.round(splits.agentPct);
+  const readoutBento = splits.bentoCollapsed
+    ? 0
+    : Math.max(0, 100 - readoutKnowledge - readoutAgent);
+
+  return (
+    <div className="flex-1 flex flex-col min-h-0 h-full">
+      {/* Full-Screen Drag Shield so dragging across iframes never loses pointer events */}
+      {activeSplitter !== null && (
+        <>
+          <div
+            className="fixed inset-0 z-[60] cursor-col-resize select-none"
+            aria-hidden="true"
+          />
+          <div className="pointer-events-none fixed bottom-4 left-1/2 -translate-x-1/2 z-[65] ink-box fill-cream px-3 py-1 text-xs font-black tracking-tight shadow-[3px_3px_0_var(--shadow-ink)]">
+            {splits.bentoCollapsed
+              ? `精读 ${readoutKnowledge}% · Agent ${readoutAgent}%（卡片墙已收起）`
+              : `精读 ${readoutKnowledge}% · Agent ${readoutAgent}% · 卡片墙 ${readoutBento}%`}
+          </div>
+        </>
+      )}
+
+      {/* ================================================================
+          PC / TABLET LANDSCAPE (lg: >= 1024px) — Resizable 3-Column Sketchbook
+          [ Knowledge ] <-- Draggable Comic Spine --> [ Agent ] <-- Gutter --> [ Bento Wall ]
+         ================================================================ */}
+      <DndContext
+        sensors={sensors}
+        collisionDetection={tacticalCollisionDetection}
+        onDragStart={handleDragStart}
+        onDragEnd={handleDragEnd}
+        onDragCancel={handleDragCancel}
+      >
+        <div
+          ref={desktopRowRef}
+          className="hidden lg:flex flex-1 min-h-0 h-full w-full items-stretch"
+        >
+          {/* Left Open Sketchbook: Knowledge Surface + Draggable Comic Spine + Agent Pane */}
+          <section
+            style={{
+              flex: splits.bentoCollapsed ? '1 1 0%' : `${leftGroupWeight} 1 0%`,
+              minWidth: '520px',
+            }}
+            className="ink-box fill-paper flex min-h-0 min-w-0 overflow-hidden"
+          >
+            {activeCard ? (
+              <>
+                {/* Pane 1: Knowledge Surface (drop-knowledge) */}
+                <DroppableKnowledgePane
+                  isDraggingAny={Boolean(draggingCard)}
+                  flexWeight={splits.knowledgePct}
+                >
+                  {(isOver) => (
+                    <KnowledgeSurface
+                      plugin={activePlugin}
+                      card={activeCard}
+                      isDropTarget={isOver && Boolean(draggingCard)}
+                    />
+                  )}
+                </DroppableKnowledgePane>
+
+                {/* Splitter #1: Draggable Double Vertical Comic Book Spine */}
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="拖动调节精读区与 Agent 宽度，双击复位"
+                  title="拖动调节精读区与 Agent 宽度 · 双击复位"
+                  onPointerDown={(e) => startSplitterDrag('spine', e)}
+                  onDoubleClick={resetSplits}
+                  className={`comic-spine shrink-0 cursor-col-resize select-none group flex items-center justify-center transition-all ${
+                    activeSplitter === 'spine'
+                      ? 'ring-2 ring-current brightness-95'
+                      : 'hover:brightness-95'
+                  }`}
+                >
+                  <div
+                    className={`w-[8px] h-12 rounded-full border-[1.5px] border-current flex flex-col items-center justify-center gap-1 transition-all ${
+                      activeSplitter === 'spine'
+                        ? 'fill-cream scale-110 shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                        : 'fill-paper opacity-75 group-hover:opacity-100 group-hover:bg-[var(--fill-cream)]'
+                    }`}
+                  >
+                    <span className="w-1 h-1 rounded-full bg-current" />
+                    <span className="w-1 h-1 rounded-full bg-current" />
+                    <span className="w-1 h-1 rounded-full bg-current" />
+                  </div>
+                </div>
+
+                {/* Pane 2: Agent Tutor Pane (drop-agent) */}
+                <DroppableAgentPane
+                  isDraggingAny={Boolean(draggingCard)}
+                  flexWeight={splits.agentPct}
+                >
+                  {(isOver) => (
+                    <AgentPane
+                      plugin={activePlugin}
+                      activeCard={activeCard}
+                      compareCard={compareCard}
+                      isDropTarget={isOver && Boolean(draggingCard)}
+                    />
+                  )}
+                </DroppableAgentPane>
+              </>
+            ) : (
+              <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-2">
+                <BookOpen className="w-8 h-8 opacity-60" />
+                <div className="text-sm font-black">该插件下还没有知识卡片</div>
+                <p className="text-xs font-bold opacity-70">
+                  点击右侧卡片墙顶部的「充实新卡」立即导入资料或创建第一张卡片！
+                </p>
+              </div>
+            )}
+          </section>
+
+          {/* Splitter #2: Draggable Gutter + 1-Click Collapse/Expand Bento Wall */}
+          {!splits.bentoCollapsed ? (
+            <>
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="拖动调节 Agent 与卡片墙宽度，双击复位"
+                title="拖动调节 Agent 与卡片墙宽度 · 双击复位"
+                onPointerDown={(e) => startSplitterDrag('gutter', e)}
+                onDoubleClick={resetSplits}
+                className="w-[18px] shrink-0 cursor-col-resize select-none group flex flex-col items-center justify-center gap-2 relative"
+              >
+                {/* 1-Click Collapse Right Bento Wall Button */}
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onClick={toggleBentoCollapsed}
+                  title="收起右侧卡片墙（专注双栏精读与对话）"
+                  aria-label="收起卡片墙"
+                  className="w-[18px] h-7 rounded-lg border-[1.5px] border-current fill-paper hover:bg-[var(--fill-cream)] flex items-center justify-center shadow-[1.5px_1.5px_0_var(--shadow-ink)] transition-transform hover:-translate-y-[1px] cursor-pointer"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+
+                {/* Tactile Manga Drag Pill */}
+                <div
+                  className={`w-[8px] h-14 rounded-full border-[1.5px] border-current flex flex-col items-center justify-center gap-1 transition-all ${
+                    activeSplitter === 'gutter'
+                      ? 'fill-sky scale-110 shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                      : 'fill-paper opacity-65 group-hover:opacity-100 group-hover:bg-[var(--fill-cream)]'
+                  }`}
+                >
+                  <span className="w-1 h-1 rounded-full bg-current" />
+                  <span className="w-1 h-1 rounded-full bg-current" />
+                  <span className="w-1 h-1 rounded-full bg-current" />
+                </div>
+              </div>
+
+              {/* Pane 3: Asymmetric Comic-Panel Bento Card Wall */}
+              <aside
+                style={{ flex: `${splits.bentoPct} 1 0%`, minWidth: '240px' }}
+                className="flex flex-col min-h-0 min-w-0 overflow-hidden"
+              >
+                <BentoCardWall
+                  plugin={activePlugin}
+                  activeCardId={activeCard?.id ?? null}
+                  compareCardId={compareCardId}
+                  draggingCardId={draggingCard?.id ?? null}
+                  draggingCardPinned={Boolean(draggingCard?.pinned)}
+                  onSelectCard={(cardId) => void selectCard(cardId)}
+                  onCompareCard={(cardId) => {
+                    const target = activePlugin.cards.find((c) => c.id === cardId);
+                    if (target) triggerCompareWithAgent(target);
+                  }}
+                />
+              </aside>
+            </>
+          ) : (
+            /* Collapsed Bento Wall Expand Rail */
+            <button
+              type="button"
+              onClick={toggleBentoCollapsed}
+              title="展开右侧 Bento 卡片墙"
+              className="ml-2 w-[34px] shrink-0 ink-box fill-cream hover:bg-[var(--fill-mint)] flex flex-col items-center justify-center gap-2 py-3 transition-colors cursor-pointer"
+            >
+              <PanelRightOpen className="w-4 h-4 shrink-0" />
+              <span className="text-[11px] font-black tracking-widest [writing-mode:vertical-rl]">
+                展开卡片墙
+              </span>
+              <span className="px-1 py-0.5 rounded border border-current fill-paper text-[10px] font-black leading-none">
+                {activePlugin.cards.length}
+              </span>
+            </button>
+          )}
+        </div>
+
+        {/* Tilted Inked Mini-Card DragOverlay (shows live tactical footprint + R-to-rotate hint) */}
+        <DragOverlay dropAnimation={{ duration: 180, easing: 'ease-out' }}>
+          {draggingCard ? (
+            <div
+              className={`ink-card fill-${draggingCard.accent} p-2.5 -rotate-2 scale-105 shadow-[6px_6px_0_var(--shadow-ink)] pointer-events-none transition-all ${
+                draggingCard.bentoSpan === 'tall'
+                  ? 'w-[148px] min-h-[168px]'
+                  : draggingCard.bentoSpan === 'feature'
+                    ? 'w-[228px] min-h-[156px]'
+                    : draggingCard.bentoSpan === 'wide'
+                      ? 'w-[236px]'
+                      : 'w-[186px]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1 mb-1">
+                <span className="px-1.5 py-0.5 rounded border border-current fill-paper font-mono text-[10px] font-black">
+                  {getFootprint(draggingCard.bentoSpan).label}
+                </span>
+                <span className="text-[10px] font-black opacity-75">
+                  #{draggingCard.tag || '卡片'} · {draggingCard.estimatedMinutes}m
+                </span>
+              </div>
+              <div className="text-xs font-black leading-snug line-clamp-2">
+                {draggingCard.title}
+              </div>
+              <div className="mt-1.5 pt-1 border-t border-dashed border-current/45 text-[10px] font-extrabold opacity-80">
+                按 R 旋转 · 拖到卡片换位 / 左页精读 / Agent 对比
+              </div>
+            </div>
+          ) : null}
+        </DragOverlay>
+      </DndContext>
+
+      {/* ================================================================
+          MOBILE PORTRAIT (< lg) — Fragmented-Time Two-Screen + Agent Bottom Sheet
+         ================================================================ */}
+      <div className="flex flex-col flex-1 min-h-0 lg:hidden gap-2">
+        {/* Top Mini Sub-Switcher */}
+        <div className="ink-box fill-paper px-2 py-1.5 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <button
+              type="button"
+              onClick={goHome}
+              aria-label="返回桌面"
+              className="ink-btn fill-paper p-1.5 shrink-0 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+            </button>
+            <PluginIcon kind={activePlugin.icon} className="w-6 h-6 shrink-0" />
+            <span className="text-xs font-black truncate">{activePlugin.shortName}</span>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileView('wall')}
+              className={`px-2.5 py-1 rounded-lg border-[1.5px] border-current text-xs font-black inline-flex items-center gap-1 cursor-pointer ${
+                mobileView === 'wall'
+                  ? 'fill-cream shadow-[2px_2px_0_var(--shadow-ink)]'
+                  : 'fill-paper opacity-75'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              卡片墙
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileView('study')}
+              className={`px-2.5 py-1 rounded-lg border-[1.5px] border-current text-xs font-black inline-flex items-center gap-1 cursor-pointer ${
+                mobileView === 'study'
+                  ? 'fill-sky shadow-[2px_2px_0_var(--shadow-ink)]'
+                  : 'fill-paper opacity-75'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              精读页
+            </button>
+          </div>
+        </div>
+
+        {/* Screen A: 2-Column Bento Card Wall */}
+        {mobileView === 'wall' ? (
+          <div className="flex-1 min-h-0 overflow-hidden">
+            <BentoCardWall
+              plugin={activePlugin}
+              activeCardId={activeCard?.id ?? null}
+              compareCardId={compareCardId}
+              mobileLayout
+              onSelectCard={(cardId) => {
+                void selectCard(cardId);
+                setMobileView('study');
+              }}
+              onCompareCard={(cardId) => {
+                const target = activePlugin.cards.find((c) => c.id === cardId);
+                if (target) {
+                  triggerCompareWithAgent(target);
+                  setMobileView('study');
+                  setMobileAgentOpen(true);
+                }
+              }}
+              onOpenAgentMobile={() => {
+                setMobileView('study');
+                setMobileAgentOpen(true);
+              }}
+            />
+          </div>
+        ) : (
+          /* Screen B: Full-Width Knowledge Surface + Floating Agent Bottom Pill */
+          <div className="flex-1 min-h-0 flex flex-col relative">
+            <div className="ink-box fill-paper flex-1 min-h-0 overflow-hidden pb-14">
+              {activeCard ? (
+                <KnowledgeSurface
+                  plugin={activePlugin}
+                  card={activeCard}
+                  onOpenAgentMobile={() => setMobileAgentOpen(true)}
+                />
+              ) : (
+                <div className="p-6 text-center space-y-2">
+                  <div className="text-sm font-black">暂无精读卡片</div>
+                  <button
+                    type="button"
+                    onClick={() => setMobileView('wall')}
+                    className="ink-btn fill-cream px-3 py-1.5 text-xs font-black cursor-pointer"
+                  >
+                    前往卡片墙新建
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Fixed Bottom Pill to Expand Agent Bottom Sheet */}
+            {activeCard && (
+              <div className="fixed bottom-3 left-3 right-3 z-30 lg:hidden">
+                <button
+                  type="button"
+                  onClick={() => setMobileAgentOpen(true)}
+                  className="w-full ink-box fill-cream px-3.5 py-2.5 flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-7 h-7 rounded-full border-2 border-current fill-sky flex items-center justify-center shrink-0">
+                      <MessageSquare className="w-3.5 h-3.5" />
+                    </span>
+                    <div className="text-left min-w-0">
+                      <div className="text-xs font-black flex items-center gap-1.5">
+                        <span className="truncate">{activePlugin.tutorPersona}</span>
+                        {streamingCardId === activeCard.id && (
+                          <span className="px-1.5 py-0.5 rounded-full border border-current fill-mint text-[10px] font-black animate-pulse">
+                            回复中
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] font-bold opacity-75 truncate">
+                        {compareCard
+                          ? `正在联动对比《${compareCard.title}》`
+                          : '点击上拉 Agent 助教 · 提问 / 启发 / 出题'}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border-[1.5px] border-current fill-paper text-[11px] font-black shrink-0">
+                    展开
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {/* Motion Spring-Animated Agent Bottom Sheet */}
+            <AnimatePresence>
+              {mobileAgentOpen && activeCard && (
+                <>
+                  <motion.div
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.18 }}
+                    onClick={() => setMobileAgentOpen(false)}
+                    className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px] lg:hidden"
+                  />
+                  <motion.div
+                    initial={{ y: '100%' }}
+                    animate={{ y: 0 }}
+                    exit={{ y: '100%' }}
+                    transition={{ type: 'spring', damping: 28, stiffness: 320 }}
+                    className="fixed inset-x-0 bottom-0 z-50 h-[76vh] max-h-[640px] px-2 pb-2 lg:hidden flex flex-col"
+                  >
+                    <div className="ink-box fill-paper flex-1 min-h-0 flex flex-col overflow-hidden rounded-t-2xl">
+                      {/* Sheet Handle & Header */}
+                      <div className="px-3 py-2 border-b-2 border-current fill-cream flex items-center justify-between gap-2 shrink-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <Sparkles className="w-4 h-4 shrink-0" />
+                          <span className="text-xs font-black truncate">
+                            {activePlugin.tutorPersona}
+                          </span>
+                          {compareCard && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-current fill-lilac text-[10px] font-black truncate max-w-[120px]">
+                              <Link2 className="w-2.5 h-2.5 shrink-0" />
+                              {compareCard.title}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setMobileAgentOpen(false)}
+                          className="ink-btn fill-paper px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          收起
+                        </button>
+                      </div>
+
+                      <div className="flex-1 min-h-0">
+                        <AgentPane
+                          plugin={activePlugin}
+                          activeCard={activeCard}
+                          compareCard={compareCard}
+                          compactHeader
+                        />
+                      </div>
+                    </div>
+                  </motion.div>
+                </>
+              )}
+            </AnimatePresence>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default StudyWorkbench;

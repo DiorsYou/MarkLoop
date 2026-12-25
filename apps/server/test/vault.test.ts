@@ -1,0 +1,616 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createVaultStore, VaultStore } from '../src/vault/store.js';
+
+const ENV_KEYS = [
+  'DEEPSEEK_API_KEY',
+  'DEEPSEEK_BASE_URL',
+  'DEEPSEEK_PRIMARY_MODEL',
+  'DEEPSEEK_REASONER_MODEL',
+  'oc_api',
+  'OC_API',
+  'OC_BASE_URL',
+  'OC_PRIMARY_MODEL',
+  'OC_REASONER_MODEL',
+  'VISION_PROVIDER',
+  'VISION_API_KEY',
+  'VISION_BASE_URL',
+  'VISION_MODEL',
+  'VAULT_DIR',
+  'LEARNING_OS_VAULT_DIR',
+] as const;
+
+describe('VaultStore', () => {
+  let tmpDir: string;
+  let store: VaultStore;
+  let savedEnv: Record<string, string | undefined>;
+
+  beforeEach(async () => {
+    savedEnv = {};
+    for (const key of ENV_KEYS) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'learning-os-vault-'));
+    store = createVaultStore(tmpDir);
+    await store.init();
+  });
+
+  afterEach(() => {
+    store.close();
+    for (const key of ENV_KEYS) {
+      if (savedEnv[key] === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = savedEnv[key];
+      }
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('seeds all 5 starter plugins, interactive widgets, video companion, plans, and stickies', async () => {
+    const plugins = store.listPlugins();
+    expect(plugins.map((p) => p.id)).toEqual([
+      'plug-harness',
+      'plug-finance',
+      'plug-video',
+      'plug-english',
+      'plug-algo',
+    ]);
+
+    const harness = store.getPlugin('plug-harness');
+    expect(harness).not.toBeNull();
+    expect(harness!.cards.length).toBeGreaterThanOrEqual(6);
+    const harnessWidgets = harness!.cards.filter((c) => c.renderKind === 'interactive-html');
+    expect(harnessWidgets.length).toBe(2);
+
+    const allWidgets = plugins.flatMap((p) =>
+      p.cards.filter((c) => c.renderKind === 'interactive-html'),
+    );
+    expect(allWidgets.length).toBe(5);
+    for (const widget of allWidgets) {
+      expect(widget.content).toContain('LearningBridge');
+      expect(widget.content).not.toMatch(/https?:\/\/(cdn|unpkg|jsdelivr)/i);
+      const match = widget.content.match(/<script>([\s\S]*?)<\/script>/);
+      expect(match).not.toBeNull();
+      expect(() => new Function(match![1])).not.toThrow();
+    }
+
+    const finance = store.getPlugin('plug-finance')!;
+    expect(finance.cards.length).toBe(5);
+    expect(finance.cards.filter((c) => c.renderKind === 'interactive-html').length).toBe(1);
+
+    const video = store.getPlugin('plug-video')!;
+    expect(video.cards.length).toBe(4);
+    const videoCard = video.cards.find((c) => c.renderKind === 'video-companion');
+    expect(videoCard?.videoMeta?.notes.length).toBeGreaterThanOrEqual(4);
+    expect(videoCard?.videoMeta?.transcript?.length).toBeGreaterThanOrEqual(5);
+
+    const english = store.getPlugin('plug-english')!;
+    expect(english.cards.length).toBe(4);
+    expect(english.cards.filter((c) => c.renderKind === 'interactive-html').length).toBe(1);
+
+    const algo = store.getPlugin('plug-algo')!;
+    expect(algo.cards.length).toBe(5);
+    expect(algo.cards.filter((c) => c.renderKind === 'interactive-html').length).toBe(1);
+    expect(algo.cards[0].id).toBe('card-algo-lru-lab');
+
+    // Demo seed must NOT bind any local personal files on disk
+    for (const p of plugins) {
+      expect(store.listLinkedReferences(p.id)).toEqual([]);
+    }
+
+    expect(store.listPlans().length).toBe(4);
+    expect(store.listStickies().length).toBe(2);
+
+    // Verify human-readable JSON files exist on disk
+    expect(fs.existsSync(path.join(tmpDir, 'plugins', 'plug-harness', 'manifest.json'))).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, 'plans.json'))).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, 'stickies.json'))).toBe(true);
+
+    // Re-running init must be idempotent and not overwrite custom cards
+    store.createCard('plug-harness', {
+      id: 'card-custom-keep',
+      title: 'Keep Me',
+      tag: 'test',
+      bentoSpan: 'square',
+      accent: 'paper',
+      estimatedMinutes: 3,
+      summary: 'Should survive re-init',
+      renderKind: 'markdown',
+      content: 'Custom body',
+    });
+    await store.init();
+    expect(store.getCard('plug-harness', 'card-custom-keep')?.title).toBe('Keep Me');
+  });
+
+  it('supports plugin and card CRUD, saves undo snapshots before update, reorders, and deletes', () => {
+    const createdPlugin = store.createPlugin({
+      name: 'Rust 系统编程',
+      shortName: 'Rust',
+      tagline: '所有权、生命周期与零成本抽象',
+      icon: 'book',
+      accent: 'coral',
+      tutorPersona: 'Rust 编译器导师',
+      systemPrompt: '用内存布局图讲清所有权与借用检查器。',
+    });
+    expect(store.getPlugin(createdPlugin.id)?.name).toBe('Rust 系统编程');
+
+    const c1 = store.createCard(createdPlugin.id, {
+      title: '所有权三条规则',
+      tag: '核心',
+      bentoSpan: 'wide',
+      accent: 'cream',
+      estimatedMinutes: 5,
+      summary: '每个值同一时刻只有一个所有者',
+      renderKind: 'markdown',
+      content: 'Original content v1',
+    });
+    const c2 = store.createCard(createdPlugin.id, {
+      title: '借用检查器',
+      tag: '进阶',
+      bentoSpan: 'square',
+      accent: 'sky',
+      estimatedMinutes: 6,
+      summary: '可变借用独占，不可变借用共享',
+      renderKind: 'markdown',
+      content: 'Borrow checker rules',
+    });
+    expect(c1.order).toBe(0);
+    expect(c2.order).toBe(1);
+
+    // Update card -> must snapshot previous state first
+    const updated = store.updateCard(createdPlugin.id, c1.id, {
+      content: 'Updated content v2',
+      title: '所有权与 Move 语义',
+    });
+    expect(updated?.content).toBe('Updated content v2');
+    expect(updated?.title).toBe('所有权与 Move 语义');
+
+    const snapshots = store.listSnapshots(createdPlugin.id, c1.id);
+    expect(snapshots.length).toBe(1);
+    const snapJson = JSON.parse(
+      fs.readFileSync(path.join(tmpDir, 'snapshots', snapshots[0]), 'utf8'),
+    ) as { card: { content: string; title: string } };
+    expect(snapJson.card.content).toBe('Original content v1');
+    expect(snapJson.card.title).toBe('所有权三条规则');
+
+    // Reorder cards
+    const reordered = store.reorderCards(createdPlugin.id, [c2.id, c1.id]);
+    expect(reordered.map((c) => c.id)).toEqual([c2.id, c1.id]);
+    expect(reordered[0].order).toBe(0);
+    expect(reordered[1].order).toBe(1);
+    expect(store.getPlugin(createdPlugin.id)!.cards.map((c) => c.id)).toEqual([c2.id, c1.id]);
+
+    // Delete card
+    expect(store.deleteCard(createdPlugin.id, c1.id)).toBe(true);
+    expect(store.getCard(createdPlugin.id, c1.id)).toBeNull();
+    expect(store.deleteCard(createdPlugin.id, c1.id)).toBe(false);
+  });
+
+  it('schedules FSRS reviews via ts-fsrs and persists updated state', () => {
+    const before = store.getCard('plug-algo', 'card-algo-lru-lab')!;
+    expect(before.fsrs.reps).toBe(0);
+
+    const afterGood = store.reviewCard('plug-algo', 'card-algo-lru-lab', 3)!;
+    expect(afterGood.fsrs.reps).toBe(1);
+    expect(afterGood.fsrs.lastReview).toBeDefined();
+    expect(afterGood.fsrs.stability).toBeGreaterThan(0);
+
+    // Reload from disk to confirm persistence
+    const reloaded = store.getCard('plug-algo', 'card-algo-lru-lab')!;
+    expect(reloaded.fsrs.reps).toBe(1);
+    expect(reloaded.fsrs.due).toBe(afterGood.fsrs.due);
+
+    // Rate Again (1)
+    const afterAgain = store.reviewCard('plug-algo', 'card-algo-lru-lab', 1)!;
+    expect(afterAgain.fsrs.reps).toBe(2);
+    expect(store.reviewCard('plug-algo', 'nonexistent-card', 3)).toBeNull();
+  });
+
+  it('handles CRUD for plans, stickies, and chat history', () => {
+    const plan = store.createPlan({
+      text: '刷完 2 道滑动窗口题',
+      done: false,
+      estimatedMinutes: 20,
+      pluginId: 'plug-algo',
+      cardId: 'card-algo-sliding',
+    });
+    expect(store.listPlans().some((p) => p.id === plan.id)).toBe(true);
+
+    const toggled = store.updatePlan(plan.id, { done: true });
+    expect(toggled?.done).toBe(true);
+    expect(store.deletePlan(plan.id)).toBe(true);
+    expect(store.deletePlan(plan.id)).toBe(false);
+
+    // Starter sticky-1 is pinned and sorts first
+    const starterStickies = store.listStickies();
+    expect(starterStickies[0].id).toBe('sticky-1');
+    expect(starterStickies[0].pinned).toBe(true);
+
+    const unpinnedSticky = store.createSticky({
+      title: '红蓝二分不变量',
+      text: 'l=-1, r=n, while (l + 1 < r)',
+      accent: 'sky',
+      pluginId: 'plug-algo',
+      cardId: 'card-algo-binary',
+    });
+    expect(store.listStickies().some((s) => s.id === unpinnedSticky.id)).toBe(true);
+    // Pinned starter sticky must stay ahead of newer unpinned sticky
+    expect(store.listStickies()[0].id).toBe('sticky-1');
+
+    // Pinning via updateSticky promotes it into the pinned group (newest updatedAt first)
+    const promoted = store.updateSticky(unpinnedSticky.id, { title: '二分模板', pinned: true });
+    expect(promoted?.title).toBe('二分模板');
+    expect(promoted?.pinned).toBe(true);
+    expect(store.listStickies()[0].id).toBe(unpinnedSticky.id);
+    expect(store.listStickies()[1].id).toBe('sticky-1');
+
+    // Creating a new pinned sticky directly places it at the top
+    const createdPinned = store.createSticky({
+      title: '滑窗单调性口诀',
+      text: '右扩进窗、条件触发左缩、O(n) 不回头',
+      accent: 'mint',
+      pinned: true,
+    });
+    expect(store.listStickies()[0].id).toBe(createdPinned.id);
+
+    expect(store.deleteSticky(createdPinned.id)).toBe(true);
+    expect(store.deleteSticky(unpinnedSticky.id)).toBe(true);
+
+    expect(store.getChatHistory('card-algo-lru-lab')).toEqual([]);
+    const msg1 = store.appendChatMessage('card-algo-lru-lab', {
+      role: 'user',
+      content: '为什么需要双向链表而不是单向链表？',
+    });
+    expect(msg1.id).toBeTruthy();
+    store.appendChatMessage('card-algo-lru-lab', {
+      role: 'assistant',
+      content: '因为 O(1) 删除任意命中节点需要直接拿到前驱节点 prev 指针。',
+      modelUsed: 'deepseek-chat',
+    });
+    expect(store.getChatHistory('card-algo-lru-lab').length).toBe(2);
+    store.clearChatHistory('card-algo-lru-lab');
+    expect(store.getChatHistory('card-algo-lru-lab')).toEqual([]);
+  });
+
+  it('masks API keys, preserves keys on blank updates, and supports oc_api env fallback', () => {
+    const defaultSettings = store.getSettings();
+    expect(defaultSettings.theme).toBe('sketch-light');
+    expect(defaultSettings.primary.provider).toBe('deepseek');
+    expect(defaultSettings.primary.model).toBe('deepseek-chat');
+    expect(defaultSettings.reasoner.model).toBe('deepseek-reasoner');
+    expect(defaultSettings.primary.baseUrl).toBe('https://api.deepseek.com/v1');
+    expect(defaultSettings.compactionThresholdPct).toBe(75);
+    expect(defaultSettings.maxContextTokens).toBe(128000);
+    expect(defaultSettings.permissionGateEnabled).toBe(true);
+
+    // Save a secret key and verify public masking
+    const pub1 = store.updateSettings({
+      primary: {
+        provider: 'deepseek',
+        apiKey: 'sk-live-secret-key-9876',
+        baseUrl: 'https://api.deepseek.com/v1',
+        model: 'deepseek-chat',
+      },
+    });
+    expect(pub1.primary.hasApiKey).toBe(true);
+    expect(pub1.primary.apiKeyMasked).toBe('sk-l****9876');
+    expect('apiKey' in pub1.primary).toBe(false);
+
+    // Sending empty string preserves saved API key
+    const pub2 = store.updateSettings({
+      theme: 'chalk-dark',
+      primary: {
+        provider: 'deepseek',
+        apiKey: '',
+        baseUrl: 'https://api.deepseek.com/v1',
+        model: 'deepseek-chat',
+      },
+    });
+    expect(pub2.theme).toBe('chalk-dark');
+    expect(pub2.primary.hasApiKey).toBe(true);
+    expect(store.getSettings().primary.apiKey).toBe('sk-live-secret-key-9876');
+
+    // Explicit clear removes saved key
+    const pub3 = store.updateSettings({
+      primary: {
+        provider: 'deepseek',
+        apiKey: '__CLEAR__',
+        baseUrl: 'https://api.deepseek.com/v1',
+        model: 'deepseek-chat',
+      },
+    });
+    expect(pub3.primary.hasApiKey).toBe(false);
+    expect(pub3.primary.apiKeyMasked).toBe('');
+
+    // OpenCode Go (oc_api) env fallback on a fresh vault with no saved key
+    const ocTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'learning-os-oc-'));
+    const ocStore = createVaultStore(ocTmp);
+    try {
+      process.env.oc_api = 'oc-test-token-abcd1234';
+      const ocSettings = ocStore.getSettings();
+      expect(ocSettings.primary.provider).toBe('openai-compatible');
+      expect(ocSettings.primary.baseUrl).toBe('https://opencode.ai/zen/go/v1');
+      expect(ocSettings.primary.model).toBe('deepseek-v4.1-flash');
+      expect(ocSettings.primary.apiKey).toBe('oc-test-token-abcd1234');
+      expect(ocSettings.reasoner.provider).toBe('openai-compatible');
+      expect(ocSettings.reasoner.model).toBe('deepseek-v4-pro');
+      expect(ocSettings.reasoner.apiKey).toBe('oc-test-token-abcd1234');
+
+      const ocPub = ocStore.getPublicSettings();
+      expect(ocPub.primary.hasApiKey).toBe(true);
+      expect(ocPub.primary.apiKeyMasked).toBe('oc-t****1234');
+      expect(JSON.stringify(ocPub)).not.toContain('oc-test-token-abcd1234');
+    } finally {
+      ocStore.close();
+      fs.rmSync(ocTmp, { recursive: true, force: true });
+    }
+  });
+
+  it('searches cards cleanly across English and Chinese queries via SQLite index', () => {
+    const mcpHits = store.searchCards('MCP');
+    expect(mcpHits.some((c) => c.id === 'card-harness-mcp-lab')).toBe(true);
+
+    const cjkHits = store.searchCards('久期');
+    expect(cjkHits.some((c) => c.id === 'card-fin-bond-duration')).toBe(true);
+
+    const added = store.createCard('plug-harness', {
+      title: '量子纠错编码笔记',
+      tag: '前沿',
+      bentoSpan: 'square',
+      accent: 'lilac',
+      estimatedMinutes: 6,
+      summary: 'Surface Code 逻辑比特容错阈值',
+      renderKind: 'markdown',
+      content: '表面码通过稳定子测量定位比特翻转错误。',
+    });
+    expect(store.searchCards('表面码').some((c) => c.id === added.id)).toBe(true);
+
+    store.deleteCard('plug-harness', added.id);
+    expect(store.searchCards('表面码').some((c) => c.id === added.id)).toBe(false);
+  });
+
+  it('stores, lists, and retrieves uploaded reference files safely per plugin', () => {
+    const payload = Buffer.from('# Chapter 1\nAttention is all you need.\n', 'utf8');
+    const saved = store.saveReferenceFile('plug-harness', '../../notes/课程讲义.md', payload);
+    expect(saved.pluginId).toBe('plug-harness');
+    expect(saved.filename).toBe('课程讲义.md');
+    expect(saved.ext).toBe('.md');
+    expect(saved.sizeBytes).toBe(payload.byteLength);
+    expect(fs.existsSync(saved.diskPath)).toBe(true);
+    expect(saved.diskPath.startsWith(path.join(tmpDir, 'references', 'plug-harness'))).toBe(true);
+
+    const listed = store.listReferenceFiles('plug-harness');
+    expect(listed.length).toBe(1);
+    expect(listed[0].id).toBe(saved.id);
+    expect(listed[0].filename).toBe('课程讲义.md');
+    expect('diskPath' in listed[0]).toBe(false);
+
+    const handle = store.getReferenceFile('plug-harness', saved.id);
+    expect(handle).not.toBeNull();
+    expect(fs.readFileSync(handle!.diskPath, 'utf8')).toContain('Attention is all you need.');
+    expect(store.getReferenceFile('plug-harness', 'missing-id')).toBeNull();
+  });
+
+  it('supports zero-copy local file and directory linking, safe resolution, and non-destructive unlink', () => {
+    const extDir = fs.mkdtempSync(path.join(os.tmpdir(), 'learning-os-local-ebooks-'));
+    try {
+      // Create a standalone file + nested directory structure (depth 0, 1, 2, 3 + skipped dirs)
+      const standaloneBook = path.join(extDir, 'macro-guide.md');
+      fs.writeFileSync(standaloneBook, '# Macro Guide\nReal interest rates.\n', 'utf8');
+
+      const libraryDir = path.join(extDir, 'AiLibrary');
+      fs.mkdirSync(path.join(libraryDir, 'ch1', 'notes', 'too-deep'), { recursive: true });
+      fs.mkdirSync(path.join(libraryDir, 'node_modules', 'pkg'), { recursive: true });
+      fs.writeFileSync(path.join(libraryDir, 'readme.md'), 'Root readme', 'utf8');
+      fs.writeFileSync(path.join(libraryDir, 'ch1', 'transformers.html'), '<h1>Transformers</h1>', 'utf8');
+      fs.writeFileSync(path.join(libraryDir, 'ch1', 'notes', 'summary.txt'), 'Depth 2 ok', 'utf8');
+      fs.writeFileSync(path.join(libraryDir, 'ch1', 'notes', 'too-deep', 'ignored.md'), 'Depth 3 ignored', 'utf8');
+      fs.writeFileSync(path.join(libraryDir, 'ch1', 'binary.exe'), 'ignored ext', 'utf8');
+      fs.writeFileSync(path.join(libraryDir, 'node_modules', 'pkg', 'dep.md'), 'skipped dir', 'utf8');
+
+      // Missing path must throw
+      expect(() =>
+        store.addLinkedReference('plug-finance', path.join(extDir, 'does-not-exist.pdf')),
+      ).toThrow();
+
+      // Link single file + verify deduplication
+      const fileLink = store.addLinkedReference('plug-finance', standaloneBook);
+      expect(fileLink.kind).toBe('file');
+      expect(fileLink.label).toBe('macro-guide.md');
+      const dupLink = store.addLinkedReference('plug-finance', standaloneBook);
+      expect(dupLink.id).toBe(fileLink.id);
+
+      // Link directory
+      const dirLink = store.addLinkedReference('plug-finance', libraryDir);
+      expect(dirLink.kind).toBe('directory');
+      expect(dirLink.label).toBe('AiLibrary');
+
+      // Also upload a file to confirm merged listing excludes _links.json / index.json
+      const uploaded = store.saveReferenceFile(
+        'plug-finance',
+        'uploaded-sheet.csv',
+        Buffer.from('a,b\n1,2\n', 'utf8'),
+      );
+
+      const links = store.listLinkedReferences('plug-finance');
+      expect(links.length).toBe(2);
+
+      const refs = store.listReferences('plug-finance');
+      const names = refs.map((r) => r.name);
+      expect(names).toContain('uploaded-sheet.csv');
+      expect(names).toContain('macro-guide.md');
+      expect(names).toContain('AiLibrary/readme.md');
+      expect(names).toContain('AiLibrary/ch1/transformers.html');
+      expect(names).toContain('AiLibrary/ch1/notes/summary.txt');
+      expect(names).not.toContain('_links.json');
+      expect(names).not.toContain('index.json');
+      expect(names).not.toContain('AiLibrary/ch1/notes/too-deep/ignored.md');
+      expect(names).not.toContain('AiLibrary/ch1/binary.exe');
+      expect(names).not.toContain('AiLibrary/node_modules/pkg/dep.md');
+
+      // Resolve uploaded file by name and id
+      const resolvedUpByName = store.resolveReferenceFile('plug-finance', 'uploaded-sheet.csv');
+      expect(resolvedUpByName?.source).toBe('uploaded');
+      expect(fs.readFileSync(resolvedUpByName!.absPath, 'utf8')).toContain('1,2');
+      expect(store.resolveReferenceFile('plug-finance', uploaded.id)?.source).toBe('uploaded');
+
+      // Resolve linked file and linked directory nested file
+      const resolvedFile = store.resolveReferenceFile('plug-finance', 'macro-guide.md');
+      expect(resolvedFile).toEqual({
+        absPath: path.resolve(standaloneBook),
+        name: 'macro-guide.md',
+        source: 'linked',
+      });
+      const resolvedNested = store.resolveReferenceFile(
+        'plug-finance',
+        'AiLibrary/ch1/transformers.html',
+      );
+      expect(resolvedNested).toEqual({
+        absPath: path.resolve(libraryDir, 'ch1', 'transformers.html'),
+        name: 'AiLibrary/ch1/transformers.html',
+        source: 'linked',
+      });
+
+      // Security: block traversal and metadata files
+      expect(store.resolveReferenceFile('plug-finance', '../_links.json')).toBeNull();
+      expect(store.resolveReferenceFile('plug-finance', '../../plans.json')).toBeNull();
+      expect(store.resolveReferenceFile('plug-finance', '_links.json')).toBeNull();
+      expect(store.resolveReferenceFile('plug-finance', 'index.json')).toBeNull();
+
+      // Safe unlink removes metadata ONLY; original disk files MUST remain untouched!
+      expect(store.removeLinkedReference('plug-finance', fileLink.id)).toBe(true);
+      expect(store.removeLinkedReference('plug-finance', fileLink.id)).toBe(false);
+      expect(fs.existsSync(standaloneBook)).toBe(true);
+      expect(fs.readFileSync(standaloneBook, 'utf8')).toContain('Real interest rates.');
+      expect(store.resolveReferenceFile('plug-finance', 'macro-guide.md')).toBeNull();
+
+      expect(store.removeLinkedReference('plug-finance', dirLink.id)).toBe(true);
+      expect(fs.existsSync(path.join(libraryDir, 'ch1', 'transformers.html'))).toBe(true);
+      expect(store.listLinkedReferences('plug-finance')).toEqual([]);
+    } finally {
+      fs.rmSync(extDir, { recursive: true, force: true });
+    }
+  });
+
+  it('boots 100% empty when seedDemo is false and populates clean generic demo on seedDemoWorkspace()', async () => {
+    const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'learning-os-empty-vault-'));
+    const emptyStore = new VaultStore({ rootDir: emptyDir, seedDemo: false });
+    try {
+      await emptyStore.init();
+      expect(emptyStore.listPlugins()).toEqual([]);
+      expect(emptyStore.listPlans()).toEqual([]);
+      expect(emptyStore.listStickies()).toEqual([]);
+      expect(emptyStore.listLinkedReferences('plug-algo')).toEqual([]);
+      expect(emptyStore.listLinkedReferences('plug-harness')).toEqual([]);
+
+      const seeded = emptyStore.seedDemoWorkspace();
+      expect(seeded.plugins.length).toBe(5);
+      expect(seeded.plans.length).toBe(4);
+      expect(seeded.stickies.length).toBe(2);
+      for (const p of seeded.plugins) {
+        expect(emptyStore.listLinkedReferences(p.id)).toEqual([]);
+      }
+    } finally {
+      emptyStore.close();
+      fs.rmSync(emptyDir, { recursive: true, force: true });
+    }
+  });
+
+  it('respects LEARNING_OS_VAULT_DIR and VAULT_DIR env overrides for Electron packaging', async () => {
+    const customVault = fs.mkdtempSync(path.join(os.tmpdir(), 'learning-os-electron-vault-'));
+    let envStore: VaultStore | null = null;
+    try {
+      process.env.LEARNING_OS_VAULT_DIR = customVault;
+      envStore = createVaultStore({ seedDemo: false });
+      expect(envStore.getVaultDir()).toBe(path.resolve(customVault));
+      await envStore.init();
+      expect(envStore.listPlugins()).toEqual([]);
+      expect(fs.existsSync(path.join(customVault, 'plans.json'))).toBe(true);
+    } finally {
+      envStore?.close();
+      fs.rmSync(customVault, { recursive: true, force: true });
+    }
+  });
+
+  it('persists 1M+ maxContextTokens, model capability flags, web snapshots, and per-source enable toggles', () => {
+    // 1. 1M context budget + capability flags + strictSourceGrounding persistence
+    const updatedPub = store.updateSettings({
+      maxContextTokens: 1_000_000,
+      primaryModelContextLimit: 1_000_000,
+      primarySupportsVision: true,
+      contextBudgetMode: 'max',
+      strictSourceGrounding: true,
+    });
+    expect(updatedPub.maxContextTokens).toBe(1_000_000);
+    expect(updatedPub.primaryModelContextLimit).toBe(1_000_000);
+    expect(updatedPub.primarySupportsVision).toBe(true);
+    expect(updatedPub.contextBudgetMode).toBe('max');
+    expect(updatedPub.strictSourceGrounding).toBe(true);
+
+    // Clamps cleanly at 2_000_000 ceiling
+    const cappedPub = store.updateSettings({ maxContextTokens: 5_000_000 });
+    expect(cappedPub.maxContextTokens).toBe(2_000_000);
+    expect(store.getSettings().maxContextTokens).toBe(2_000_000);
+
+    // 2. Web snapshot persistence via saveWebReference + resolveReferenceFile
+    const savedWeb = store.saveWebReference('plug-harness', {
+      filename: 'anthropic-llms.md',
+      content: '# Anthropic Docs\nPrompt caching keeps static prefixes warm.\n',
+      url: 'https://docs.anthropic.com/llms.txt',
+      sourceKind: 'llms-txt',
+      pageCount: 4,
+    });
+    expect(savedWeb.source).toBe('web');
+    expect(savedWeb.enabled).toBe(true);
+    expect(savedWeb.sourceUrl).toBe('https://docs.anthropic.com/llms.txt');
+    expect(savedWeb.sourceKind).toBe('llms-txt');
+    expect(savedWeb.pageCount).toBe(4);
+
+    // Re-importing same URL updates cleanly without duplicating
+    const refreshedWeb = store.saveWebReference('plug-harness', {
+      filename: 'anthropic-llms.md',
+      content: '# Anthropic Docs v2\nUpdated caching guidance.\n',
+      url: 'https://docs.anthropic.com/llms.txt',
+      sourceKind: 'llms-txt',
+      pageCount: 6,
+    });
+    expect(refreshedWeb.id).toBe(savedWeb.id);
+    expect(refreshedWeb.pageCount).toBe(6);
+
+    // Internal files (_web_sources.json, _sources_state.json, library.sqlite, library-index.json) must never leak into listReferences
+    const refDir = store.getReferencesDir('plug-harness');
+    fs.writeFileSync(path.join(refDir, 'library-index.json'), '{}', 'utf8');
+    fs.writeFileSync(path.join(refDir, 'library.sqlite'), '', 'utf8');
+
+    const refsBeforeToggle = store.listReferences('plug-harness');
+    expect(refsBeforeToggle.filter((r) => r.source === 'web').length).toBe(1);
+    const refNames = refsBeforeToggle.map((r) => r.name);
+    expect(refNames).toContain('anthropic-llms.md');
+    expect(refNames).not.toContain('_web_sources.json');
+    expect(refNames).not.toContain('_sources_state.json');
+    expect(refNames).not.toContain('library-index.json');
+    expect(refNames).not.toContain('library.sqlite');
+
+    // resolveReferenceFile resolves web snapshots and blocks internal files
+    const resolvedWeb = store.resolveReferenceFile('plug-harness', 'anthropic-llms.md');
+    expect(resolvedWeb?.source).toBe('web');
+    expect(fs.readFileSync(resolvedWeb!.absPath, 'utf8')).toContain('Anthropic Docs v2');
+    expect(store.resolveReferenceFile('plug-harness', '_web_sources.json')).toBeNull();
+    expect(store.resolveReferenceFile('plug-harness', '_sources_state.json')).toBeNull();
+    expect(store.resolveReferenceFile('plug-harness', 'library.sqlite')).toBeNull();
+
+    // 3. Per-source enable/disable toggle persisted in _sources_state.json
+    const afterDisable = store.setReferenceEnabled('plug-harness', 'anthropic-llms.md', false);
+    expect(afterDisable.find((r) => r.name === 'anthropic-llms.md')?.enabled).toBe(false);
+    expect(
+      store.listReferences('plug-harness').find((r) => r.name === 'anthropic-llms.md')?.enabled,
+    ).toBe(false);
+
+    const afterReenable = store.setReferenceEnabled('plug-harness', 'anthropic-llms.md', true);
+    expect(afterReenable.find((r) => r.name === 'anthropic-llms.md')?.enabled).toBe(true);
+  });
+});
