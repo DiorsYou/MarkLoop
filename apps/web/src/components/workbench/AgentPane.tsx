@@ -11,6 +11,7 @@ import {
   AlertCircle,
   AtSign,
   BookOpen,
+  Brain,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -242,17 +243,23 @@ export function AgentPane({
   const [rewinding, setRewinding] = useState(false);
   const [compacting, setCompacting] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [thinkingExpanded, setThinkingExpanded] = useState(true);
 
   const feedScrollRef = useRef<HTMLDivElement | null>(null);
+  const thinkingScrollRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const lastDraftSeqRef = useRef<number>(0);
   const statusTimerRef = useRef<number | null>(null);
   const actionTimerRef = useRef<number | null>(null);
+  const autoCollapsedForStreamRef = useRef(false);
 
   const chatsByCard = useOSStore((s) => s.chatsByCard);
   const streamingCardId = useOSStore((s) => s.streamingCardId);
   const streamingText = useOSStore((s) => s.streamingText);
+  const streamingReasoning = useOSStore((s) => s.streamingReasoning);
+  const streamingStartedAt = useOSStore((s) => s.streamingStartedAt);
   const queuedAgentMessage = useOSStore((s) => s.queuedAgentMessage);
   const widgetTelemetry = useOSStore((s) => s.widgetTelemetry);
   const settings = useOSStore((s) => s.settings);
@@ -473,11 +480,49 @@ export function AgentPane({
   }, [
     messages.length,
     streamingText,
+    streamingReasoning,
     isStreamingHere,
     activeToolActivities.length,
     pendingToolProposals.length,
     proposalResults.length,
   ]);
+
+  // Live 1s elapsed timer while streaming
+  useEffect(() => {
+    if (!isStreamingHere) {
+      setElapsedSec(0);
+      return;
+    }
+    const base = streamingStartedAt ?? Date.now();
+    const tick = () => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - base) / 1000)));
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [isStreamingHere, streamingStartedAt]);
+
+  // Open Thinking panel on fresh stream start, auto-collapse once answer text starts arriving
+  useEffect(() => {
+    if (isStreamingHere && !streamingText) {
+      autoCollapsedForStreamRef.current = false;
+      setThinkingExpanded(true);
+    }
+  }, [isStreamingHere, streamingStartedAt]);
+
+  useEffect(() => {
+    if (isStreamingHere && streamingText && !autoCollapsedForStreamRef.current) {
+      autoCollapsedForStreamRef.current = true;
+      setThinkingExpanded(false);
+    }
+  }, [isStreamingHere, streamingText]);
+
+  // Keep live thinking stream scrolled to bottom when expanded
+  useEffect(() => {
+    if (thinkingExpanded && thinkingScrollRef.current) {
+      thinkingScrollRef.current.scrollTop = thinkingScrollRef.current.scrollHeight;
+    }
+  }, [streamingReasoning, thinkingExpanded]);
 
   // Global Esc to abort active stream cleanly (when popover is closed)
   const detectedTrigger = useMemo(
@@ -1589,10 +1634,51 @@ export function AgentPane({
           </div>
         )}
 
-        {/* Live Tool Activity Pills + Live Streaming Bubble */}
+        {/* Live Tool Activity Pills + Collapsible Live Thinking Stream + Live Streaming Bubble */}
         {isStreamingHere && (
           <div className="flex flex-col items-start gap-1.5 w-full min-w-0">
             {renderToolActivityStrip(true)}
+
+            {streamingReasoning.trim().length > 0 && (
+              <div className="w-full max-w-[95%] rounded-xl border-[1.5px] border-dashed border-current/65 bg-[var(--bg-muted)] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setThinkingExpanded((v) => !v)}
+                  aria-label={
+                    thinkingExpanded
+                      ? t('agent.thinkingCollapseAria')
+                      : t('agent.thinkingExpandAria')
+                  }
+                  className="w-full px-2.5 py-1 flex items-center justify-between gap-2 text-[10.5px] font-black hover:bg-[var(--fill-cream)] transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                    <Brain className="w-3 h-3 shrink-0" />
+                    <span className="truncate">
+                      {streamingText
+                        ? t('agent.thinkingDone')
+                        : t('agent.thinkingLiveTitle', { sec: elapsedSec })}
+                    </span>
+                    {!streamingText && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse shrink-0" />
+                    )}
+                  </span>
+                  {thinkingExpanded ? (
+                    <ChevronUp className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-3 h-3 shrink-0" />
+                  )}
+                </button>
+                {thinkingExpanded && (
+                  <div
+                    ref={thinkingScrollRef}
+                    className="max-h-[140px] overflow-y-auto ink-scroll px-2.5 py-1.5 border-t border-dashed border-current/30 text-[11px] leading-relaxed font-medium opacity-80 whitespace-pre-wrap break-words"
+                  >
+                    {streamingReasoning}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="bubble-agent max-w-[95%] min-w-0 overflow-hidden px-3 py-2.5 break-words">
               {streamingText ? (
                 <div className="min-w-0 w-full">
@@ -1604,7 +1690,11 @@ export function AgentPane({
                   <span className="w-1.5 h-1.5 rounded-full bg-current animate-bounce" />
                   <span className="w-1.5 h-1.5 rounded-full bg-current animate-bounce [animation-delay:120ms]" />
                   <span className="w-1.5 h-1.5 rounded-full bg-current animate-bounce [animation-delay:240ms]" />
-                  <span className="ml-1">{t('agent.thinking')}</span>
+                  <span className="ml-1">
+                    {elapsedSec > 0
+                      ? t('agent.thinkingElapsed', { sec: elapsedSec })
+                      : t('agent.thinking')}
+                  </span>
                 </span>
               )}
             </div>

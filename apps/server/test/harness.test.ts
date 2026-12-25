@@ -73,6 +73,7 @@ import {
 import {
   AGENT_MAX_STEPS,
   OS_HARNESS_MAX_STEPS,
+  consumeAiSdkFullStream,
   extractJsonBlock,
   forgePluginWithHarness,
   runAgentLoop,
@@ -3094,5 +3095,62 @@ code = compile("1 + 1", "<str>", "eval")
     expect(compactJson.messages[0].content).toContain('Context Handoff');
     expect(compactJson.afterTokens).toBeLessThan(compactJson.beforeTokens);
     expect(store.getChatHistory(card.id)).toHaveLength(3);
+  });
+
+  it('forwards fullStream reasoning deltas, tool-call-streaming-start drafting traces, text deltas, and explicit stream errors', async () => {
+    const reasoningChunks: string[] = [];
+    const textChunks: string[] = [];
+    const emittedTraces: Array<Omit<HarnessTraceEvent, 'id' | 'timestamp'>> = [];
+
+    async function* makeHealthyStream() {
+      yield { type: 'reasoning', textDelta: '先分析今日待办与' };
+      yield { type: 'reasoning', textDelta: '已有卡片分布' };
+      yield {
+        type: 'tool-call-streaming-start',
+        toolName: 'create_plan_item',
+        toolCallId: 'call_plan_1',
+      };
+      yield { type: 'text-delta', textDelta: '已为你排好' };
+      yield { type: 'text-delta', textDelta: '今日手账计划！' };
+    }
+
+    const okRes = await consumeAiSdkFullStream(makeHealthyStream(), {
+      locale: 'zh-CN',
+      onReasoningDelta: (d) => {
+        reasoningChunks.push(d);
+      },
+      onTextDelta: (d) => {
+        textChunks.push(d);
+      },
+      emitTrace: (t) => {
+        emittedTraces.push(t);
+      },
+    });
+
+    expect(okRes.aborted).toBe(false);
+    expect(okRes.text).toBe('已为你排好今日手账计划！');
+    expect(reasoningChunks.join('')).toBe('先分析今日待办与已有卡片分布');
+    expect(textChunks.join('')).toBe('已为你排好今日手账计划！');
+    expect(okRes.draftedToolCalls).toBe(1);
+    expect(emittedTraces).toHaveLength(1);
+    expect(emittedTraces[0].type).toBe('tool_call');
+    expect(emittedTraces[0].detail).toMatchObject({
+      tool: 'create_plan_item',
+      toolCallId: 'call_plan_1',
+      phase: 'drafting',
+    });
+
+    // Error parts MUST throw explicitly rather than being silently swallowed
+    async function* makeErrorStream() {
+      yield { type: 'reasoning', textDelta: 'thinking...' };
+      yield { type: 'error', error: new Error('Upstream gateway 502') };
+    }
+
+    await expect(
+      consumeAiSdkFullStream(makeErrorStream(), {
+        locale: 'en',
+        emitTrace: () => {},
+      }),
+    ).rejects.toThrow('Upstream gateway 502');
   });
 });

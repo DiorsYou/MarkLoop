@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
@@ -12,6 +12,8 @@ import {
   Link2,
   Loader2,
   Lock,
+  LogOut,
+  Minimize2,
   Moon,
   Pause,
   PictureInPicture2,
@@ -33,7 +35,14 @@ import {
   setStoredRemoteToken,
   verifyRemoteToken,
 } from './lib/api';
-import { floatDesktopSticky, getFloatStickyLabel } from './lib/desktop';
+import {
+  floatDesktopSticky,
+  getFloatStickyLabel,
+  isDesktopApp,
+  onDesktopCloseBehaviorChanged,
+  onDesktopCloseRequested,
+  respondDesktopCloseRequest,
+} from './lib/desktop';
 import { useOsI18n, type OsMessageKey } from './lib/i18n';
 import { useOSStore } from './store/useOSStore';
 import { PluginIcon } from './components/icons/PluginIcons';
@@ -90,12 +99,14 @@ function FloatingStickyCard({
   onRemove,
   onJump,
 }: FloatingStickyCardProps) {
-  const { t } = useOsI18n();
+  const { locale, t } = useOsI18n();
   const [title, setTitle] = useState(sticky.title);
   const [text, setText] = useState(sticky.text);
   const [linkPickerOpen, setLinkPickerOpen] = useState(false);
   const [draftPluginId, setDraftPluginId] = useState(sticky.pluginId ?? '');
   const [draftCardId, setDraftCardId] = useState(sticky.cardId ?? '');
+  const [floated, setFloated] = useState(false);
+  const floatFeedbackTimerRef = useRef<number | null>(null);
   const isPinned = Boolean(sticky.pinned);
 
   useEffect(() => {
@@ -107,6 +118,14 @@ function FloatingStickyCard({
     setDraftPluginId(sticky.pluginId ?? '');
     setDraftCardId(sticky.cardId ?? '');
   }, [sticky.pluginId, sticky.cardId, linkPickerOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (floatFeedbackTimerRef.current !== null) {
+        window.clearTimeout(floatFeedbackTimerRef.current);
+      }
+    };
+  }, []);
 
   const selectedPlugin = useMemo(
     () => plugins.find((p) => p.id === draftPluginId) ?? null,
@@ -122,14 +141,25 @@ function FloatingStickyCard({
     }
   };
 
-  const handleFloat = () => {
+  const handleFloat = async () => {
     commit();
-    void floatDesktopSticky({
+    const ok = await floatDesktopSticky({
       id: sticky.id,
       title: title.trim() || sticky.title || t('sticky.defaultTitle'),
       text,
       accent: sticky.accent,
+      locale,
     });
+    if (ok) {
+      setFloated(true);
+      if (floatFeedbackTimerRef.current !== null) {
+        window.clearTimeout(floatFeedbackTimerRef.current);
+      }
+      floatFeedbackTimerRef.current = window.setTimeout(() => {
+        floatFeedbackTimerRef.current = null;
+        setFloated(false);
+      }, 2000);
+    }
   };
 
   return (
@@ -164,12 +194,20 @@ function FloatingStickyCard({
         </button>
         <button
           type="button"
-          onClick={handleFloat}
+          onClick={() => void handleFloat()}
           title={t('sticky.floatShortTitle')}
           aria-label={floatLabel}
-          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] text-[var(--ink)] hover:bg-[var(--fill-sky)] transition-colors"
+          className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-[1.5px] border-[var(--ink)] transition-colors ${
+            floated
+              ? 'fill-mint text-[var(--ink)]'
+              : 'bg-[var(--bg-surface)] text-[var(--ink)] hover:bg-[var(--fill-sky)]'
+          }`}
         >
-          <PictureInPicture2 className="w-3 h-3 stroke-[2.5]" />
+          {floated ? (
+            <Check className="w-3 h-3 stroke-[2.8]" />
+          ) : (
+            <PictureInPicture2 className="w-3 h-3 stroke-[2.5]" />
+          )}
         </button>
         {isPinned ? (
           <span
@@ -274,12 +312,23 @@ function FloatingStickyCard({
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={handleFloat}
-            className="inline-flex items-center gap-1 rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] font-black hover:bg-[var(--fill-sky)] hover:-translate-y-0.5 transition-all"
+            onClick={() => void handleFloat()}
+            className={`inline-flex items-center gap-1 rounded-md border-[1.5px] border-[var(--ink)] px-1.5 py-0.5 text-[10.5px] font-black hover:-translate-y-0.5 transition-all ${
+              floated ? 'fill-mint' : 'bg-[var(--bg-surface)] hover:bg-[var(--fill-sky)]'
+            }`}
             title={t('sticky.floatTitle')}
           >
-            <PictureInPicture2 className="w-3 h-3" />
-            <span>{floatLabel}</span>
+            {floated ? (
+              <>
+                <Check className="w-3 h-3 stroke-[2.8]" />
+                <span>{t('sticky.floatedFeedback')}</span>
+              </>
+            ) : (
+              <>
+                <PictureInPicture2 className="w-3 h-3" />
+                <span>{floatLabel}</span>
+              </>
+            )}
           </button>
           <button
             type="button"
@@ -446,6 +495,7 @@ export function App() {
   const toggleTheme = useOSStore((s) => s.toggleTheme);
   const setSettingsOpen = useOSStore((s) => s.setSettingsOpen);
   const setForgeOpen = useOSStore((s) => s.setForgeOpen);
+  const syncCloseBehaviorFromDesktop = useOSStore((s) => s.syncCloseBehaviorFromDesktop);
 
   const [stickyPopoverOpen, setStickyPopoverOpen] = useState(false);
   const [stickyFilter, setStickyFilter] = useState<'pinned' | 'all'>('pinned');
@@ -456,6 +506,59 @@ export function App() {
   const [authTokenInput, setAuthTokenInput] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [closeModalOpen, setCloseModalOpen] = useState(false);
+  const [closeRemember, setCloseRemember] = useState(false);
+  const [closeSubmitting, setCloseSubmitting] = useState(false);
+
+  const handleDesktopCloseDecision = useCallback(
+    async (action: 'tray' | 'quit' | 'cancel') => {
+      if (closeSubmitting) return;
+      setCloseSubmitting(true);
+      const shouldRemember = action !== 'cancel' && closeRemember;
+      setCloseModalOpen(false);
+      if (shouldRemember) {
+        syncCloseBehaviorFromDesktop(action);
+      }
+      try {
+        await respondDesktopCloseRequest({
+          action,
+          remember: shouldRemember,
+        });
+      } finally {
+        setCloseSubmitting(false);
+      }
+    },
+    [closeRemember, closeSubmitting, syncCloseBehaviorFromDesktop],
+  );
+
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    const unsubRequest = onDesktopCloseRequested(() => {
+      setCloseRemember(false);
+      setCloseSubmitting(false);
+      setCloseModalOpen(true);
+    });
+    const unsubChanged = onDesktopCloseBehaviorChanged((behavior) => {
+      syncCloseBehaviorFromDesktop(behavior);
+    });
+    return () => {
+      unsubRequest();
+      unsubChanged();
+    };
+  }, [syncCloseBehaviorFromDesktop]);
+
+  useEffect(() => {
+    if (!closeModalOpen) return;
+    const onCaptureKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        e.stopPropagation();
+        void handleDesktopCloseDecision('cancel');
+      }
+    };
+    window.addEventListener('keydown', onCaptureKeyDown, true);
+    return () => window.removeEventListener('keydown', onCaptureKeyDown, true);
+  }, [closeModalOpen, handleDesktopCloseDecision]);
 
   useEffect(() => {
     const onAuthRequired = (ev: Event) => {
@@ -1106,6 +1209,93 @@ export function App() {
                   </button>
                 </div>
               </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Desktop Close Confirmation Modal (Electron main window close when closeBehavior === 'ask') */}
+      <AnimatePresence>
+        {closeModalOpen && (
+          <motion.div
+            key="desktop-close-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => void handleDesktopCloseDecision('cancel')}
+            className="fixed inset-0 z-[75] flex items-center justify-center p-3"
+            style={{ backgroundColor: 'var(--backdrop)' }}
+          >
+            <motion.div
+              key="desktop-close-dialog"
+              initial={{ opacity: 0, scale: 0.94, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 10 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 30 }}
+              onClick={(e) => e.stopPropagation()}
+              className="ink-box w-full max-w-md overflow-hidden"
+            >
+              <div className="flex items-center justify-between gap-2 border-b-2 border-[var(--ink)] bg-[var(--bg-muted)] px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <PluginIcon kind="book" className="w-7 h-7 shrink-0" />
+                  <h2 className="text-base font-black tracking-tight">
+                    {t('desktopClose.title')}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleDesktopCloseDecision('cancel')}
+                  aria-label={t('desktopClose.closeAria')}
+                  className="ink-btn p-1"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 space-y-3.5 bg-[var(--bg-surface)]">
+                <p className="text-xs font-bold leading-relaxed text-[var(--ink-soft)]">
+                  {t('desktopClose.desc')}
+                </p>
+
+                <label className="flex items-center gap-2 rounded-xl border-[1.5px] border-[var(--ink)] bg-[var(--bg-paper)] px-3 py-2 text-xs font-black cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={closeRemember}
+                    onChange={(e) => setCloseRemember(e.target.checked)}
+                    className="h-4 w-4 accent-[#1E1D1B]"
+                  />
+                  <span>{t('desktopClose.remember')}</span>
+                </label>
+
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={closeSubmitting}
+                    onClick={() => void handleDesktopCloseDecision('cancel')}
+                    className="ink-btn px-3 py-1.5 text-xs"
+                  >
+                    <span>{t('common.cancel')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={closeSubmitting}
+                    onClick={() => void handleDesktopCloseDecision('quit')}
+                    className="ink-btn fill-coral px-3 py-1.5 text-xs"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>{t('desktopClose.quitBtn')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={closeSubmitting}
+                    onClick={() => void handleDesktopCloseDecision('tray')}
+                    className="ink-btn fill-mint px-3.5 py-1.5 text-xs"
+                  >
+                    <Minimize2 className="w-3.5 h-3.5" />
+                    <span>{t('desktopClose.trayBtn')}</span>
+                  </button>
+                </div>
+              </div>
             </motion.div>
           </motion.div>
         )}

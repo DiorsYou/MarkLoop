@@ -15,4 +15,35 @@ contextBridge.exposeInMainWorld('learningOSDesktop', {
   floatSticky: (sticky) => ipcRenderer.invoke('desktop:float-sticky', sticky),
   listCaptureSources: () => ipcRenderer.invoke('desktop:list-capture-sources'),
   selectCaptureSource: (sourceId) => ipcRenderer.invoke('desktop:select-capture-source', sourceId),
+  getCloseBehavior: () => ipcRenderer.invoke('desktop:get-close-behavior'),
+  setCloseBehavior: (behavior) => ipcRenderer.invoke('desktop:set-close-behavior', behavior),
+  onCloseRequested: (handler) => {
+    if (typeof handler !== 'function') return () => {};
+    const listener = () => {
+      try {
+        handler();
+      } catch {
+        // Ignore renderer callback errors
+      }
+    };
+    ipcRenderer.on('desktop:close-requested', listener);
+    return () => {
+      ipcRenderer.removeListener('desktop:close-requested', listener);
+    };
+  },
+  respondCloseRequest: (decision) => ipcRenderer.invoke('desktop:respond-close-request', decision),
+  onCloseBehaviorChanged: (handler) => {
+    if (typeof handler !== 'function') return () => {};
+    const listener = (_event, behavior) => {
+      try {
+        handler(behavior);
+      } catch {
+        // Ignore renderer callback errors
+      }
+    };
+    ipcRenderer.on('desktop:close-behavior-changed', listener);
+    return () => {
+      ipcRenderer.removeListener('desktop:close-behavior-changed', listener);
+    };
+  },
 });

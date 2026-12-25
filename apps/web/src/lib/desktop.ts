@@ -3,6 +3,7 @@ import type {
   AppLocale,
   DesktopBridge,
   DesktopCaptureSource,
+  DesktopCloseBehavior,
 } from '@learning-os/shared';
 import { getStoredLocale, tOs } from './i18nCore';
 
@@ -254,21 +255,22 @@ export async function floatDesktopSticky(sticky: {
   title: string;
   text: string;
   accent: AccentToken;
+  locale?: AppLocale;
 }): Promise<boolean> {
+  const activeLocale = sticky.locale ?? getStoredLocale();
+
   // 1. Native Electron always-on-top mini window
   const bridge = getDesktopBridge();
   if (bridge && typeof bridge.floatSticky === 'function') {
     try {
-      await bridge.floatSticky(sticky);
-      return true;
+      const res = await bridge.floatSticky({ ...sticky, locale: activeLocale });
+      return res && typeof res === 'object' ? Boolean(res.ok) : true;
     } catch {
       return false;
     }
   }
 
   if (typeof window === 'undefined') return false;
-
-  const activeLocale = getStoredLocale();
 
   // 2. Chrome / Edge 116+ Document Picture-in-Picture (true OS-level always-on-top floating window!)
   if (window.documentPictureInPicture && typeof window.documentPictureInPicture.requestWindow === 'function') {
@@ -325,5 +327,79 @@ export async function floatDesktopSticky(sticky: {
     return true;
   } catch {
     return false;
+  }
+}
+
+function normalizeCloseBehavior(value: unknown): DesktopCloseBehavior | null {
+  if (value === 'ask' || value === 'tray' || value === 'quit') {
+    return value;
+  }
+  return null;
+}
+
+export async function getDesktopCloseBehavior(): Promise<DesktopCloseBehavior | null> {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.getCloseBehavior !== 'function') return null;
+  try {
+    return normalizeCloseBehavior(await bridge.getCloseBehavior());
+  } catch {
+    return null;
+  }
+}
+
+export async function setDesktopCloseBehavior(
+  behavior: DesktopCloseBehavior,
+): Promise<DesktopCloseBehavior> {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.setCloseBehavior !== 'function') return behavior;
+  try {
+    const saved = await bridge.setCloseBehavior(behavior);
+    return normalizeCloseBehavior(saved) ?? behavior;
+  } catch {
+    return behavior;
+  }
+}
+
+export function onDesktopCloseRequested(handler: () => void): () => void {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.onCloseRequested !== 'function') {
+    return () => {};
+  }
+  try {
+    const unsubscribe = bridge.onCloseRequested(handler);
+    return typeof unsubscribe === 'function' ? unsubscribe : () => {};
+  } catch {
+    return () => {};
+  }
+}
+
+export async function respondDesktopCloseRequest(decision: {
+  action: 'tray' | 'quit' | 'cancel';
+  remember?: boolean;
+}): Promise<void> {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.respondCloseRequest !== 'function') return;
+  try {
+    await bridge.respondCloseRequest(decision);
+  } catch {
+    // Ignore bridge disconnect errors during quit
+  }
+}
+
+export function onDesktopCloseBehaviorChanged(
+  handler: (behavior: DesktopCloseBehavior) => void,
+): () => void {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.onCloseBehaviorChanged !== 'function') {
+    return () => {};
+  }
+  try {
+    const unsubscribe = bridge.onCloseBehaviorChanged((raw) => {
+      const normalized = normalizeCloseBehavior(raw);
+      if (normalized) handler(normalized);
+    });
+    return typeof unsubscribe === 'function' ? unsubscribe : () => {};
+  } catch {
+    return () => {};
   }
 }

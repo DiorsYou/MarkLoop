@@ -8,6 +8,7 @@ import type {
   ChatMessage,
   ContextBudgetSnapshot,
   CustomToolDefinition,
+  DesktopCloseBehavior,
   ExtractCardsRequest,
   ExtractCardsResponse,
   ForgePluginRequest,
@@ -24,6 +25,7 @@ import type {
   UIPreferences,
 } from '@learning-os/shared';
 import * as api from '../lib/api';
+import { isDesktopApp, setDesktopCloseBehavior } from '../lib/desktop';
 import {
   applyLocaleToDom,
   getStoredLocale,
@@ -80,7 +82,14 @@ export const DEFAULT_UI_PREFERENCES: UIPreferences = {
   paperTint: 'warm',
   highlightYellow: '#FFE77A',
   defaultReasoningEffort: 'medium',
+  closeBehavior: 'ask',
 };
+
+const VALID_CLOSE_BEHAVIORS: ReadonlySet<DesktopCloseBehavior> = new Set([
+  'ask',
+  'tray',
+  'quit',
+]);
 
 const VALID_PAPER_TINTS: ReadonlySet<UIPreferences['paperTint']> = new Set([
   'warm',
@@ -137,6 +146,11 @@ function normalizePreferences(
   const locale: AppLocale | undefined =
     input?.locale === 'en' || input?.locale === 'zh-CN' ? input.locale : base.locale;
 
+  const closeBehavior: DesktopCloseBehavior =
+    input?.closeBehavior && VALID_CLOSE_BEHAVIORS.has(input.closeBehavior)
+      ? input.closeBehavior
+      : base.closeBehavior;
+
   return {
     locale,
     fontScale,
@@ -144,6 +158,7 @@ function normalizePreferences(
     paperTint,
     highlightYellow,
     defaultReasoningEffort,
+    closeBehavior,
   };
 }
 
@@ -168,6 +183,8 @@ function applyPreferencesToDom(prefs: UIPreferences): void {
 export interface ToolActivityItem {
   id: string;
   name: string;
+  toolCallId?: string;
+  phase?: 'drafting' | 'running';
   status: 'running' | 'ok' | 'error';
   summary: string;
 }
@@ -185,6 +202,9 @@ export interface OSCommandState {
   prompt: string;
   stickyId: string | null;
   reply: string;
+  reasoning: string;
+  startedAt: number | null;
+  aborted?: boolean;
   toolActivities: ToolActivityItem[];
   createdTargets: OSCreatedTarget[];
   error: string | null;
@@ -196,6 +216,9 @@ const INITIAL_OS_COMMAND_STATE: OSCommandState = {
   prompt: '',
   stickyId: null,
   reply: '',
+  reasoning: '',
+  startedAt: null,
+  aborted: false,
   toolActivities: [],
   createdTargets: [],
   error: null,
@@ -300,17 +323,77 @@ let activeStreamGeneration = 0;
 let activeOSController: AbortController | null = null;
 let activeOSGeneration = 0;
 
+function extractToolCallId(trace: HarnessTraceEvent): string | undefined {
+  const raw = trace.detail?.toolCallId;
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
+}
+
 function applyTraceToToolActivities(
   current: ToolActivityItem[],
   trace: HarnessTraceEvent,
 ): ToolActivityItem[] {
   if (trace.type === 'tool_call') {
     const name = extractToolName(trace);
+    const toolCallId = extractToolCallId(trace);
+    const phase: 'drafting' | 'running' =
+      trace.detail?.phase === 'drafting' ? 'drafting' : 'running';
+
+    let matchIdx = -1;
+    if (toolCallId) {
+      for (let i = current.length - 1; i >= 0; i -= 1) {
+        if (current[i].status === 'running' && current[i].toolCallId === toolCallId) {
+          matchIdx = i;
+          break;
+        }
+      }
+    }
+    if (matchIdx === -1 && phase === 'running') {
+      for (let i = current.length - 1; i >= 0; i -= 1) {
+        if (
+          current[i].status === 'running' &&
+          current[i].phase === 'drafting' &&
+          current[i].name === name
+        ) {
+          matchIdx = i;
+          break;
+        }
+      }
+    }
+    if (matchIdx === -1 && phase === 'drafting' && !toolCallId) {
+      for (let i = current.length - 1; i >= 0; i -= 1) {
+        if (
+          current[i].status === 'running' &&
+          current[i].phase === 'drafting' &&
+          current[i].name === name &&
+          !current[i].toolCallId
+        ) {
+          matchIdx = i;
+          break;
+        }
+      }
+    }
+
+    if (matchIdx >= 0) {
+      return current.map((item, idx) =>
+        idx === matchIdx
+          ? {
+              ...item,
+              toolCallId: toolCallId ?? item.toolCallId,
+              phase,
+              status: 'running' as const,
+              summary: trace.summary,
+            }
+          : item,
+      );
+    }
+
     return [
       ...current,
       {
         id: trace.id,
         name,
+        toolCallId,
+        phase,
         status: 'running',
         summary: trace.summary,
       },
@@ -318,16 +401,27 @@ function applyTraceToToolActivities(
   }
   if (trace.type === 'tool_result') {
     const name = extractToolName(trace);
+    const toolCallId = extractToolCallId(trace);
     const failed =
       trace.detail?.ok === false ||
       (typeof trace.detail?.error === 'string' && trace.detail.error.length > 0);
     const nextStatus: 'ok' | 'error' = failed ? 'error' : 'ok';
 
     let matchIdx = -1;
-    for (let i = current.length - 1; i >= 0; i -= 1) {
-      if (current[i].status === 'running' && current[i].name === name) {
-        matchIdx = i;
-        break;
+    if (toolCallId) {
+      for (let i = current.length - 1; i >= 0; i -= 1) {
+        if (current[i].status === 'running' && current[i].toolCallId === toolCallId) {
+          matchIdx = i;
+          break;
+        }
+      }
+    }
+    if (matchIdx === -1) {
+      for (let i = current.length - 1; i >= 0; i -= 1) {
+        if (current[i].status === 'running' && current[i].name === name) {
+          matchIdx = i;
+          break;
+        }
       }
     }
     if (matchIdx === -1) {
@@ -341,7 +435,9 @@ function applyTraceToToolActivities(
 
     if (matchIdx >= 0) {
       return current.map((item, idx) =>
-        idx === matchIdx ? { ...item, status: nextStatus, summary: trace.summary } : item,
+        idx === matchIdx
+          ? { ...item, status: nextStatus, phase: undefined, summary: trace.summary }
+          : item,
       );
     }
     return [
@@ -349,6 +445,7 @@ function applyTraceToToolActivities(
       {
         id: trace.id,
         name,
+        toolCallId,
         status: nextStatus,
         summary: trace.summary,
       },
@@ -566,6 +663,8 @@ export interface OSStoreState {
   chatsByCard: Record<string, ChatMessage[]>;
   streamingCardId: string | null;
   streamingText: string;
+  streamingReasoning: string;
+  streamingStartedAt: number | null;
   queuedAgentMessage: QueuedAgentMessage | null;
   activeToolActivities: ToolActivityItem[];
   osCommandState: OSCommandState;
@@ -600,7 +699,7 @@ export interface OSStoreState {
   rewindChat: (cardId: string, keepCount: number) => Promise<void>;
   compactChat: (pluginId: string, cardId: string) => Promise<CompactChatResult | null>;
   runOSCommand: (req: OSCommandRequest) => Promise<void>;
-  abortOSCommand: (mode?: 'stop' | 'steer') => string;
+  abortOSCommand: (mode?: 'stop' | 'steer') => AbortAgentStreamResult;
   clearOSCommand: () => void;
   sendAgentMessage: (opts: SendAgentMessageOpts) => Promise<void>;
   addCard: (
@@ -655,6 +754,7 @@ export interface OSStoreState {
   setLocale: (next: AppLocale) => Promise<void>;
   updatePreferences: (patch: Partial<UIPreferences>) => Promise<UIPreferences>;
   resetPreferences: () => Promise<UIPreferences>;
+  syncCloseBehaviorFromDesktop: (behavior: DesktopCloseBehavior) => void;
   applyUIAction: (action: UIActionEvent) => void;
   setPendingAgentDraft: (text: string | null) => void;
   startFocusTimer: (minutes: number, label?: string) => void;
@@ -693,6 +793,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   chatsByCard: {},
   streamingCardId: null,
   streamingText: '',
+  streamingReasoning: '',
+  streamingStartedAt: null,
   queuedAgentMessage: null,
   activeToolActivities: [],
   osCommandState: INITIAL_OS_COMMAND_STATE,
@@ -753,6 +855,9 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         locale: resolvedLocale,
       });
       applyPreferencesToDom(preferences);
+      if (isDesktopApp()) {
+        void setDesktopCloseBehavior(preferences.closeBehavior);
+      }
 
       let finalSkills = fetchedSkills;
       if (resolvedLocale !== bootLocale) {
@@ -904,7 +1009,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   },
 
   abortOSCommand: (mode = 'stop') => {
-    const partial = get().osCommandState.reply;
+    const currentOs = get().osCommandState;
+    const partialText = currentOs.reply;
     const locale = get().locale;
     activeOSGeneration += 1;
     if (activeOSController) {
@@ -912,14 +1018,22 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       activeOSController = null;
     }
 
+    const hasReply = partialText.trim().length > 0;
+    const restoredPrompt =
+      mode === 'stop' && !hasReply && currentOs.prompt.trim()
+        ? currentOs.prompt
+        : null;
+
     set((s) => ({
       osCommandState: {
         ...s.osCommandState,
         running: false,
+        startedAt: null,
+        aborted: mode === 'stop',
         reply:
-          mode === 'stop' && partial.trim()
-            ? `${partial}\n\n> *[${tOs(locale, 'store.interruptedByYou')}]*`
-            : partial,
+          mode === 'stop' && hasReply
+            ? `${partialText}\n\n> *[${tOs(locale, 'store.interruptedByYou')}]*`
+            : partialText,
         toolActivities:
           mode === 'steer'
             ? []
@@ -928,6 +1042,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
                   ? {
                       ...item,
                       status: 'error' as const,
+                      phase: undefined,
                       summary: `${item.summary}${tOs(locale, 'store.stoppedSuffix')}`,
                     }
                   : item,
@@ -935,7 +1050,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       },
     }));
 
-    return partial;
+    return { partialText, restoredPrompt };
   },
 
   clearOSCommand: () => {
@@ -953,9 +1068,9 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
 
     let interruptedPreviousText = req.interruptedPreviousText;
     if (get().osCommandState.running) {
-      const partial = get().abortOSCommand('steer');
-      if (partial.trim()) {
-        interruptedPreviousText = partial;
+      const { partialText } = get().abortOSCommand('steer');
+      if (partialText.trim()) {
+        interruptedPreviousText = partialText;
       }
     }
 
@@ -972,6 +1087,9 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         prompt: trimmed,
         stickyId: req.stickyId ?? null,
         reply: '',
+        reasoning: '',
+        startedAt: Date.now(),
+        aborted: false,
         toolActivities: [],
         createdTargets: [],
         error: null,
@@ -979,6 +1097,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     });
 
     let accumulated = '';
+    let accumulatedReasoning = '';
     let shouldRefreshVault = false;
 
     try {
@@ -1008,6 +1127,16 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           onBudget: (budget) => {
             if (myGen !== activeOSGeneration) return;
             set({ contextBudget: budget });
+          },
+          onReasoningDelta: (delta) => {
+            if (myGen !== activeOSGeneration) return;
+            accumulatedReasoning += delta;
+            set((s) => ({
+              osCommandState: {
+                ...s.osCommandState,
+                reasoning: accumulatedReasoning,
+              },
+            }));
           },
           onTextDelta: (delta) => {
             if (myGen !== activeOSGeneration) return;
@@ -1067,6 +1196,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
               osCommandState: {
                 ...s.osCommandState,
                 running: false,
+                startedAt: null,
                 reply: finalReply || s.osCommandState.reply,
               },
             }));
@@ -1077,6 +1207,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
               osCommandState: {
                 ...s.osCommandState,
                 running: false,
+                startedAt: null,
                 error: err.message,
               },
             }));
@@ -1091,6 +1222,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         osCommandState: {
           ...s.osCommandState,
           running: false,
+          startedAt: null,
         },
       }));
 
@@ -1103,6 +1235,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         osCommandState: {
           ...s.osCommandState,
           running: false,
+          startedAt: null,
           error: err instanceof Error ? err.message : tOs(get().locale, 'store.errOSCommand'),
         },
       }));
@@ -1155,6 +1288,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           return {
             streamingCardId: null,
             streamingText: '',
+            streamingReasoning: '',
+            streamingStartedAt: null,
             activeToolActivities: nextActivities,
             ...(shouldPopUser
               ? {
@@ -1206,6 +1341,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           return {
             streamingCardId: null,
             streamingText: '',
+            streamingReasoning: '',
+            streamingStartedAt: null,
             activeToolActivities: nextActivities,
             chatsByCard: {
               ...s.chatsByCard,
@@ -1251,6 +1388,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       set({
         streamingCardId: null,
         streamingText: '',
+        streamingReasoning: '',
+        streamingStartedAt: null,
         activeToolActivities: [],
       });
     }
@@ -1361,6 +1500,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       compareCardId: effectiveCompareId ?? s.compareCardId,
       streamingCardId: cardId,
       streamingText: '',
+      streamingReasoning: '',
+      streamingStartedAt: Date.now(),
       activeToolActivities: [],
       chatsByCard: {
         ...s.chatsByCard,
@@ -1369,6 +1510,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     }));
 
     let accumulated = '';
+    let accumulatedReasoning = '';
     let gotDone = false;
     let streamErrored = false;
     let shouldRefreshVault = false;
@@ -1417,6 +1559,11 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           onBudget: (budget) => {
             if (myGen !== activeStreamGeneration) return;
             set({ contextBudget: budget });
+          },
+          onReasoningDelta: (delta) => {
+            if (myGen !== activeStreamGeneration) return;
+            accumulatedReasoning += delta;
+            set({ streamingReasoning: accumulatedReasoning });
           },
           onTextDelta: (delta) => {
             if (myGen !== activeStreamGeneration) return;
@@ -1490,6 +1637,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
               set((s) => ({
                 streamingCardId: null,
                 streamingText: '',
+                streamingReasoning: '',
+                streamingStartedAt: null,
                 contextBudget: serverBudget ?? s.contextBudget,
                 chatsByCard: {
                   ...s.chatsByCard,
@@ -1500,6 +1649,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
               set((s) => ({
                 streamingCardId: null,
                 streamingText: '',
+                streamingReasoning: '',
+                streamingStartedAt: null,
                 contextBudget: serverBudget ?? s.contextBudget,
               }));
             }
@@ -1510,6 +1661,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
             set((s) => ({
               streamingCardId: null,
               streamingText: '',
+              streamingReasoning: '',
+              streamingStartedAt: null,
               error: err.message,
               chatsByCard: {
                 ...s.chatsByCard,
@@ -1544,13 +1697,20 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         set((s) => ({
           streamingCardId: null,
           streamingText: '',
+          streamingReasoning: '',
+          streamingStartedAt: null,
           chatsByCard: {
             ...s.chatsByCard,
             [cardId]: [...(s.chatsByCard[cardId] ?? []), fallbackMsg],
           },
         }));
       } else if (!gotDone) {
-        set({ streamingCardId: null, streamingText: '' });
+        set({
+          streamingCardId: null,
+          streamingText: '',
+          streamingReasoning: '',
+          streamingStartedAt: null,
+        });
       }
 
       // Re-sync authoritative persisted chat history & vault state after stream completes
@@ -1602,6 +1762,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       set({
         streamingCardId: null,
         streamingText: '',
+        streamingReasoning: '',
+        streamingStartedAt: null,
         error: err instanceof Error ? err.message : tOs(get().locale, 'store.errAgentStream'),
       });
     } finally {
@@ -1982,11 +2144,21 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     const optimistic = normalizePreferences(patch, get().preferences);
     applyPreferencesToDom(optimistic);
     set({ preferences: optimistic });
+    if (patch.closeBehavior !== undefined && isDesktopApp()) {
+      void setDesktopCloseBehavior(optimistic.closeBehavior);
+    }
     try {
       const saved = await api.savePreferences(patch);
       const normalized = normalizePreferences(saved, optimistic);
       applyPreferencesToDom(normalized);
       set({ preferences: normalized });
+      if (
+        patch.closeBehavior !== undefined &&
+        isDesktopApp() &&
+        normalized.closeBehavior !== optimistic.closeBehavior
+      ) {
+        void setDesktopCloseBehavior(normalized.closeBehavior);
+      }
       return normalized;
     } catch (err) {
       set({
@@ -2004,11 +2176,17 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     const base = { ...DEFAULT_UI_PREFERENCES, locale: currentLocale };
     applyPreferencesToDom(base);
     set({ preferences: base });
+    if (isDesktopApp()) {
+      void setDesktopCloseBehavior(base.closeBehavior);
+    }
     try {
       const reset = await api.resetPreferences();
       const normalized = normalizePreferences({ ...reset, locale: currentLocale }, base);
       applyPreferencesToDom(normalized);
       set({ preferences: normalized });
+      if (isDesktopApp()) {
+        void setDesktopCloseBehavior(normalized.closeBehavior);
+      }
       if (reset.locale !== currentLocale) {
         void api.savePreferences({ locale: currentLocale }).catch(() => undefined);
       }
@@ -2022,6 +2200,13 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       });
       return base;
     }
+  },
+
+  syncCloseBehaviorFromDesktop: (behavior) => {
+    if (!VALID_CLOSE_BEHAVIORS.has(behavior)) return;
+    const next = normalizePreferences({ closeBehavior: behavior }, get().preferences);
+    applyPreferencesToDom(next);
+    set({ preferences: next });
   },
 
   applyUIAction: (action) => {
@@ -2099,6 +2284,9 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       case 'apply_preferences': {
         const normalized = normalizePreferences(action.preferences, get().preferences);
         applyPreferencesToDom(normalized);
+        if (action.preferences.closeBehavior && isDesktopApp()) {
+          void setDesktopCloseBehavior(normalized.closeBehavior);
+        }
         const nextLocale =
           action.preferences.locale === 'en' || action.preferences.locale === 'zh-CN'
             ? action.preferences.locale
@@ -2311,6 +2499,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       set({
         streamingCardId: null,
         streamingText: '',
+        streamingReasoning: '',
+        streamingStartedAt: null,
         activeToolActivities: [],
       });
     }

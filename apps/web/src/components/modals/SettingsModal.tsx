@@ -13,6 +13,7 @@ import {
   Loader2,
   Lock,
   Mic,
+  Monitor,
   Palette,
   Plug,
   Plus,
@@ -30,6 +31,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type {
+  DesktopCloseBehavior,
   DiagnosticsBundle,
   McpServerStatus,
   ModelCapabilityInfo,
@@ -147,6 +149,16 @@ const DEFAULT_EFFORT_OPTIONS: Array<{
   { value: 'low', labelKey: 'settings.appearance.effortLow' },
   { value: 'medium', labelKey: 'settings.appearance.effortMed' },
   { value: 'high', labelKey: 'settings.appearance.effortHigh' },
+];
+
+const DESKTOP_CLOSE_OPTIONS: Array<{
+  value: DesktopCloseBehavior;
+  labelKey: OsMessageKey;
+  activeFill: string;
+}> = [
+  { value: 'ask', labelKey: 'settings.desktopClose.ask', activeFill: 'fill-cream' },
+  { value: 'tray', labelKey: 'settings.desktopClose.tray', activeFill: 'fill-mint' },
+  { value: 'quit', labelKey: 'settings.desktopClose.quit', activeFill: 'fill-coral' },
 ];
 
 function parseCliArgs(input: string): string[] {
@@ -1311,6 +1323,41 @@ export function SettingsModal() {
 
                     {prefNotice && (
                       <p className="text-[11px] font-black text-[var(--em-green)]">{prefNotice}</p>
+                    )}
+
+                    {isDesktopApp() && (
+                      <div className="rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] px-2.5 py-2 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span className="inline-flex items-center gap-1.5 text-[11.5px] font-black">
+                            <Monitor className="w-3.5 h-3.5 shrink-0" />
+                            <span>{t('settings.desktopClose.title')}</span>
+                          </span>
+                          <span className="text-[10.5px] font-bold text-[var(--ink-muted)]">
+                            {t('settings.desktopClose.desc')}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {DESKTOP_CLOSE_OPTIONS.map((opt) => {
+                            const active = preferences.closeBehavior === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() =>
+                                  void updatePreferences({ closeBehavior: opt.value })
+                                }
+                                className={`rounded-md border-[1.5px] border-[var(--ink)] px-2.5 py-1 text-[11px] font-black transition-all ${
+                                  active
+                                    ? `${opt.activeFill} shadow-[2px_2px_0_var(--shadow-ink)]`
+                                    : 'bg-[var(--bg-surface)] hover:bg-[var(--fill-cream)]'
+                                }`}
+                              >
+                                {t(opt.labelKey)}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     )}
                   </div>
 

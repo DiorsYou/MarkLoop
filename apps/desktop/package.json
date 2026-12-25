@@ -29,6 +29,7 @@
     "files": [
       "main.cjs",
       "preload.cjs",
+      "sticky-preload.cjs",
       "assets/**/*",
       "package.json"
     ],

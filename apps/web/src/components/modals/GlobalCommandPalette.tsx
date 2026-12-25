@@ -81,6 +81,21 @@ export function GlobalCommandPalette({ open, onClose }: GlobalCommandPaletteProp
     return () => window.clearTimeout(timer);
   }, [open]);
 
+  // Capture-phase Escape handler so Esc closes the palette regardless of focus
+  // and never leaks through to OSHarnessBar or other global Escape listeners
+  useEffect(() => {
+    if (!open) return;
+    const onCaptureKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onCaptureKeyDown, true);
+    return () => window.removeEventListener('keydown', onCaptureKeyDown, true);
+  }, [open, onClose]);
+
   const pluginMap = useMemo(
     () => new Map(plugins.map((p) => [p.id, p])),
     [plugins],
@@ -327,6 +342,7 @@ export function GlobalCommandPalette({ open, onClose }: GlobalCommandPaletteProp
 
     if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
       onClose();
       return;
     }
@@ -480,9 +496,15 @@ export function GlobalCommandPalette({ open, onClose }: GlobalCommandPaletteProp
                   <X className="w-3.5 h-3.5" />
                 </button>
               )}
-              <kbd className="hidden sm:inline-flex items-center rounded border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5 text-[10px] font-black text-[var(--ink-soft)]">
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label={t('palette.closeAria')}
+                title={t('palette.closeTitle')}
+                className="inline-flex items-center rounded border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] hover:bg-[var(--fill-coral)] px-1.5 py-0.5 text-[10px] font-black text-[var(--ink-soft)] hover:text-[var(--ink)] transition-colors cursor-pointer shrink-0"
+              >
                 Esc
-              </kbd>
+              </button>
             </div>
 
             {/* Filtered Results List */}

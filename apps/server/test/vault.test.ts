@@ -863,12 +863,13 @@ describe('VaultStore', () => {
     }
     expect(store.listCardRevisions('plug-harness', card.id).length).toBe(15);
 
-    // 2. UIPreferences defaults, clamping, allowlist, hex validation, reset
+    // 2. UIPreferences defaults, clamping, allowlist, hex validation, closeBehavior, reset
     const defPrefs = store.getPreferences();
     expect(defPrefs.fontScale).toBe(1);
     expect(defPrefs.lineHeight).toBe(1.7);
     expect(defPrefs.paperTint).toBe('warm');
     expect(defPrefs.defaultReasoningEffort).toBe('medium');
+    expect(defPrefs.closeBehavior).toBe('ask');
 
     const clamped = store.updatePreferences({
       fontScale: 2.5,
@@ -876,23 +877,29 @@ describe('VaultStore', () => {
       paperTint: 'sage',
       highlightYellow: '#aabbcc',
       defaultReasoningEffort: 'high',
+      closeBehavior: 'tray',
     });
     expect(clamped.fontScale).toBe(1.35);
     expect(clamped.lineHeight).toBe(1.45);
     expect(clamped.paperTint).toBe('sage');
     expect(clamped.highlightYellow).toBe('#AABBCC');
     expect(clamped.defaultReasoningEffort).toBe('high');
+    expect(clamped.closeBehavior).toBe('tray');
+    expect(store.updatePreferences({ closeBehavior: 'quit' }).closeBehavior).toBe('quit');
 
-    // Invalid hex color / tint must be ignored safely
+    // Invalid hex color / tint / closeBehavior must be ignored safely
     const safePrefs = store.updatePreferences({
       highlightYellow: 'red; background:url(x)',
       paperTint: 'neon' as unknown as 'warm',
+      closeBehavior: 'minimize' as unknown as 'ask',
     });
     expect(safePrefs.highlightYellow).toBe('#AABBCC');
     expect(safePrefs.paperTint).toBe('sage');
+    expect(safePrefs.closeBehavior).toBe('quit');
 
     const reset = store.resetPreferences();
     expect(reset).toEqual(defPrefs);
+    expect(reset.closeBehavior).toBe('ask');
 
     // 3. MCP server configs CRUD + header masking in listPublicMcpServers
     expect(store.listMcpServers()).toEqual([]);

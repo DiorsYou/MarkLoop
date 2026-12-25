@@ -86,6 +86,7 @@ export const osEn: OsMessages = {
   'sticky.windowTitle': '{title} · MarkLoop',
   'sticky.floatLabelDesktop': 'Float on Top',
   'sticky.floatLabelPopup': 'Pop Out',
+  'sticky.floatedFeedback': 'Floated ✓',
   'sticky.floatBadgePip': 'Pinned Note · Always on Top',
   'sticky.floatBadgePopup': 'Floating Note',
   'sticky.titleAria': 'Note title',
@@ -145,6 +146,15 @@ export const osEn: OsMessages = {
     'Saved locally in this browser. View or reset it on desktop under Settings → Mobile & Remote.',
   'remoteAuth.verifying': 'Verifying...',
   'remoteAuth.unlock': 'Unlock',
+
+  // Desktop Close Confirmation Modal
+  'desktopClose.title': 'Close MarkLoop',
+  'desktopClose.closeAria': 'Cancel close',
+  'desktopClose.desc':
+    'Hide the main window to the system tray to keep floating sticky notes and mobile sync running, or quit the app and close all floating notes together.',
+  'desktopClose.remember': 'Remember my choice and do not ask again (changeable in Settings)',
+  'desktopClose.trayBtn': 'Hide to Tray',
+  'desktopClose.quitBtn': 'Quit App',
 
   // Home desktop (OSHome)
   'home.checklistTitle': "Today's Study Plan",
@@ -216,6 +226,14 @@ export const osEn: OsMessages = {
   'cmdBar.toolDetailTitle': 'Open X-Ray to inspect tool details',
   'cmdBar.openTarget': 'Open: {label}',
   'cmdBar.processingPlaceholder': 'Processing request and running tools...',
+  'cmdBar.thinkingElapsed': 'Thinking · {sec}s',
+  'cmdBar.writingElapsed': 'Writing · {sec}s',
+  'cmdBar.thinkingStreamLabel': 'Thinking',
+  'cmdBar.thinkingToggleAria': 'Toggle thinking process',
+  'cmdBar.processingElapsed': 'Thinking and preparing tools · {sec}s...',
+  'cmdBar.thinkingWaitReply': 'Drafting reply · {sec}s...',
+  'cmdBar.stoppedNoOutput': 'Stopped before output',
+  'cmdBar.emptyReplyNotice': 'Finished without text output (check tool activity or X-Ray trace)',
   'cmdBar.starter1.label': 'Turn a note into an interactive card',
   'cmdBar.starter1.prompt':
     'Inspect my sticky notes, pick a topic suited for hands-on practice, create an interactive HTML widget card for it, and link the sticky note to the new card.',
@@ -320,6 +338,8 @@ export const osEn: OsMessages = {
   'palette.searchPlaceholder': 'Search libraries, cards, notes, or type a command for AI...',
   'palette.searchAria': 'Global search and AI command input',
   'palette.clearAria': 'Clear input',
+  'palette.closeAria': 'Close command palette',
+  'palette.closeTitle': 'Close command palette (Esc)',
   'palette.emptyResult': 'No matches. Type anything and press Enter to ask AI.',
   'palette.navHint': 'Navigate',
   'palette.openHint': 'Open / Run',
@@ -406,6 +426,12 @@ export const osEn: OsMessages = {
   'settings.appearance.effortLow': 'Low',
   'settings.appearance.effortMed': 'Med',
   'settings.appearance.effortHigh': 'High',
+  'settings.desktopClose.title': 'Desktop Window & Tray',
+  'settings.desktopClose.desc':
+    'Choose what happens when clicking the main window close button',
+  'settings.desktopClose.ask': 'Ask every time',
+  'settings.desktopClose.tray': 'Hide to system tray',
+  'settings.desktopClose.quit': 'Quit app',
 
   // Settings: Context Budget
   'settings.budget.title': 'Context Window Budget (Global)',

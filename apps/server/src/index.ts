@@ -1379,6 +1379,16 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
         }
       }
       stream.onAbort(onExternalAbort);
+      const keepaliveTimer = setInterval(() => {
+        if (abortController.signal.aborted) return;
+        void stream
+          .writeSSE({
+            event: 'ping',
+            data: JSON.stringify({ ts: Date.now() }),
+          })
+          .catch(() => {});
+      }, 10_000);
+      keepaliveTimer.unref?.();
 
       try {
         const result = await runAgentLoop(store, reqBody, {
@@ -1396,6 +1406,13 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
             await stream.writeSSE({
               event: 'budget',
               data: JSON.stringify(budget),
+            });
+          },
+          onReasoningDelta: async (delta) => {
+            if (abortController.signal.aborted) return;
+            await stream.writeSSE({
+              event: 'reasoning_delta',
+              data: JSON.stringify({ delta }),
             });
           },
           onTextDelta: async (delta) => {
@@ -1435,6 +1452,7 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
           data: JSON.stringify({ message }),
         });
       } finally {
+        clearInterval(keepaliveTimer);
         reqSignal?.removeEventListener('abort', onExternalAbort);
       }
     });
@@ -1466,6 +1484,16 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
         }
       }
       stream.onAbort(onExternalAbort);
+      const keepaliveTimer = setInterval(() => {
+        if (abortController.signal.aborted) return;
+        void stream
+          .writeSSE({
+            event: 'ping',
+            data: JSON.stringify({ ts: Date.now() }),
+          })
+          .catch(() => {});
+      }, 10_000);
+      keepaliveTimer.unref?.();
 
       try {
         const result = await runOSHarnessLoop(store, reqBody, {
@@ -1483,6 +1511,13 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
             await stream.writeSSE({
               event: 'budget',
               data: JSON.stringify(budget),
+            });
+          },
+          onReasoningDelta: async (delta) => {
+            if (abortController.signal.aborted) return;
+            await stream.writeSSE({
+              event: 'reasoning_delta',
+              data: JSON.stringify({ delta }),
             });
           },
           onTextDelta: async (delta) => {
@@ -1523,6 +1558,7 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
           data: JSON.stringify({ message }),
         });
       } finally {
+        clearInterval(keepaliveTimer);
         reqSignal?.removeEventListener('abort', onExternalAbort);
       }
     });

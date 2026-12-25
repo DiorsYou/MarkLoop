@@ -64,8 +64,111 @@ export interface AgentLoopCallbacks {
   mcpManager?: McpClientManager;
   onTrace?: (event: HarnessTraceEvent) => void | Promise<void>;
   onBudget?: (budget: ContextBudgetSnapshot) => void | Promise<void>;
+  onReasoningDelta?: (delta: string) => void | Promise<void>;
   onTextDelta?: (delta: string) => void | Promise<void>;
   onStatePatch?: (patch: StatePatchEvent) => void | Promise<void>;
+}
+
+export interface FullStreamPartLike {
+  type: string;
+  textDelta?: string;
+  toolName?: string;
+  toolCallId?: string;
+  error?: unknown;
+}
+
+export interface ConsumeFullStreamResult {
+  text: string;
+  reasoningChars: number;
+  draftedToolCalls: number;
+  aborted: boolean;
+}
+
+/**
+ * Consumes an AI SDK `streamText().fullStream` forwarding `reasoning` deltas,
+ * `tool-call-streaming-start` drafting traces, and `text-delta` chunks while explicitly
+ * surfacing `error` parts instead of swallowing them.
+ */
+export async function consumeAiSdkFullStream(
+  fullStream: AsyncIterable<FullStreamPartLike>,
+  options: {
+    locale?: AppLocale;
+    abortSignal?: AbortSignal;
+    onReasoningDelta?: (delta: string) => void | Promise<void>;
+    onTextDelta?: (delta: string) => void | Promise<void>;
+    emitTrace: (event: Omit<HarnessTraceEvent, 'id' | 'timestamp'>) => Promise<void> | void;
+  },
+): Promise<ConsumeFullStreamResult> {
+  let text = '';
+  let reasoningChars = 0;
+  let draftedToolCalls = 0;
+  let aborted = Boolean(options.abortSignal?.aborted);
+
+  for await (const part of fullStream) {
+    if (options.abortSignal?.aborted) {
+      aborted = true;
+      break;
+    }
+    if (!part || typeof part !== 'object') continue;
+
+    switch (part.type) {
+      case 'reasoning': {
+        const delta = typeof part.textDelta === 'string' ? part.textDelta : '';
+        if (delta) {
+          reasoningChars += delta.length;
+          await options.onReasoningDelta?.(delta);
+        }
+        break;
+      }
+
+      case 'tool-call-streaming-start': {
+        const toolName = typeof part.toolName === 'string' ? part.toolName : 'tool';
+        const toolCallId = typeof part.toolCallId === 'string' ? part.toolCallId : undefined;
+        draftedToolCalls += 1;
+        await options.emitTrace({
+          type: 'tool_call',
+          summary:
+            options.locale === 'en'
+              ? `Preparing tool ${toolName}...`
+              : `正在准备工具 ${toolName}...`,
+          detail: {
+            tool: toolName,
+            ...(toolCallId ? { toolCallId } : {}),
+            phase: 'drafting',
+          },
+        });
+        break;
+      }
+
+      case 'text-delta': {
+        const delta = typeof part.textDelta === 'string' ? part.textDelta : '';
+        if (delta) {
+          text += delta;
+          await options.onTextDelta?.(delta);
+        }
+        break;
+      }
+
+      case 'error': {
+        const err = part.error;
+        if (err instanceof Error) {
+          throw err;
+        }
+        const msg =
+          typeof err === 'string'
+            ? err
+            : err && typeof err === 'object' && 'message' in err
+              ? String((err as { message: unknown }).message)
+              : JSON.stringify(err ?? 'Unknown stream error');
+        throw new Error(msg);
+      }
+
+      default:
+        break;
+    }
+  }
+
+  return { text, reasoningChars, draftedToolCalls, aborted };
 }
 
 export interface AgentLoopResult {
@@ -531,12 +634,15 @@ export async function runAgentLoop(
         req.reasoningEffort,
       );
 
+      let emittedAnyProgress = false;
       const runStreamAttempt = async (withProviderOptions: boolean): Promise<void> => {
         const streamResult = streamText({
           model: resolved.model,
           system: built.systemPrefix,
           messages: built.messages,
-          ...(supportsTools ? { tools, maxSteps: AGENT_MAX_STEPS } : {}),
+          ...(supportsTools
+            ? { tools, maxSteps: AGENT_MAX_STEPS, toolCallStreaming: true }
+            : {}),
           ...(withProviderOptions && reasoningProviderOptions
             ? { providerOptions: reasoningProviderOptions }
             : {}),
@@ -546,14 +652,28 @@ export async function runAgentLoop(
           },
         });
 
-        for await (const delta of streamResult.textStream) {
-          if (abortSignal?.aborted) {
-            aborted = true;
-            break;
-          }
-          if (!delta) continue;
-          fullText += delta;
-          await callbacks.onTextDelta?.(delta);
+        const consumed = await consumeAiSdkFullStream(
+          streamResult.fullStream as AsyncIterable<FullStreamPartLike>,
+          {
+            locale: effectiveLocale,
+            abortSignal,
+            onReasoningDelta: async (delta) => {
+              emittedAnyProgress = true;
+              await callbacks.onReasoningDelta?.(delta);
+            },
+            onTextDelta: async (delta) => {
+              emittedAnyProgress = true;
+              await callbacks.onTextDelta?.(delta);
+            },
+            emitTrace: async (evt) => {
+              emittedAnyProgress = true;
+              await emitTrace(evt);
+            },
+          },
+        );
+        fullText += consumed.text;
+        if (consumed.aborted) {
+          aborted = true;
         }
       };
 
@@ -564,7 +684,7 @@ export async function runAgentLoop(
           // Fail-soft: if an upstream provider rejects reasoning_effort/thinking before emitting output, retry cleanly without providerOptions
           if (
             reasoningProviderOptions &&
-            !fullText &&
+            !emittedAnyProgress &&
             !isAbortSignalError(firstErr, abortSignal)
           ) {
             await runStreamAttempt(false);
@@ -923,6 +1043,7 @@ export async function runOSHarnessLoop(
         req.reasoningEffort,
       );
 
+      let emittedAnyProgress = false;
       const runOSStreamAttempt = async (withProviderOptions: boolean): Promise<void> => {
         const streamResult = streamText({
           model: resolved.model,
@@ -941,7 +1062,9 @@ export async function runOSHarnessLoop(
               content: req.message,
             },
           ],
-          ...(supportsTools ? { tools, maxSteps: OS_HARNESS_MAX_STEPS } : {}),
+          ...(supportsTools
+            ? { tools, maxSteps: OS_HARNESS_MAX_STEPS, toolCallStreaming: true }
+            : {}),
           ...(withProviderOptions && reasoningProviderOptions
             ? { providerOptions: reasoningProviderOptions }
             : {}),
@@ -951,14 +1074,28 @@ export async function runOSHarnessLoop(
           },
         });
 
-        for await (const delta of streamResult.textStream) {
-          if (abortSignal?.aborted) {
-            aborted = true;
-            break;
-          }
-          if (!delta) continue;
-          fullText += delta;
-          await callbacks.onTextDelta?.(delta);
+        const consumed = await consumeAiSdkFullStream(
+          streamResult.fullStream as AsyncIterable<FullStreamPartLike>,
+          {
+            locale: effectiveLocale,
+            abortSignal,
+            onReasoningDelta: async (delta) => {
+              emittedAnyProgress = true;
+              await callbacks.onReasoningDelta?.(delta);
+            },
+            onTextDelta: async (delta) => {
+              emittedAnyProgress = true;
+              await callbacks.onTextDelta?.(delta);
+            },
+            emitTrace: async (evt) => {
+              emittedAnyProgress = true;
+              await emitTrace(evt);
+            },
+          },
+        );
+        fullText += consumed.text;
+        if (consumed.aborted) {
+          aborted = true;
         }
       };
 
@@ -968,7 +1105,7 @@ export async function runOSHarnessLoop(
         } catch (firstErr) {
           if (
             reasoningProviderOptions &&
-            !fullText &&
+            !emittedAnyProgress &&
             !isAbortSignalError(firstErr, abortSignal)
           ) {
             await runOSStreamAttempt(false);

@@ -6,9 +6,12 @@ const {
   desktopCapturer,
   dialog,
   ipcMain,
+  Menu,
+  nativeImage,
   screen,
   session,
   shell,
+  Tray,
 } = require('electron');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -172,10 +175,324 @@ process.on('unhandledRejection', (reason) => {
 
 let mainWindow = null;
 const stickyWindows = new Map();
+let appTray = null;
 let embeddedServerHandle = null;
 let serverPort = PREFERRED_PORT;
+let activeVaultDir = null;
+let currentCloseBehavior = 'ask';
+let mainAppLoaded = false;
+let closeDialogPending = false;
+let isQuitting = false;
+let quitPromise = null;
 let isShuttingDown = false;
 let selectedCaptureSourceId = null;
+
+function normalizeCloseBehavior(value) {
+  if (value === 'tray' || value === 'quit' || value === 'ask') {
+    return value;
+  }
+  return 'ask';
+}
+
+function getPreferencesFilePath() {
+  return path.join(activeVaultDir || resolveVaultDir(), 'preferences.json');
+}
+
+function readPreferencesFromDisk() {
+  const prefPath = getPreferencesFilePath();
+  try {
+    if (!fs.existsSync(prefPath)) return {};
+    const raw = fs.readFileSync(prefPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function readCloseBehaviorFromDisk() {
+  const prefs = readPreferencesFromDisk();
+  const normalized = normalizeCloseBehavior(prefs.closeBehavior);
+  currentCloseBehavior = normalized;
+  return normalized;
+}
+
+function readLocaleFromDisk() {
+  const prefs = readPreferencesFromDisk();
+  return prefs.locale === 'en' ? 'en' : 'zh-CN';
+}
+
+function writeCloseBehaviorToDisk(behavior) {
+  const normalized = normalizeCloseBehavior(behavior);
+  const prefPath = getPreferencesFilePath();
+  try {
+    fs.mkdirSync(path.dirname(prefPath), { recursive: true });
+    const existing = readPreferencesFromDisk();
+    const next = { ...existing, closeBehavior: normalized };
+    const serialized = `${JSON.stringify(next, null, 2)}\n`;
+    const tmpPath = `${prefPath}.${process.pid}.${Date.now()}.tmp`;
+    try {
+      fs.writeFileSync(tmpPath, serialized, 'utf8');
+      fs.renameSync(tmpPath, prefPath);
+    } catch {
+      try {
+        fs.rmSync(tmpPath, { force: true });
+      } catch {
+        // Ignore temp cleanup error
+      }
+      fs.writeFileSync(prefPath, serialized, 'utf8');
+    }
+  } catch (err) {
+    bootLog('PREF_WRITE_ERR', err instanceof Error ? err.message : String(err));
+  }
+  currentCloseBehavior = normalized;
+  refreshTrayMenu();
+  return normalized;
+}
+
+function notifyRendererCloseBehaviorChanged(behavior) {
+  const normalized = normalizeCloseBehavior(behavior);
+  if (
+    mainWindow &&
+    !mainWindow.isDestroyed() &&
+    mainWindow.webContents &&
+    !mainWindow.webContents.isDestroyed()
+  ) {
+    try {
+      mainWindow.webContents.send('desktop:close-behavior-changed', normalized);
+    } catch {
+      // Ignore send race during teardown
+    }
+  }
+}
+
+function showAndFocusMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
+  } catch {
+    // Ignore focus race
+  }
+}
+
+function bringAllStickiesToFront() {
+  for (const win of Array.from(stickyWindows.values())) {
+    if (!win || win.isDestroyed()) continue;
+    try {
+      if (win.isMinimized()) win.restore();
+      if (!win.isVisible()) win.show();
+      win.moveTop();
+    } catch {
+      // Ignore sticky focus race
+    }
+  }
+}
+
+function createTrayIcon() {
+  const iconPath = resolveWindowIcon();
+  if (!iconPath) return nativeImage.createEmpty();
+  try {
+    const img = nativeImage.createFromPath(iconPath);
+    if (img.isEmpty()) return img;
+    return img.resize({ width: 16, height: 16 });
+  } catch (err) {
+    bootLog('TRAY_ICON_ERR', err instanceof Error ? err.message : String(err));
+    return nativeImage.createEmpty();
+  }
+}
+
+function setCloseBehaviorFromTray(nextBehavior) {
+  const saved = writeCloseBehaviorToDisk(nextBehavior);
+  notifyRendererCloseBehaviorChanged(saved);
+  bootLog('TRAY_CLOSE_BEHAVIOR', saved);
+}
+
+function buildTrayMenu() {
+  const behavior = readCloseBehaviorFromDisk();
+  const isEn = readLocaleFromDisk() === 'en';
+  const stickyCount = stickyWindows.size;
+  const template = [
+    {
+      label: isEn ? 'Open MarkLoop' : '打开主窗口',
+      click: () => showAndFocusMainWindow(),
+    },
+  ];
+
+  if (stickyCount > 0) {
+    template.push({
+      label: isEn
+        ? `Show All Floating Stickies (${stickyCount})`
+        : `显示所有桌面便签 (${stickyCount})`,
+      click: () => bringAllStickiesToFront(),
+    });
+  }
+
+  template.push(
+    { type: 'separator' },
+    {
+      label: isEn ? 'When Closing Window' : '关闭窗口时',
+      submenu: [
+        {
+          label: isEn ? 'Ask Every Time' : '每次询问',
+          type: 'radio',
+          checked: behavior === 'ask',
+          click: () => setCloseBehaviorFromTray('ask'),
+        },
+        {
+          label: isEn ? 'Hide to System Tray' : '隐藏到托盘',
+          type: 'radio',
+          checked: behavior === 'tray',
+          click: () => setCloseBehaviorFromTray('tray'),
+        },
+        {
+          label: isEn ? 'Quit Immediately' : '直接退出',
+          type: 'radio',
+          checked: behavior === 'quit',
+          click: () => setCloseBehaviorFromTray('quit'),
+        },
+      ],
+    },
+    { type: 'separator' },
+    {
+      label: isEn ? 'Quit MarkLoop' : '退出圈圈划划',
+      click: () => {
+        performFullQuit();
+      },
+    },
+  );
+
+  return Menu.buildFromTemplate(template);
+}
+
+function refreshTrayMenu() {
+  if (!appTray || appTray.isDestroyed()) return;
+  try {
+    appTray.setContextMenu(buildTrayMenu());
+  } catch (err) {
+    bootLog('TRAY_MENU_ERR', err instanceof Error ? err.message : String(err));
+  }
+}
+
+function ensureTray() {
+  if (IS_SMOKE_TEST) return null;
+  if (appTray && !appTray.isDestroyed()) {
+    refreshTrayMenu();
+    return appTray;
+  }
+  try {
+    appTray = new Tray(createTrayIcon());
+    appTray.setToolTip('圈圈划划 · MarkLoop');
+    appTray.setContextMenu(buildTrayMenu());
+    appTray.on('click', () => showAndFocusMainWindow());
+    appTray.on('double-click', () => showAndFocusMainWindow());
+    bootLog('TRAY_READY', 'System tray initialized.');
+    return appTray;
+  } catch (err) {
+    bootLog('TRAY_ERR', err instanceof Error ? err.message : String(err));
+    appTray = null;
+    return null;
+  }
+}
+
+function destroyTray() {
+  if (!appTray) return;
+  try {
+    if (!appTray.isDestroyed()) {
+      appTray.destroy();
+    }
+  } catch {
+    // Ignore tray teardown race
+  }
+  appTray = null;
+}
+
+function performFullQuit() {
+  if (quitPromise) return quitPromise;
+  isQuitting = true;
+  isShuttingDown = true;
+  bootLog('APP_QUIT', 'Full application quit initiated.');
+  closeAllStickyWindows();
+  destroyTray();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.destroy();
+    } catch {
+      // Ignore teardown race
+    }
+    mainWindow = null;
+  }
+  quitPromise = stopEmbeddedServerAsync()
+    .catch(() => {})
+    .finally(() => {
+      app.quit();
+    });
+  return quitPromise;
+}
+
+function handleCloseDecision(decision) {
+  const action = decision && typeof decision.action === 'string' ? decision.action : 'cancel';
+  const remember = Boolean(decision && decision.remember);
+
+  if (action === 'cancel') {
+    bootLog('CLOSE_CANCELLED', 'User cancelled window close.');
+    return;
+  }
+
+  if (action === 'tray') {
+    if (remember) {
+      const saved = writeCloseBehaviorToDisk('tray');
+      notifyRendererCloseBehaviorChanged(saved);
+    }
+    ensureTray();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.hide();
+    }
+    bootLog('WINDOW_HIDE_TO_TRAY', JSON.stringify({ remember, stickyCount: stickyWindows.size }));
+    return;
+  }
+
+  if (action === 'quit') {
+    if (remember) {
+      const saved = writeCloseBehaviorToDisk('quit');
+      notifyRendererCloseBehaviorChanged(saved);
+    }
+    performFullQuit();
+  }
+}
+
+async function showNativeCloseFallbackDialog(win) {
+  if (closeDialogPending) return;
+  closeDialogPending = true;
+  try {
+    const isEn = readLocaleFromDisk() === 'en';
+    const result = await dialog.showMessageBox(win && !win.isDestroyed() ? win : undefined, {
+      type: 'question',
+      title: isEn ? 'Close MarkLoop' : '关闭圈圈划划',
+      message: isEn ? 'What would you like to do when closing the window?' : '关闭主窗口时要做什么？',
+      detail: isEn
+        ? 'Hiding to system tray keeps floating desktop stickies and LAN phone sync running. Quitting closes the app and all floating stickies together.'
+        : '隐藏到托盘会继续保留桌面悬浮便签与手机局域网同步；直接退出会一并关闭应用与所有桌面便签。',
+      buttons: isEn
+        ? ['Hide to Tray', 'Quit', 'Cancel']
+        : ['隐藏到托盘', '直接退出', '取消'],
+      defaultId: 0,
+      cancelId: 2,
+      noLink: true,
+      checkboxLabel: isEn
+        ? 'Remember my choice (can be changed in Settings)'
+        : '记住我的选择，不再提醒（可在设置里修改）',
+      checkboxChecked: false,
+    });
+    const action = result.response === 0 ? 'tray' : result.response === 1 ? 'quit' : 'cancel';
+    handleCloseDecision({ action, remember: Boolean(result.checkboxChecked) });
+  } catch (err) {
+    bootLog('CLOSE_DIALOG_ERR', err instanceof Error ? err.message : String(err));
+  } finally {
+    closeDialogPending = false;
+  }
+}
 
 /**
  * Resolve the `app-bundle` directory both in dev (`npm run desktop`) and inside
@@ -341,6 +658,9 @@ async function startInProcessServer() {
   }
 
   fs.mkdirSync(vaultDir, { recursive: true });
+  activeVaultDir = vaultDir;
+  currentCloseBehavior = readCloseBehaviorFromDisk();
+  refreshTrayMenu();
   serverPort = await pickServerPort(PREFERRED_PORT);
 
   const detectedOcApi = detectWindowsOcApiKey();
@@ -465,7 +785,54 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('desktop:float-sticky', async (_event, rawSticky) => {
-    openOrUpdateStickyWindow(rawSticky);
+    return openOrUpdateStickyWindow(rawSticky);
+  });
+
+  ipcMain.handle('desktop:sticky-set-pinned', async (event, pinned) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed()) return { ok: false, pinned: false };
+    let isSticky = false;
+    for (const candidate of stickyWindows.values()) {
+      if (candidate === win) {
+        isSticky = true;
+        break;
+      }
+    }
+    if (!isSticky) return { ok: false, pinned: false };
+    const nextPinned = Boolean(pinned);
+    try {
+      win.setAlwaysOnTop(nextPinned, nextPinned ? 'pop-up-menu' : 'normal');
+      if (nextPinned) {
+        win.moveTop();
+      }
+      return { ok: true, pinned: nextPinned };
+    } catch (err) {
+      bootLog('STICKY_PIN_ERR', err instanceof Error ? err.message : String(err));
+      return { ok: false, pinned: win.isAlwaysOnTop() };
+    }
+  });
+
+  ipcMain.handle('desktop:sticky-close', async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed()) return;
+    for (const candidate of stickyWindows.values()) {
+      if (candidate === win) {
+        win.close();
+        return;
+      }
+    }
+  });
+
+  ipcMain.handle('desktop:get-close-behavior', async () => {
+    return readCloseBehaviorFromDisk();
+  });
+
+  ipcMain.handle('desktop:set-close-behavior', async (_event, behavior) => {
+    return writeCloseBehaviorToDisk(behavior);
+  });
+
+  ipcMain.handle('desktop:respond-close-request', async (_event, decision) => {
+    handleCloseDecision(decision);
   });
 
   ipcMain.handle('desktop:list-capture-sources', async () => {
@@ -656,11 +1023,21 @@ function buildSplashHtml(subtitle, errorMessage) {
 
 function buildStickyHtml(sticky) {
   const palette = STICKY_ACCENTS[sticky.accent] || STICKY_ACCENTS.cream;
-  const safeTitle = escapeHtml(sticky.title || '悬浮便签');
+  const isEn = sticky.locale === 'en';
+  const defaultTitle = isEn ? 'Floating Sticky' : '悬浮便签';
+  const safeTitle = escapeHtml(sticky.title || defaultTitle);
   const safeBody = escapeHtml(sticky.text || '');
+  const htmlLang = isEn ? 'en' : 'zh-CN';
+  const badgeText = isEn ? 'Desktop Sticky' : '桌面便签';
+  const pinLabelOn = isEn ? '📌 Pinned' : '📌 已置顶';
+  const pinLabelOff = isEn ? '📌 Pin' : '📌 置顶';
+  const pinTitle = isEn ? 'Toggle Always on Top' : '切换窗口置顶状态';
+  const closeTitle = isEn ? 'Close floating sticky (Esc)' : '关闭悬浮便签 (Esc)';
+  const footerLeft = isEn ? 'MarkLoop' : '圈圈划划 · MarkLoop';
+  const footerRight = isEn ? 'Drag top bar · Esc close' : '拖动顶部移动 · Esc 关闭';
 
   return `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="${htmlLang}">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -693,7 +1070,7 @@ function buildStickyHtml(sticky) {
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 7px 10px;
+    padding: 6px 9px;
     background: ${palette.header};
     border-bottom: 2px solid #1E1D1B;
     user-select: none;
@@ -707,9 +1084,41 @@ function buildStickyHtml(sticky) {
     font-weight: 800;
     letter-spacing: 0.02em;
     color: #1E1D1B;
+    white-space: nowrap;
+  }
+  .controls {
+    -webkit-app-region: no-drag;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .pin-btn {
+    height: 24px;
+    padding: 0 7px;
+    border-radius: 6px;
+    border: 1.5px solid #1E1D1B;
+    background: #1E1D1B;
+    color: #FAF6EC;
+    font-size: 11px;
+    font-weight: 800;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    box-shadow: 1.5px 1.5px 0 rgba(30, 29, 27, 0.35);
+    white-space: nowrap;
+  }
+  .pin-btn.unpinned {
+    background: #FFFDF8;
+    color: #1E1D1B;
+    box-shadow: 1.5px 1.5px 0 #1E1D1B;
+  }
+  .pin-btn:hover {
+    opacity: 0.9;
   }
   .close-btn {
-    -webkit-app-region: no-drag;
     width: 24px;
     height: 24px;
     border-radius: 6px;
@@ -767,103 +1176,252 @@ function buildStickyHtml(sticky) {
 <body>
   <div class="frame">
     <div class="tape-bar">
-      <span class="badge">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#1E1D1B" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M12 17v5"/>
-          <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>
-        </svg>
-        桌面置顶便签
-      </span>
-      <button class="close-btn" type="button" title="关闭悬浮便签" onclick="window.close()">×</button>
+      <span class="badge">${escapeHtml(badgeText)}</span>
+      <div class="controls">
+        <button id="pinBtn" class="pin-btn" type="button" title="${escapeHtml(pinTitle)}" aria-pressed="true">${escapeHtml(pinLabelOn)}</button>
+        <button id="closeBtn" class="close-btn" type="button" title="${escapeHtml(closeTitle)}" aria-label="${escapeHtml(closeTitle)}">×</button>
+      </div>
     </div>
     <div class="body">
       <h1 class="title">${safeTitle}</h1>
       <p class="text">${safeBody}</p>
     </div>
     <div class="footer">
-      <span>圈圈划划 · MarkLoop</span>
-      <span>拖动顶部胶带移动</span>
+      <span>${escapeHtml(footerLeft)}</span>
+      <span>${escapeHtml(footerRight)}</span>
     </div>
   </div>
+  <script>
+    (function () {
+      var pinned = true;
+      var pinBtn = document.getElementById('pinBtn');
+      var closeBtn = document.getElementById('closeBtn');
+      var labelOn = ${JSON.stringify(pinLabelOn)};
+      var labelOff = ${JSON.stringify(pinLabelOff)};
+
+      function closeSelf() {
+        if (window.markloopSticky && typeof window.markloopSticky.close === 'function') {
+          window.markloopSticky.close().catch(function () { window.close(); });
+        } else {
+          window.close();
+        }
+      }
+
+      function renderPinState() {
+        if (!pinBtn) return;
+        pinBtn.textContent = pinned ? labelOn : labelOff;
+        pinBtn.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+        if (pinned) {
+          pinBtn.classList.remove('unpinned');
+        } else {
+          pinBtn.classList.add('unpinned');
+        }
+      }
+
+      if (pinBtn) {
+        pinBtn.addEventListener('click', function () {
+          var next = !pinned;
+          if (window.markloopSticky && typeof window.markloopSticky.setAlwaysOnTop === 'function') {
+            window.markloopSticky.setAlwaysOnTop(next).then(function (res) {
+              pinned = res && typeof res.pinned === 'boolean' ? res.pinned : next;
+              renderPinState();
+            }).catch(function () {
+              pinned = next;
+              renderPinState();
+            });
+          } else {
+            pinned = next;
+            renderPinState();
+          }
+        });
+      }
+
+      if (closeBtn) {
+        closeBtn.addEventListener('click', closeSelf);
+      }
+
+      window.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeSelf();
+        }
+      });
+    })();
+  </script>
 </body>
 </html>`;
 }
 
 function openOrUpdateStickyWindow(rawSticky) {
-  if (!rawSticky || typeof rawSticky !== 'object') return;
+  if (!rawSticky || typeof rawSticky !== 'object') {
+    return { ok: false, windowCount: stickyWindows.size };
+  }
+  const locale =
+    rawSticky.locale === 'en'
+      ? 'en'
+      : rawSticky.locale === 'zh-CN'
+        ? 'zh-CN'
+        : readLocaleFromDisk();
   const stickyId =
     typeof rawSticky.id === 'string' && rawSticky.id.trim()
       ? rawSticky.id.trim()
       : 'sticky-default';
+  const defaultTitle = locale === 'en' ? 'Floating Sticky' : '悬浮便签';
   const sticky = {
     id: stickyId,
-    title: typeof rawSticky.title === 'string' ? rawSticky.title : '悬浮便签',
+    title: typeof rawSticky.title === 'string' && rawSticky.title.trim() ? rawSticky.title : defaultTitle,
     text: typeof rawSticky.text === 'string' ? rawSticky.text : '',
     accent:
       typeof rawSticky.accent === 'string' && STICKY_ACCENTS[rawSticky.accent]
         ? rawSticky.accent
         : 'cream',
+    locale,
   };
 
   const palette = STICKY_ACCENTS[sticky.accent] || STICKY_ACCENTS.cream;
   const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(buildStickyHtml(sticky))}`;
 
-  const existing = stickyWindows.get(stickyId);
-  if (existing && !existing.isDestroyed()) {
-    existing.setTitle(sticky.title || '悬浮便签');
-    existing.setBackgroundColor(palette.bg);
-    existing.loadURL(dataUrl).catch(() => {});
-    if (existing.isMinimized()) existing.restore();
-    existing.show();
-    existing.focus();
-    return;
-  }
-
-  let x;
-  let y;
   try {
-    const display = screen.getPrimaryDisplay();
-    const area = display.workArea;
-    const offset = (stickyWindows.size % 6) * 28;
-    x = Math.max(area.x + 24, area.x + area.width - 340 - offset);
-    y = Math.max(area.y + 24, area.y + 36 + offset);
-  } catch {
-    x = undefined;
-    y = undefined;
-  }
-
-  const stickyWin = new BrowserWindow({
-    width: 310,
-    height: 260,
-    minWidth: 240,
-    minHeight: 180,
-    maxWidth: 640,
-    maxHeight: 680,
-    x,
-    y,
-    frame: false,
-    resizable: true,
-    alwaysOnTop: true,
-    show: !IS_SMOKE_TEST,
-    backgroundColor: palette.bg,
-    title: sticky.title || '悬浮便签',
-    icon: resolveWindowIcon(),
-    webPreferences: {
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
-  });
-
-  stickyWin.setAlwaysOnTop(true, 'floating');
-  stickyWin.loadURL(dataUrl).catch(() => {});
-  stickyWindows.set(stickyId, stickyWin);
-
-  stickyWin.on('closed', () => {
-    if (stickyWindows.get(stickyId) === stickyWin) {
-      stickyWindows.delete(stickyId);
+    const existing = stickyWindows.get(stickyId);
+    if (existing && !existing.isDestroyed()) {
+      existing.setTitle(sticky.title);
+      existing.setBackgroundColor(palette.bg);
+      existing.setAlwaysOnTop(true, 'pop-up-menu');
+      existing.loadURL(dataUrl).catch((err) => {
+        bootLog('STICKY_ERR', `reload failed (${stickyId}): ${err instanceof Error ? err.message : String(err)}`);
+      });
+      if (!IS_SMOKE_TEST) {
+        if (existing.isMinimized()) existing.restore();
+        existing.show();
+        existing.moveTop();
+        existing.focus();
+      }
+      refreshTrayMenu();
+      bootLog(
+        'STICKY_OPEN',
+        JSON.stringify({ id: stickyId, updated: true, smoke: IS_SMOKE_TEST, windowCount: stickyWindows.size }),
+      );
+      return { ok: true, windowCount: stickyWindows.size };
     }
-  });
+
+    const winWidth = 320;
+    const winHeight = 270;
+    let x;
+    let y;
+    try {
+      let display = null;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        try {
+          display = screen.getDisplayMatching(mainWindow.getBounds());
+        } catch {
+          display = null;
+        }
+      }
+      if (!display) {
+        display = screen.getPrimaryDisplay();
+      }
+      const area = display.workArea;
+      const offset = (stickyWindows.size % 6) * 28;
+      x = Math.round(
+        Math.max(
+          area.x + 20,
+          Math.min(area.x + area.width - winWidth - 20, area.x + area.width - winWidth - 24 - offset),
+        ),
+      );
+      y = Math.round(
+        Math.max(
+          area.y + 20,
+          Math.min(area.y + area.height - winHeight - 20, area.y + 32 + offset),
+        ),
+      );
+    } catch {
+      x = undefined;
+      y = undefined;
+    }
+
+    const stickyWin = new BrowserWindow({
+      width: winWidth,
+      height: winHeight,
+      minWidth: 250,
+      minHeight: 190,
+      maxWidth: 640,
+      maxHeight: 680,
+      x,
+      y,
+      frame: false,
+      resizable: true,
+      minimizable: true,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: false,
+      alwaysOnTop: true,
+      show: false,
+      backgroundColor: palette.bg,
+      title: sticky.title,
+      icon: resolveWindowIcon(),
+      webPreferences: {
+        preload: path.join(__dirname, 'sticky-preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+
+    stickyWin.setAlwaysOnTop(true, 'pop-up-menu');
+    stickyWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    stickyWindows.set(stickyId, stickyWin);
+    refreshTrayMenu();
+
+    let revealed = false;
+    const revealSticky = (reason) => {
+      if (revealed || stickyWin.isDestroyed() || IS_SMOKE_TEST) return;
+      revealed = true;
+      try {
+        stickyWin.setAlwaysOnTop(true, 'pop-up-menu');
+        stickyWin.show();
+        stickyWin.moveTop();
+        stickyWin.focus();
+        bootLog(
+          'STICKY_OPEN',
+          JSON.stringify({
+            id: stickyId,
+            reason,
+            bounds: stickyWin.getBounds(),
+            windowCount: stickyWindows.size,
+          }),
+        );
+      } catch (err) {
+        bootLog('STICKY_ERR', `reveal failed (${stickyId}): ${err instanceof Error ? err.message : String(err)}`);
+      }
+    };
+
+    if (!IS_SMOKE_TEST) {
+      stickyWin.once('ready-to-show', () => revealSticky('ready-to-show'));
+      const fallbackTimer = setTimeout(() => revealSticky('fallback-250ms'), 250);
+      stickyWin.once('closed', () => clearTimeout(fallbackTimer));
+    } else {
+      bootLog(
+        'STICKY_OPEN',
+        JSON.stringify({ id: stickyId, smoke: true, windowCount: stickyWindows.size }),
+      );
+    }
+
+    stickyWin.loadURL(dataUrl).catch((err) => {
+      bootLog('STICKY_ERR', `loadURL failed (${stickyId}): ${err instanceof Error ? err.message : String(err)}`);
+    });
+
+    stickyWin.on('closed', () => {
+      if (stickyWindows.get(stickyId) === stickyWin) {
+        stickyWindows.delete(stickyId);
+      }
+      refreshTrayMenu();
+    });
+
+    return { ok: true, windowCount: stickyWindows.size };
+  } catch (err) {
+    bootLog('STICKY_ERR', `create failed (${stickyId}): ${err instanceof Error ? err.message : String(err)}`);
+    return { ok: false, windowCount: stickyWindows.size };
+  }
 }
 
 function closeAllStickyWindows() {
@@ -919,10 +1477,54 @@ function createMainWindow() {
 
   win.setMenuBarVisibility(false);
 
+  win.on('close', (event) => {
+    if (isQuitting || isShuttingDown || IS_SMOKE_TEST) {
+      closeAllStickyWindows();
+      destroyTray();
+      return;
+    }
+
+    const behavior = readCloseBehaviorFromDisk();
+    if (behavior === 'tray') {
+      event.preventDefault();
+      ensureTray();
+      win.hide();
+      bootLog('WINDOW_HIDE_TO_TRAY', JSON.stringify({ behavior: 'tray', stickyCount: stickyWindows.size }));
+      return;
+    }
+
+    if (behavior === 'quit') {
+      isQuitting = true;
+      isShuttingDown = true;
+      closeAllStickyWindows();
+      destroyTray();
+      return;
+    }
+
+    // behavior === 'ask'
+    event.preventDefault();
+    if (
+      mainAppLoaded &&
+      !win.isDestroyed() &&
+      win.webContents &&
+      !win.webContents.isDestroyed() &&
+      !win.webContents.isLoadingMainFrame()
+    ) {
+      if (win.isMinimized()) win.restore();
+      if (!win.isVisible()) win.show();
+      win.focus();
+      win.webContents.send('desktop:close-requested');
+      bootLog('CLOSE_ASK_RENDERER', 'Sent desktop:close-requested to renderer.');
+    } else {
+      showNativeCloseFallbackDialog(win).catch(() => {});
+    }
+  });
+
   win.on('closed', () => {
     if (mainWindow === win) {
       mainWindow = null;
       closeAllStickyWindows();
+      destroyTray();
     }
   });
 
@@ -973,6 +1575,11 @@ async function runSmokeProbe(win, serverInfo) {
         hasFloatSticky: Boolean(bridge && typeof bridge.floatSticky === 'function'),
         hasListCaptureSources: Boolean(bridge && typeof bridge.listCaptureSources === 'function'),
         hasSelectCaptureSource: Boolean(bridge && typeof bridge.selectCaptureSource === 'function'),
+        hasGetCloseBehavior: Boolean(bridge && typeof bridge.getCloseBehavior === 'function'),
+        hasSetCloseBehavior: Boolean(bridge && typeof bridge.setCloseBehavior === 'function'),
+        hasOnCloseRequested: Boolean(bridge && typeof bridge.onCloseRequested === 'function'),
+        hasRespondCloseRequest: Boolean(bridge && typeof bridge.respondCloseRequest === 'function'),
+        hasOnCloseBehaviorChanged: Boolean(bridge && typeof bridge.onCloseBehaviorChanged === 'function'),
         rootTextLen: stableText.length,
       };
     })()
@@ -980,17 +1587,98 @@ async function runSmokeProbe(win, serverInfo) {
 
   const probe = await win.webContents.executeJavaScript(probeScript, true);
 
+  const hasCloseBridge = Boolean(
+    probe &&
+      probe.hasGetCloseBehavior &&
+      probe.hasSetCloseBehavior &&
+      probe.hasOnCloseRequested &&
+      probe.hasRespondCloseRequest &&
+      probe.hasOnCloseBehaviorChanged,
+  );
+
   let floatStickyIpcOk = false;
+  let stickyPinToggleOk = false;
   if (probe && probe.hasFloatSticky) {
     try {
-      await win.webContents.executeJavaScript(
-        `window.learningOSDesktop.floatSticky({ id: '__smoke_sticky__', title: 'Smoke Pin', text: 'Desktop floating sticky IPC check', accent: 'cream' })`,
+      const floatRes = await win.webContents.executeJavaScript(
+        `window.learningOSDesktop.floatSticky({ id: '__smoke_sticky__', title: 'Smoke Pin', text: 'Desktop floating sticky IPC check', accent: 'cream', locale: 'zh-CN' })`,
         true,
       );
-      floatStickyIpcOk = stickyWindows.has('__smoke_sticky__');
+      const stickyWin = stickyWindows.get('__smoke_sticky__');
+      floatStickyIpcOk = Boolean(
+        floatRes &&
+          floatRes.ok === true &&
+          floatRes.windowCount >= 1 &&
+          stickyWin &&
+          !stickyWin.isDestroyed() &&
+          stickyWin.isAlwaysOnTop(),
+      );
+      if (stickyWin && !stickyWin.isDestroyed()) {
+        if (stickyWin.webContents.isLoading()) {
+          await new Promise((resolve) => {
+            const t = setTimeout(resolve, 1500);
+            stickyWin.webContents.once('did-finish-load', () => {
+              clearTimeout(t);
+              resolve();
+            });
+          });
+        }
+        const pinProbe = await stickyWin.webContents
+          .executeJavaScript(
+            `(async () => {
+              if (!window.markloopSticky || typeof window.markloopSticky.setAlwaysOnTop !== 'function') {
+                return { hasBridge: false };
+              }
+              const r1 = await window.markloopSticky.setAlwaysOnTop(false);
+              const r2 = await window.markloopSticky.setAlwaysOnTop(true);
+              return { hasBridge: true, r1, r2 };
+            })()`,
+            true,
+          )
+          .catch(() => null);
+        stickyPinToggleOk = Boolean(
+          pinProbe &&
+            pinProbe.hasBridge === true &&
+            pinProbe.r1 &&
+            pinProbe.r1.ok === true &&
+            pinProbe.r1.pinned === false &&
+            pinProbe.r2 &&
+            pinProbe.r2.ok === true &&
+            pinProbe.r2.pinned === true &&
+            stickyWin.isAlwaysOnTop(),
+        );
+      }
       closeAllStickyWindows();
     } catch {
       floatStickyIpcOk = false;
+      stickyPinToggleOk = false;
+    }
+  }
+
+  let closeBehaviorIpcOk = false;
+  if (hasCloseBridge) {
+    try {
+      const closeCheck = await win.webContents.executeJavaScript(
+        `(async () => {
+          const initial = await window.learningOSDesktop.getCloseBehavior();
+          const setTray = await window.learningOSDesktop.setCloseBehavior('tray');
+          const readTray = await window.learningOSDesktop.getCloseBehavior();
+          const resetAsk = await window.learningOSDesktop.setCloseBehavior(initial || 'ask');
+          return { initial, setTray, readTray, resetAsk };
+        })()`,
+        true,
+      );
+      closeBehaviorIpcOk = Boolean(
+        closeCheck &&
+          (closeCheck.initial === 'ask' ||
+            closeCheck.initial === 'tray' ||
+            closeCheck.initial === 'quit') &&
+          closeCheck.setTray === 'tray' &&
+          closeCheck.readTray === 'tray' &&
+          closeCheck.resetAsk === (closeCheck.initial || 'ask'),
+      );
+    } catch {
+      closeBehaviorIpcOk = false;
     }
   }
 
@@ -1015,7 +1703,10 @@ async function runSmokeProbe(win, serverInfo) {
       probe.hasFloatSticky &&
       probe.hasListCaptureSources &&
       probe.hasSelectCaptureSource &&
+      hasCloseBridge &&
       floatStickyIpcOk &&
+      stickyPinToggleOk &&
+      closeBehaviorIpcOk &&
       probe.rootTextLen > 0 &&
       pluginsRes &&
       pluginsRes.statusCode === 200 &&
@@ -1032,7 +1723,10 @@ async function runSmokeProbe(win, serverInfo) {
     platform: probe ? probe.platform : null,
     hasFloatSticky: probe ? probe.hasFloatSticky : false,
     hasCaptureBridge: Boolean(probe && probe.hasListCaptureSources && probe.hasSelectCaptureSource),
+    hasCloseBridge,
     floatStickyIpcOk,
+    stickyPinToggleOk,
+    closeBehaviorIpcOk,
     rootTextLen: probe ? probe.rootTextLen : 0,
     pluginCount: plugins.length,
     vaultDir: serverInfo.vaultDir,
@@ -1066,34 +1760,31 @@ if (!IS_SMOKE_TEST) {
     app.quit();
   } else {
     app.on('second-instance', () => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        if (!mainWindow.isVisible()) mainWindow.show();
-        mainWindow.focus();
-      }
+      showAndFocusMainWindow();
     });
   }
 }
 
 app.on('before-quit', () => {
+  isQuitting = true;
   isShuttingDown = true;
   closeAllStickyWindows();
+  destroyTray();
   stopEmbeddedServerAsync().catch(() => {});
 });
 
 app.on('window-all-closed', () => {
-  isShuttingDown = true;
-  closeAllStickyWindows();
-  stopEmbeddedServerAsync()
-    .catch(() => {})
-    .finally(() => {
-      app.quit();
-    });
+  if (!isQuitting && !IS_SMOKE_TEST && mainWindow && !mainWindow.isDestroyed()) {
+    return;
+  }
+  performFullQuit();
 });
 
 process.on('SIGINT', () => {
+  isQuitting = true;
   isShuttingDown = true;
   closeAllStickyWindows();
+  destroyTray();
   stopEmbeddedServerAsync()
     .catch(() => {})
     .finally(() => {
@@ -1102,8 +1793,10 @@ process.on('SIGINT', () => {
 });
 
 process.on('SIGTERM', () => {
+  isQuitting = true;
   isShuttingDown = true;
   closeAllStickyWindows();
+  destroyTray();
   stopEmbeddedServerAsync()
     .catch(() => {})
     .finally(() => {
@@ -1119,6 +1812,7 @@ if (shouldBoot) {
     // Open visible manga splash window immediately so double-clicking gives instant response (<300ms)
     const win = createMainWindow();
     if (!IS_SMOKE_TEST) {
+      ensureTray();
       const splashUrl = `data:text/html;charset=utf-8,${encodeURIComponent(
         buildSplashHtml('正在启动本地手账与 AI 引擎，马上就好...'),
       )}`;
@@ -1133,6 +1827,8 @@ if (shouldBoot) {
       const localOrigin = `http://127.0.0.1:${serverInfo.port}`;
       bindNavigationGuards(win, localOrigin);
       await win.loadURL(localOrigin);
+      mainAppLoaded = true;
+      refreshTrayMenu();
 
       if (!IS_SMOKE_TEST && !win.isDestroyed()) {
         if (!win.isVisible()) win.show();

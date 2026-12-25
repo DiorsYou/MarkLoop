@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Check,
@@ -73,6 +73,8 @@ function StickyTile({
   const [linkPickerOpen, setLinkPickerOpen] = useState(false);
   const [draftPluginId, setDraftPluginId] = useState(sticky.pluginId ?? '');
   const [draftCardId, setDraftCardId] = useState(sticky.cardId ?? '');
+  const [floated, setFloated] = useState(false);
+  const floatFeedbackTimerRef = useRef<number | null>(null);
 
   const floatLabel = getFloatStickyLabel(locale);
   const isPinned = Boolean(sticky.pinned);
@@ -86,6 +88,14 @@ function StickyTile({
     setDraftPluginId(sticky.pluginId ?? '');
     setDraftCardId(sticky.cardId ?? '');
   }, [sticky.pluginId, sticky.cardId, linkPickerOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (floatFeedbackTimerRef.current !== null) {
+        window.clearTimeout(floatFeedbackTimerRef.current);
+      }
+    };
+  }, []);
 
   const selectedPlugin = useMemo(
     () => plugins.find((p) => p.id === draftPluginId) ?? null,
@@ -111,14 +121,25 @@ function StickyTile({
     void onUpdate(sticky.id, { pinned: !isPinned });
   };
 
-  const handleFloatDesktop = () => {
+  const handleFloatDesktop = async () => {
     commit();
-    void floatDesktopSticky({
+    const ok = await floatDesktopSticky({
       id: sticky.id,
       title: title.trim() || sticky.title || t('sticky.defaultTitle'),
       text,
       accent: sticky.accent,
+      locale,
     });
+    if (ok) {
+      setFloated(true);
+      if (floatFeedbackTimerRef.current !== null) {
+        window.clearTimeout(floatFeedbackTimerRef.current);
+      }
+      floatFeedbackTimerRef.current = window.setTimeout(() => {
+        floatFeedbackTimerRef.current = null;
+        setFloated(false);
+      }, 2000);
+    }
   };
 
   const handleSaveLink = () => {
@@ -178,12 +199,20 @@ function StickyTile({
         </button>
         <button
           type="button"
-          onClick={handleFloatDesktop}
+          onClick={() => void handleFloatDesktop()}
           title={t('sticky.floatTitle')}
           aria-label={floatLabel}
-          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] text-[var(--ink)] hover:bg-[var(--fill-sky)] hover:scale-105 transition-all"
+          className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-[1.5px] border-[var(--ink)] hover:scale-105 transition-all ${
+            floated
+              ? 'fill-mint text-[var(--ink)]'
+              : 'bg-[var(--bg-surface)] text-[var(--ink)] hover:bg-[var(--fill-sky)]'
+          }`}
         >
-          <PictureInPicture2 className="w-3 h-3 stroke-[2.5]" />
+          {floated ? (
+            <Check className="w-3 h-3 stroke-[2.8]" />
+          ) : (
+            <PictureInPicture2 className="w-3 h-3 stroke-[2.5]" />
+          )}
         </button>
         <button
           type="button"
@@ -301,12 +330,23 @@ function StickyTile({
         <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
-            onClick={handleFloatDesktop}
+            onClick={() => void handleFloatDesktop()}
             title={t('sticky.floatTitle')}
-            className="inline-flex items-center gap-0.5 rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-black hover:bg-[var(--fill-sky)] hover:-translate-y-0.5 transition-all"
+            className={`inline-flex items-center gap-0.5 rounded-md border-[1.5px] border-[var(--ink)] px-1.5 py-0.5 text-[10px] font-black hover:-translate-y-0.5 transition-all ${
+              floated ? 'fill-mint' : 'bg-[var(--bg-surface)] hover:bg-[var(--fill-sky)]'
+            }`}
           >
-            <PictureInPicture2 className="w-2.5 h-2.5 stroke-[2.4]" />
-            <span>{floatLabel}</span>
+            {floated ? (
+              <>
+                <Check className="w-2.5 h-2.5 stroke-[2.8]" />
+                <span>{t('sticky.floatedFeedback')}</span>
+              </>
+            ) : (
+              <>
+                <PictureInPicture2 className="w-2.5 h-2.5 stroke-[2.4]" />
+                <span>{floatLabel}</span>
+              </>
+            )}
           </button>
 
           <button

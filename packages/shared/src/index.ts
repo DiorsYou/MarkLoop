@@ -357,6 +357,10 @@ export interface ExtractCardsResponse {
   offlineMode: boolean;
 }
 
+export type AppLocale = 'zh-CN' | 'en';
+
+export type DesktopCloseBehavior = 'ask' | 'tray' | 'quit';
+
 export interface DesktopBridge {
   isDesktop: boolean;
   platform: string;
@@ -368,9 +372,18 @@ export interface DesktopBridge {
     title: string;
     text: string;
     accent: AccentToken;
-  }) => Promise<void>;
+    locale?: AppLocale;
+  }) => Promise<{ ok: boolean; windowCount?: number } | void>;
   listCaptureSources?: () => Promise<DesktopCaptureSource[]>;
   selectCaptureSource?: (sourceId: string | null) => Promise<void>;
+  getCloseBehavior?: () => Promise<DesktopCloseBehavior>;
+  setCloseBehavior?: (behavior: DesktopCloseBehavior) => Promise<DesktopCloseBehavior>;
+  onCloseRequested?: (handler: () => void) => () => void;
+  respondCloseRequest?: (decision: {
+    action: 'tray' | 'quit' | 'cancel';
+    remember?: boolean;
+  }) => Promise<void>;
+  onCloseBehaviorChanged?: (handler: (behavior: DesktopCloseBehavior) => void) => () => void;
 }
 
 export interface NetworkInfoResponse {
@@ -382,8 +395,6 @@ export interface NetworkInfoResponse {
   qrSvg: string | null;
 }
 
-export type AppLocale = 'zh-CN' | 'en';
-
 export interface UIPreferences {
   locale?: AppLocale;
   fontScale: number;
@@ -391,6 +402,7 @@ export interface UIPreferences {
   paperTint: 'warm' | 'ivory' | 'sage' | 'cool';
   highlightYellow?: string;
   defaultReasoningEffort: 'low' | 'medium' | 'high';
+  closeBehavior: DesktopCloseBehavior;
 }
 
 export type UIActionEvent =

@@ -10,6 +10,7 @@ import type {
   CardRevision,
   ChatMessage,
   CustomToolDefinition,
+  DesktopCloseBehavior,
   DiagnosticErrorEntry,
   FSRSCardState,
   KnowledgeCard,
@@ -227,10 +228,15 @@ const DEFAULT_UI_PREFERENCES: UIPreferences = {
   paperTint: 'warm',
   highlightYellow: '#FDE68A',
   defaultReasoningEffort: 'medium',
+  closeBehavior: 'ask',
 };
 
 function isAppLocale(value: unknown): value is AppLocale {
   return value === 'zh-CN' || value === 'en';
+}
+
+function isDesktopCloseBehavior(value: unknown): value is DesktopCloseBehavior {
+  return value === 'ask' || value === 'tray' || value === 'quit';
 }
 
 function isPaperTint(value: unknown): value is UIPreferences['paperTint'] {
@@ -270,6 +276,11 @@ function normalizeUiPreferences(
   const defaultReasoningEffort = isReasoningEffort(raw?.defaultReasoningEffort)
     ? raw.defaultReasoningEffort
     : base.defaultReasoningEffort;
+  const closeBehavior: DesktopCloseBehavior = isDesktopCloseBehavior(raw?.closeBehavior)
+    ? raw.closeBehavior
+    : isDesktopCloseBehavior(base.closeBehavior)
+      ? base.closeBehavior
+      : 'ask';
 
   return {
     locale,
@@ -278,6 +289,7 @@ function normalizeUiPreferences(
     paperTint,
     ...(highlightYellow ? { highlightYellow } : {}),
     defaultReasoningEffort,
+    closeBehavior,
   };
 }
 

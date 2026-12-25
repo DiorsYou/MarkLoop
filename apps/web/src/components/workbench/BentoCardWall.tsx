@@ -1,20 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDraggable, useDroppable } from '@dnd-kit/core';
 import type {
-  AccentToken,
   AppLocale,
-  BentoSpan,
   CardRenderKind,
   KnowledgeCard,
   KnowledgePluginWithCards,
 } from '@learning-os/shared';
 import {
-  Check,
+  ChevronDown,
+  ChevronUp,
   Clock,
-  ExternalLink,
   FileCode2,
-  FileText,
-  FolderOpen,
   FolderPlus,
   Globe,
   GripVertical,
@@ -26,12 +22,9 @@ import {
   Paperclip,
   Pin,
   Plus,
-  RefreshCw,
   RotateCw,
-  Sparkles,
   Trash2,
-  Unlink,
-  Wand2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -61,12 +54,14 @@ import {
   packCardGridIds,
   rotateBentoSpan,
 } from './cardGrid';
-import { getCardRendererMeta } from './renderers';
 import {
-  tWorkbench,
-  useWorkbenchI18n,
-  type WorkbenchMessageKey,
-} from './workbenchI18n';
+  CardCreatorModal,
+  extractHtmlCardMetadata,
+  type CardCreatorTab,
+} from './CardCreatorModal';
+import { ReferenceLibraryPanel } from './ReferenceLibraryPanel';
+import { getCardRendererMeta } from './renderers';
+import { useWorkbenchI18n } from './workbenchI18n';
 
 interface BentoCardWallProps {
   plugin: KnowledgePluginWithCards;
@@ -83,114 +78,12 @@ interface BentoCardWallProps {
 const REFERENCE_ACCEPT =
   '.pdf,.docx,.xlsx,.csv,.epub,.html,.htm,.md,.txt,.srt,.vtt,.json,.png,.jpg,.jpeg,.webp,.gif,.mp3,.wav,.m4a,.ogg,.flac,.mp4,.avi,.mkv,.mov,.webm';
 
-const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
-const AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.ogg', '.flac']);
-const VIDEO_EXTS = new Set(['.mp4', '.avi', '.mkv', '.mov', '.webm']);
-
-function getMediaSourceBadge(
-  ref: ReferenceFileItem,
-  locale: AppLocale
-): { label: string; fill: string } | null {
-  const rawName = (ref.ext || ref.name || ref.filename || '').toLowerCase();
-  const dotIdx = rawName.lastIndexOf('.');
-  const ext = dotIdx >= 0 ? rawName.slice(dotIdx) : '';
-  if (IMAGE_EXTS.has(ext)) {
-    return { label: tWorkbench(locale, 'wall.media.image'), fill: 'fill-mint' };
-  }
-  if (AUDIO_EXTS.has(ext)) {
-    return { label: tWorkbench(locale, 'wall.media.audio'), fill: 'fill-lilac' };
-  }
-  if (VIDEO_EXTS.has(ext)) {
-    return { label: tWorkbench(locale, 'wall.media.video'), fill: 'fill-coral' };
-  }
-  return null;
-}
-
 function notifyRefsChanged(pluginId: string): void {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(
     new CustomEvent('learningos:refs-changed', { detail: { pluginId } })
   );
 }
-
-function getWebSourceBadge(
-  ref: ReferenceFileItem,
-  locale: AppLocale
-): { label: string; fill: string } | null {
-  if (ref.sourceKind === 'github') {
-    return { label: '[GitHub]', fill: 'fill-lilac' };
-  }
-  if (ref.sourceKind === 'llms-txt') {
-    return { label: '[llms.txt]', fill: 'fill-mint' };
-  }
-  if (ref.sourceKind === 'webpage' || ref.source === 'web') {
-    return { label: tWorkbench(locale, 'wall.web.webpage'), fill: 'fill-sky' };
-  }
-  return null;
-}
-
-function formatFileSize(bytes?: number): string {
-  if (!bytes || bytes <= 0) return '';
-  if (bytes < 1024) return `${bytes}B`;
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))}KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
-}
-
-function extractHtmlCardMetadata(
-  htmlText: string,
-  filename: string,
-  locale: AppLocale = 'zh-CN'
-): { title: string; summary: string } {
-  const fallbackTitle =
-    filename.replace(/\.(html?|HTML?)$/, '').trim() ||
-    tWorkbench(locale, 'wall.htmlDefaultTitle');
-  const fallbackSummary = tWorkbench(locale, 'wall.htmlDefaultSummary', {
-    filename,
-  });
-  try {
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(htmlText, 'text/html');
-    const parsedTitle = doc.querySelector('title')?.textContent?.replace(/\s+/g, ' ').trim();
-    const h1Text = doc.querySelector('h1, h2')?.textContent?.replace(/\s+/g, ' ').trim();
-    const metaDesc = doc
-      .querySelector('meta[name="description"]')
-      ?.getAttribute('content')
-      ?.replace(/\s+/g, ' ')
-      .trim();
-
-    const title = parsedTitle || h1Text || fallbackTitle;
-    const summary =
-      metaDesc ||
-      (h1Text && h1Text !== title ? h1Text : fallbackSummary);
-    return {
-      title: title.slice(0, 80),
-      summary: summary.slice(0, 140),
-    };
-  } catch {
-    const titleMatch = htmlText.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    const title = titleMatch?.[1]?.replace(/\s+/g, ' ').trim() || fallbackTitle;
-    return {
-      title: title.slice(0, 80),
-      summary: fallbackSummary,
-    };
-  }
-}
-
-const ACCENTS: Array<{ id: AccentToken; labelKey: WorkbenchMessageKey }> = [
-  { id: 'cream', labelKey: 'wall.accent.cream' },
-  { id: 'sky', labelKey: 'wall.accent.sky' },
-  { id: 'mint', labelKey: 'wall.accent.mint' },
-  { id: 'lilac', labelKey: 'wall.accent.lilac' },
-  { id: 'coral', labelKey: 'wall.accent.coral' },
-  { id: 'paper', labelKey: 'wall.accent.paper' },
-];
-
-const SPANS: Array<{ id: BentoSpan; labelKey: WorkbenchMessageKey }> = [
-  { id: 'square', labelKey: 'wall.span.square' },
-  { id: 'wide', labelKey: 'wall.span.wide' },
-  { id: 'tall', labelKey: 'wall.span.tall' },
-  { id: 'feature', labelKey: 'wall.span.feature' },
-];
 
 function getKindBadge(kind: CardRenderKind, locale: AppLocale) {
   const meta = getCardRendererMeta(kind, locale);
@@ -272,6 +165,7 @@ function BentoCardTile({
   const dueNow = isCardDueNow(card);
   const isPinned = Boolean(card.pinned);
   const footprint = getFootprint(card.bentoSpan);
+  const isNarrow = footprint.w === 1;
   const spanClasses = getCardGridSpanClasses(card.bentoSpan);
   const showSwapOverlay =
     isAnyDragging && isOverSlot && !isDragging && !isPinned && !draggingCardPinned;
@@ -296,7 +190,7 @@ function BentoCardTile({
           onSelect();
         }
       }}
-      className={`${spanClasses} ink-card fill-${card.accent} p-2 flex flex-col justify-between gap-1.5 text-left select-none relative hover:z-10 group cursor-grab active:cursor-grabbing ${
+      className={`${spanClasses} ink-card fill-${card.accent} p-2 flex flex-col justify-between gap-1 text-left select-none relative hover:z-10 group cursor-grab active:cursor-grabbing ${
         isDragging ? 'opacity-30 border-dashed scale-[0.98]' : ''
       } ${
         showSwapOverlay
@@ -393,15 +287,21 @@ function BentoCardTile({
                 confirmDelete ? 'hidden' : 'flex group-hover:hidden group-focus-within:hidden'
               } items-center justify-between gap-1 w-full min-w-0`}
             >
-              <div className="flex items-center gap-1 min-w-0 overflow-hidden">
+              <div className="flex items-center gap-1 min-w-0">
                 <span
-                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border-[1.5px] border-current text-[10px] font-black leading-none shrink-0 ${badgeFill}`}
+                  className={`inline-flex items-center gap-0.5 rounded-md border-[1.5px] border-current font-black leading-none shrink-0 ${
+                    isNarrow ? 'px-1 py-0.5 text-[9.5px]' : 'px-1.5 py-0.5 text-[10px]'
+                  } ${badgeFill}`}
                 >
                   <KindIcon className="w-2.5 h-2.5 shrink-0" />
                   {kindLabel}
                 </span>
-                <span className="inline-flex items-center gap-0.5 text-[10px] font-extrabold opacity-75 truncate">
-                  <Clock className="w-2.5 h-2.5 shrink-0" />
+                <span
+                  className={`inline-flex items-center gap-0.5 font-extrabold opacity-75 whitespace-nowrap shrink-0 ${
+                    isNarrow ? 'text-[9.5px]' : 'text-[10px]'
+                  }`}
+                >
+                  {!isNarrow && <Clock className="w-2.5 h-2.5 shrink-0" />}
                   {card.estimatedMinutes}m
                 </span>
               </div>
@@ -415,7 +315,7 @@ function BentoCardTile({
                     <Pin className="w-2.5 h-2.5" />
                   </span>
                 )}
-                <span className="px-1 py-0.5 rounded border border-current/55 fill-paper font-mono text-[9px] font-black leading-none opacity-85">
+                <span className="px-1 py-0.5 rounded border border-current/55 fill-paper font-mono text-[9px] font-black leading-none opacity-85 shrink-0">
                   {footprint.label}
                 </span>
               </div>
@@ -512,12 +412,12 @@ function BentoCardTile({
         )}
       </div>
 
-      {/* Middle: Heavy Bold Title + Summary (scales nicely for 1×1, 2×1, 1×2, 2×2) */}
-      <div className="min-w-0 flex-1 flex flex-col justify-center overflow-hidden">
+      {/* Middle: Heavy Bold Title + Summary (scales nicely for 1×1, 2×1, 1×2, 2×2 without vertical clipping) */}
+      <div className="min-w-0 flex-1 flex flex-col justify-start pt-0.5 overflow-hidden">
         <div
-          className={`font-black tracking-[-0.015em] leading-snug ${
+          className={`font-black tracking-[-0.015em] leading-[1.3] ${
             card.bentoSpan === 'feature'
-              ? 'text-sm sm:text-[15px] line-clamp-3'
+              ? 'text-[13.5px] sm:text-[14.5px] line-clamp-3'
               : 'text-[12.5px] sm:text-[13px] line-clamp-2'
           }`}
         >
@@ -525,11 +425,11 @@ function BentoCardTile({
         </div>
         {card.summary && (
           <p
-            className={`text-[10.5px] font-semibold opacity-80 leading-snug mt-0.5 ${
+            className={`text-[10.5px] font-semibold opacity-80 leading-[1.35] mt-1 ${
               card.bentoSpan === 'feature'
-                ? 'line-clamp-5'
+                ? 'line-clamp-4'
                 : card.bentoSpan === 'tall'
-                  ? 'line-clamp-5'
+                  ? 'line-clamp-4'
                   : card.bentoSpan === 'wide'
                     ? 'line-clamp-2'
                     : 'line-clamp-1'
@@ -640,13 +540,14 @@ export function BentoCardWall({
 
   const refFileInputRef = useRef<HTMLInputElement | null>(null);
   const htmlCardInputRef = useRef<HTMLInputElement | null>(null);
-  const manualHtmlInputRef = useRef<HTMLInputElement | null>(null);
   const gridContainerRef = useRef<HTMLDivElement | null>(null);
   const deleteTimerRef = useRef<number | null>(null);
   const packToastTimerRef = useRef<number | null>(null);
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [createTab, setCreateTab] = useState<'ai-extract' | 'manual'>('ai-extract');
+  const [createTab, setCreateTab] = useState<CardCreatorTab>('ai-extract');
+  const [importMenuOpen, setImportMenuOpen] = useState(false);
+  const [refPanelExpanded, setRefPanelExpanded] = useState(false);
   const [linkPopoverOpen, setLinkPopoverOpen] = useState(false);
   const [urlPopoverOpen, setUrlPopoverOpen] = useState(false);
   const [urlInput, setUrlInput] = useState('');
@@ -664,24 +565,6 @@ export function BentoCardWall({
   const [packing, setPacking] = useState(false);
   const [packToast, setPackToast] = useState<string | null>(null);
 
-  // Tab 1: AI Reference Extraction State
-  const [selectedRefNames, setSelectedRefNames] = useState<string[]>([]);
-  const [extractFocusPrompt, setExtractFocusPrompt] = useState('');
-  const [extractMaxCards, setExtractMaxCards] = useState<number>(3);
-  const [extracting, setExtracting] = useState(false);
-  const [extractError, setExtractError] = useState<string | null>(null);
-
-  // Tab 2: Manual Card State
-  const [title, setTitle] = useState('');
-  const [tag, setTag] = useState('');
-  const [summary, setSummary] = useState('');
-  const [renderKind, setRenderKind] = useState<CardRenderKind>('markdown');
-  const [accent, setAccent] = useState<AccentToken>(plugin.accent || 'cream');
-  const [bentoSpan, setBentoSpan] = useState<BentoSpan>('square');
-  const [estimatedMinutes, setEstimatedMinutes] = useState(5);
-  const [content, setContent] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-
   const [references, setReferences] = useState<ReferenceFileItem[]>([]);
   const [linkedRefs, setLinkedRefs] = useState<LinkedReferenceItem[]>([]);
   const [uploadingRef, setUploadingRef] = useState(false);
@@ -691,7 +574,6 @@ export function BentoCardWall({
   const updateCard = useOSStore((s) => s.updateCard);
   const removeCard = useOSStore((s) => s.removeCard);
   const reorderCards = useOSStore((s) => s.reorderCards);
-  const extractCardsFromReferences = useOSStore((s) => s.extractCardsFromReferences);
   const sendAgentMessage = useOSStore((s) => s.sendAgentMessage);
   const streamingCardId = useOSStore((s) => s.streamingCardId);
 
@@ -709,21 +591,20 @@ export function BentoCardWall({
   useEffect(() => {
     let cancelled = false;
     setRefNotice(null);
-    setExtractError(null);
     setConfirmDeleteId(null);
+    setImportMenuOpen(false);
+    setRefPanelExpanded(false);
     void listPluginReferences(plugin.id)
       .then((res) => {
         if (!cancelled) {
           setReferences(res.files);
           setLinkedRefs(res.links);
-          setSelectedRefNames(res.files.slice(0, 6).map((f) => f.name || f.filename));
         }
       })
       .catch(() => {
         if (!cancelled) {
           setReferences([]);
           setLinkedRefs([]);
-          setSelectedRefNames([]);
         }
       });
     return () => {
@@ -785,7 +666,6 @@ export function BentoCardWall({
 
     setLinkingLocal(true);
     setRefNotice(null);
-    setExtractError(null);
     try {
       let lastRes: Awaited<ReturnType<typeof linkPluginReference>> | null = null;
       const mountedLabels: string[] = [];
@@ -797,25 +677,21 @@ export function BentoCardWall({
         setReferences(lastRes.files);
         setLinkedRefs(lastRes.links);
         notifyRefsChanged(plugin.id);
-        const allNames = lastRes.files.map((f) => f.name || f.filename);
-        setSelectedRefNames((prev) => {
-          const merged = new Set(prev.filter((n) => allNames.includes(n)));
-          for (const n of allNames.slice(0, 8)) {
-            merged.add(n);
-          }
-          return Array.from(merged);
-        });
         setRefNotice(
           mountedLabels.length === 1
             ? t('wall.linkedOne', { label: mountedLabels[0] })
             : t('wall.linkedMany', { count: mountedLabels.length })
         );
+        if (!createOpen) {
+          setRefPanelExpanded(true);
+        }
+        setImportMenuOpen(false);
       }
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : t('wall.linkFailedFallback');
       setRefNotice(t('wall.linkFailed', { error: msg }));
-      setExtractError(msg);
+      throw err;
     } finally {
       setLinkingLocal(false);
     }
@@ -824,14 +700,14 @@ export function BentoCardWall({
   const handleDesktopPickFiles = async () => {
     const picked = await pickDesktopFiles();
     if (picked.length > 0) {
-      await mountLocalPaths(picked);
+      await mountLocalPaths(picked).catch(() => undefined);
     }
   };
 
   const handleDesktopPickFolder = async () => {
     const folder = await pickDesktopFolder();
     if (folder) {
-      await mountLocalPaths([folder]);
+      await mountLocalPaths([folder]).catch(() => undefined);
     }
   };
 
@@ -870,33 +746,17 @@ export function BentoCardWall({
     }
   };
 
-  const handleManualHtmlFill = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    try {
-      const htmlText = await file.text();
-      const meta = extractHtmlCardMetadata(htmlText, file.name, locale);
-      setRenderKind('interactive-html');
-      setTitle(meta.title);
-      setTag(t('wall.interactiveTag'));
-      setSummary(meta.summary);
-      setAccent('mint');
-      setBentoSpan('feature');
-      setEstimatedMinutes(15);
-      setContent(htmlText);
-    } catch {
-      // Ignore file read errors cleanly
-    }
-  };
-
   const handleLinkLocalReferenceSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = localPathInput.trim().replace(/^["']|["']$/g, '');
     if (!cleaned || linkingLocal) return;
-    await mountLocalPaths([cleaned]);
-    setLocalPathInput('');
-    setLinkPopoverOpen(false);
+    try {
+      await mountLocalPaths([cleaned]);
+      setLocalPathInput('');
+      setLinkPopoverOpen(false);
+    } catch {
+      // Notice already reported by mountLocalPaths
+    }
   };
 
   const handleUnlinkReference = async (link: LinkedReferenceItem) => {
@@ -908,8 +768,6 @@ export function BentoCardWall({
       setReferences(res.files);
       setLinkedRefs(res.links);
       notifyRefsChanged(plugin.id);
-      const validNames = new Set(res.files.map((f) => f.name || f.filename));
-      setSelectedRefNames((prev) => prev.filter((name) => validNames.has(name)));
       setRefNotice(t('wall.unlinked', { label: link.label }));
     } catch (err) {
       setRefNotice(
@@ -929,7 +787,6 @@ export function BentoCardWall({
 
     setUploadingRef(true);
     setRefNotice(null);
-    setExtractError(null);
     try {
       const uploaded: ReferenceFileItem[] = [];
       for (const file of files) {
@@ -947,23 +804,19 @@ export function BentoCardWall({
         });
       }
       notifyRefsChanged(plugin.id);
-      setSelectedRefNames((prev) => {
-        const merged = new Set(prev);
-        for (const u of uploaded) {
-          merged.add(u.name || u.filename);
-        }
-        return Array.from(merged);
-      });
       setRefNotice(
         uploaded.length === 1
           ? t('wall.uploadedOne', { name: uploaded[0].filename })
           : t('wall.uploadedMany', { count: uploaded.length })
       );
+      if (!createOpen) {
+        setRefPanelExpanded(true);
+      }
+      setImportMenuOpen(false);
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : t('wall.uploadFailedFallback');
       setRefNotice(t('wall.uploadFailed', { error: msg }));
-      setExtractError(msg);
     } finally {
       setUploadingRef(false);
     }
@@ -976,7 +829,6 @@ export function BentoCardWall({
 
     setImportingUrl(true);
     setRefNotice(null);
-    setExtractError(null);
     try {
       const res = await importPluginUrlReference(plugin.id, {
         url: trimmed,
@@ -993,20 +845,16 @@ export function BentoCardWall({
         }
       }
       const newName = res.file?.name || res.file?.filename;
-      if (newName) {
-        setSelectedRefNames((prev) =>
-          prev.includes(newName) ? prev : [newName, ...prev]
-        );
-      }
       notifyRefsChanged(plugin.id);
       setUrlInput('');
       setUrlPopoverOpen(false);
+      setImportMenuOpen(false);
+      setRefPanelExpanded(true);
       setRefNotice(t('wall.urlSaved', { name: newName || trimmed }));
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : t('wall.urlFailedFallback');
       setRefNotice(t('wall.urlFailed', { error: msg }));
-      setExtractError(msg);
     } finally {
       setImportingUrl(false);
     }
@@ -1077,59 +925,6 @@ export function BentoCardWall({
     }
   };
 
-  const toggleRefSelection = (refName: string) => {
-    setSelectedRefNames((prev) =>
-      prev.includes(refName) ? prev.filter((n) => n !== refName) : [...prev, refName]
-    );
-  };
-
-  const handleExtractCardsSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (extracting) return;
-    if (references.length === 0) {
-      setExtractError(t('wall.extractNeedRefs'));
-      return;
-    }
-
-    setExtracting(true);
-    setExtractError(null);
-    setRefNotice(null);
-    try {
-      const targetRefs =
-        selectedRefNames.length > 0
-          ? selectedRefNames
-          : references.slice(0, 4).map((r) => r.name || r.filename);
-
-      const res = await extractCardsFromReferences(plugin.id, {
-        refNames: targetRefs,
-        focusPrompt: extractFocusPrompt.trim() || undefined,
-        maxCards: extractMaxCards,
-      });
-
-      const createdCount = res.cards?.length ?? 0;
-      const planCount = res.plans?.length ?? 0;
-      if (res.cards?.[0]?.id) {
-        onSelectCard(res.cards[0].id);
-      }
-      setExtractFocusPrompt('');
-      setCreateOpen(false);
-      setRefNotice(
-        t('wall.extractedSuccess', {
-          cards: createdCount,
-          plans:
-            planCount > 0 ? t('wall.extractPlanSuffix', { count: planCount }) : '',
-          offline: res.offlineMode ? t('wall.extractOfflineSuffix') : '',
-        })
-      );
-    } catch (err) {
-      setExtractError(
-        err instanceof Error ? err.message : t('wall.extractFailed')
-      );
-    } finally {
-      setExtracting(false);
-    }
-  };
-
   const handleAskAgentToDigestRefs = () => {
     if (references.length === 0 || streamingCardId !== null) return;
     const names = references
@@ -1147,55 +942,13 @@ export function BentoCardWall({
     onOpenAgentMobile?.();
   };
 
-  const handleKindChange = (nextKind: CardRenderKind) => {
-    setRenderKind(nextKind);
-    if (nextKind === 'interactive-html' && !content.trim()) {
-      setContent(t('wall.htmlStarter'));
-    }
-  };
-
-  const handleCreateSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!title.trim() || submitting) return;
-    setSubmitting(true);
-    try {
-      const created = await addCard(plugin.id, {
-        title: title.trim(),
-        tag: tag.trim() || t('wall.newCardTag'),
-        summary:
-          summary.trim() ||
-          t('wall.defaultCardSummary', { title: title.trim() }),
-        renderKind,
-        accent,
-        bentoSpan,
-        estimatedMinutes: Math.max(1, Number(estimatedMinutes) || 5),
-        content:
-          content.trim() ||
-          (renderKind === 'interactive-html'
-            ? t('wall.htmlStarter')
-            : t('wall.defaultMdContent', { title: title.trim() })),
-      });
-      if (created) {
-        setTitle('');
-        setSummary('');
-        setContent('');
-        setCreateOpen(false);
-        onSelectCard(created.id);
-      }
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const openCreatorPanel = (tab: 'ai-extract' | 'manual' = 'ai-extract') => {
+  const openCreatorModal = (tab: CardCreatorTab = 'ai-extract') => {
     setCreateTab(tab);
     setCreateOpen(true);
+    setImportMenuOpen(false);
     setLinkPopoverOpen(false);
     setUrlPopoverOpen(false);
-    setExtractError(null);
   };
-
-  const enabledRefCount = references.filter((r) => r.enabled !== false).length;
 
   return (
     <div className="flex flex-col h-full min-h-0 gap-2">
@@ -1213,13 +966,6 @@ export function BentoCardWall({
         multiple
         accept={REFERENCE_ACCEPT}
         onChange={(e) => void handleUploadReferences(e)}
-        className="hidden"
-      />
-      <input
-        ref={manualHtmlInputRef}
-        type="file"
-        accept=".html,.htm"
-        onChange={(e) => void handleManualHtmlFill(e)}
         className="hidden"
       />
 
@@ -1249,6 +995,28 @@ export function BentoCardWall({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setImportMenuOpen((v) => !v);
+                setCreateOpen(false);
+                setLinkPopoverOpen(false);
+                setUrlPopoverOpen(false);
+              }}
+              title={t('wall.importToggleTitle')}
+              className={`ink-btn px-2 py-1.5 text-[11px] font-black inline-flex items-center gap-1 shrink-0 cursor-pointer ${
+                importMenuOpen ? 'fill-coral' : 'fill-paper'
+              }`}
+            >
+              <Upload className="w-3 h-3 shrink-0" />
+              <span className="hidden sm:inline">{t('wall.importToggle')}</span>
+              {importMenuOpen ? (
+                <ChevronUp className="w-3 h-3 shrink-0" />
+              ) : (
+                <ChevronDown className="w-3 h-3 shrink-0" />
+              )}
+            </button>
+
             {sortedCards.length > 1 && (
               <button
                 type="button"
@@ -1266,115 +1034,103 @@ export function BentoCardWall({
 
             <button
               type="button"
-              onClick={() => {
-                if (createOpen) {
-                  setCreateOpen(false);
-                } else {
-                  openCreatorPanel('ai-extract');
-                }
-              }}
-              className={`ink-btn px-2.5 py-1.5 text-xs font-black inline-flex items-center gap-1 shrink-0 cursor-pointer ${
-                createOpen ? 'fill-coral' : 'fill-mint'
-              }`}
+              onClick={() => openCreatorModal('ai-extract')}
+              className="ink-btn fill-mint px-2.5 py-1.5 text-xs font-black inline-flex items-center gap-1 shrink-0 cursor-pointer"
             >
-              {createOpen ? (
-                <>
-                  <X className="w-3.5 h-3.5" />
-                  {t('wall.close')}
-                </>
-              ) : (
-                <>
-                  <Plus className="w-3.5 h-3.5" />
-                  {t('wall.addCards')}
-                </>
-              )}
+              <Plus className="w-3.5 h-3.5" />
+              {t('wall.addCards')}
             </button>
           </div>
         </div>
 
-        {/* Slim Action Ribbon: Desktop Native Pickers OR Browser Upload/Path + HTML Live Card */}
-        <div className="mt-2 pt-1.5 border-t border-dashed border-current/25 flex flex-wrap items-center gap-1.5">
-          {desktopMode ? (
-            <>
-              <button
-                type="button"
-                disabled={linkingLocal}
-                onClick={() => void handleDesktopPickFiles()}
-                title={t('wall.pickFilesTitle')}
-                className="ink-btn fill-cream px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
-              >
-                <HardDrive className="w-3 h-3 shrink-0" />
-                {linkingLocal ? t('wall.linking') : t('wall.pickFiles')}
-              </button>
-              <button
-                type="button"
-                disabled={linkingLocal}
-                onClick={() => void handleDesktopPickFolder()}
-                title={t('wall.pickFolderTitle')}
-                className="ink-btn fill-sky px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
-              >
-                <FolderPlus className="w-3 h-3 shrink-0" />
-                {t('wall.pickFolder')}
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setLinkPopoverOpen((v) => !v);
-                  setUrlPopoverOpen(false);
-                  setCreateOpen(false);
-                }}
-                title={t('wall.linkPathTitle')}
-                className={`ink-btn px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
-                  linkPopoverOpen ? 'fill-coral' : 'fill-cream'
-                }`}
-              >
-                <HardDrive className="w-3 h-3 shrink-0" />
-                {t('wall.linkPath')}
-              </button>
+        {/* Collapsible Import Ribbon (hidden by default so header stays 1 clean ~52px row) */}
+        {importMenuOpen && (
+          <div className="mt-2 pt-1.5 border-t border-dashed border-current/25 flex flex-wrap items-center gap-1.5">
+            {desktopMode ? (
+              <>
+                <button
+                  type="button"
+                  disabled={linkingLocal}
+                  onClick={() => void handleDesktopPickFiles()}
+                  title={t('wall.pickFilesTitle')}
+                  className="ink-btn fill-cream px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <HardDrive className="w-3 h-3 shrink-0" />
+                  {linkingLocal ? t('wall.linking') : t('wall.pickFiles')}
+                </button>
+                <button
+                  type="button"
+                  disabled={linkingLocal}
+                  onClick={() => void handleDesktopPickFolder()}
+                  title={t('wall.pickFolderTitle')}
+                  className="ink-btn fill-sky px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <FolderPlus className="w-3 h-3 shrink-0" />
+                  {t('wall.pickFolder')}
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLinkPopoverOpen((v) => !v);
+                    setUrlPopoverOpen(false);
+                    setCreateOpen(false);
+                  }}
+                  title={t('wall.linkPathTitle')}
+                  className={`ink-btn px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
+                    linkPopoverOpen ? 'fill-coral' : 'fill-cream'
+                  }`}
+                >
+                  <HardDrive className="w-3 h-3 shrink-0" />
+                  {t('wall.linkPath')}
+                </button>
 
-              <button
-                type="button"
-                disabled={uploadingRef}
-                onClick={() => refFileInputRef.current?.click()}
-                title={t('wall.uploadTitle')}
-                className="ink-btn fill-sky px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Paperclip className="w-3 h-3 shrink-0" />
-                {uploadingRef ? t('wall.uploading') : t('wall.upload')}
-              </button>
-            </>
-          )}
+                <button
+                  type="button"
+                  disabled={uploadingRef}
+                  onClick={() => refFileInputRef.current?.click()}
+                  title={t('wall.uploadTitle')}
+                  className="ink-btn fill-sky px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Paperclip className="w-3 h-3 shrink-0" />
+                  {uploadingRef ? t('wall.uploading') : t('wall.upload')}
+                </button>
+              </>
+            )}
 
-          <button
-            type="button"
-            onClick={() => {
-              setUrlPopoverOpen((v) => !v);
-              setLinkPopoverOpen(false);
-              setCreateOpen(false);
-            }}
-            title={t('wall.importUrlTitle')}
-            className={`ink-btn px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
-              urlPopoverOpen ? 'fill-coral' : 'fill-lilac'
-            }`}
-          >
-            <Globe className="w-3 h-3 shrink-0" />
-            {t('wall.importUrl')}
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                setUrlPopoverOpen((v) => !v);
+                setLinkPopoverOpen(false);
+                setCreateOpen(false);
+              }}
+              title={t('wall.importUrlTitle')}
+              className={`ink-btn px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
+                urlPopoverOpen ? 'fill-coral' : 'fill-lilac'
+              }`}
+            >
+              <Globe className="w-3 h-3 shrink-0" />
+              {t('wall.importUrl')}
+            </button>
 
-          <button
-            type="button"
-            disabled={importingHtml}
-            onClick={() => htmlCardInputRef.current?.click()}
-            title={t('wall.importHtmlTitle')}
-            className="ink-btn fill-mint px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
-          >
-            <FileCode2 className="w-3 h-3 shrink-0" />
-            {importingHtml ? t('wall.importing') : t('wall.importHtml')}
-          </button>
-        </div>
+            <button
+              type="button"
+              disabled={importingHtml}
+              onClick={() => {
+                setImportMenuOpen(false);
+                htmlCardInputRef.current?.click();
+              }}
+              title={t('wall.importHtmlTitle')}
+              className="ink-btn fill-mint px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
+            >
+              <FileCode2 className="w-3 h-3 shrink-0" />
+              {importingHtml ? t('wall.importing') : t('wall.importHtml')}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Inline URL / GitHub Popover */}
@@ -1497,568 +1253,48 @@ export function BentoCardWall({
         </form>
       )}
 
-      {/* 2-Tab Card Creator Panel (Tab 1: AI Reference Extraction | Tab 2: Manual Creation) */}
-      {createOpen && (
-        <div className="ink-box fill-paper p-2.5 flex flex-col gap-2 shrink-0 max-h-[64%] overflow-y-auto ink-scroll">
-          {/* Tab Switcher */}
-          <div className="flex items-center gap-1.5 border-b-2 border-current/20 pb-2">
-            <button
-              type="button"
-              onClick={() => setCreateTab('ai-extract')}
-              className={`flex-1 py-1.5 px-2 rounded-xl border-[1.5px] border-current text-xs font-black inline-flex items-center justify-center gap-1 transition-all cursor-pointer ${
-                createTab === 'ai-extract'
-                  ? 'fill-lilac shadow-[2px_2px_0_var(--shadow-ink)]'
-                  : 'fill-paper opacity-75 hover:opacity-100'
-              }`}
-            >
-              <Wand2 className="w-3.5 h-3.5 shrink-0" />
-              {t('wall.tabAiExtract')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setCreateTab('manual')}
-              className={`py-1.5 px-2.5 rounded-xl border-[1.5px] border-current text-xs font-black inline-flex items-center justify-center gap-1 transition-all cursor-pointer shrink-0 ${
-                createTab === 'manual'
-                  ? 'fill-cream shadow-[2px_2px_0_var(--shadow-ink)]'
-                  : 'fill-paper opacity-75 hover:opacity-100'
-              }`}
-            >
-              <Plus className="w-3.5 h-3.5 shrink-0" />
-              {t('wall.tabManual')}
-            </button>
-          </div>
+      {/* Modular Unified Reference Library Panel (Collapsed by Default, Zero Duplicate Lists) */}
+      <ReferenceLibraryPanel
+        references={references}
+        linkedRefs={linkedRefs}
+        desktopMode={desktopMode}
+        refNotice={refNotice}
+        expanded={refPanelExpanded}
+        onToggleExpanded={() => setRefPanelExpanded((v) => !v)}
+        togglingRefName={togglingRefName}
+        unlinkingId={unlinkingId}
+        reindexing={reindexing}
+        streamingActive={streamingCardId !== null}
+        onToggleSource={(ref) => void handleToggleSourceEnabled(ref)}
+        onUnlink={(link) => void handleUnlinkReference(link)}
+        onRevealPath={(localPath) => void revealDesktopPath(localPath)}
+        onReindex={() => void handleReindexLibrary()}
+        onOpenExtract={() => openCreatorModal('ai-extract')}
+        onAskAgentDigest={handleAskAgentToDigestRefs}
+      />
 
-          {createTab === 'ai-extract' ? (
-            /* TAB 1: AI Extract Native Manga Cards From References */
-            <form
-              onSubmit={(e) => void handleExtractCardsSubmit(e)}
-              className="flex flex-col gap-2"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-black">
-                  {t('wall.extractStep1', {
-                    selected: selectedRefNames.length,
-                    total: references.length,
-                  })}
-                </span>
-                <div className="flex items-center gap-1">
-                  {desktopMode ? (
-                    <>
-                      <button
-                        type="button"
-                        disabled={linkingLocal}
-                        onClick={() => void handleDesktopPickFiles()}
-                        className="px-1.5 py-0.5 rounded-md border border-current fill-cream text-[10px] font-black inline-flex items-center gap-0.5 cursor-pointer"
-                      >
-                        <HardDrive className="w-2.5 h-2.5" />
-                        {t('wall.addFilesShort')}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={linkingLocal}
-                        onClick={() => void handleDesktopPickFolder()}
-                        className="px-1.5 py-0.5 rounded-md border border-current fill-sky text-[10px] font-black inline-flex items-center gap-0.5 cursor-pointer"
-                      >
-                        <FolderPlus className="w-2.5 h-2.5" />
-                        {t('wall.addFolderShort')}
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        disabled={uploadingRef}
-                        onClick={() => refFileInputRef.current?.click()}
-                        className="px-1.5 py-0.5 rounded-md border border-current fill-sky text-[10px] font-black inline-flex items-center gap-0.5 cursor-pointer"
-                      >
-                        <Paperclip className="w-2.5 h-2.5" />
-                        {t('wall.uploadShort')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setLinkPopoverOpen((v) => !v)}
-                        className="px-1.5 py-0.5 rounded-md border border-current fill-cream text-[10px] font-black inline-flex items-center gap-0.5 cursor-pointer"
-                      >
-                        <HardDrive className="w-2.5 h-2.5" />
-                        {t('wall.linkPathShort')}
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {references.length === 0 ? (
-                <div className="rounded-xl border-2 border-dashed border-current/45 fill-cream p-3 text-center space-y-1.5">
-                  <div className="text-xs font-black">{t('wall.noRefsTitle')}</div>
-                  <p className="text-[11px] font-bold opacity-80">
-                    {desktopMode
-                      ? t('wall.noRefsDesktop')
-                      : t('wall.noRefsBrowser')}
-                  </p>
-                </div>
-              ) : (
-                <div className="rounded-xl border-[1.5px] border-current/60 bg-[var(--bg-muted)] p-1.5 max-h-[118px] overflow-y-auto ink-scroll space-y-1">
-                  {references.map((ref) => {
-                    const refName = ref.name || ref.filename;
-                    const checked = selectedRefNames.includes(refName);
-                    return (
-                      <label
-                        key={ref.id}
-                        className={`flex items-center justify-between gap-2 px-2 py-1 rounded-lg border cursor-pointer transition-colors ${
-                          checked
-                            ? 'border-current fill-paper font-black'
-                            : 'border-transparent hover:border-current/30 opacity-75 font-bold'
-                        }`}
-                      >
-                        <span className="flex items-center gap-1.5 min-w-0 text-[11px]">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleRefSelection(refName)}
-                            className="sr-only"
-                          />
-                          <span
-                            className={`w-3.5 h-3.5 rounded border-[1.5px] border-current flex items-center justify-center shrink-0 ${
-                              checked ? 'fill-mint' : 'fill-paper'
-                            }`}
-                          >
-                            {checked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                          </span>
-                          <span className="truncate" title={ref.localPath || refName}>
-                            {refName}
-                          </span>
-                        </span>
-                        <span className="text-[9px] font-black opacity-70 shrink-0">
-                          {ref.source === 'linked'
-                            ? t('wall.refLinkedShort')
-                            : formatFileSize(ref.sizeBytes || ref.size)}
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
-              )}
-
-              <div className="space-y-1">
-                <label className="text-[11px] font-black block">
-                  {t('wall.extractStep2')}
-                </label>
-                <input
-                  type="text"
-                  value={extractFocusPrompt}
-                  onChange={(e) => setExtractFocusPrompt(e.target.value)}
-                  placeholder={t('wall.extractFocusPlaceholder')}
-                  className="w-full rounded-lg border-[1.5px] border-current fill-paper px-2.5 py-1.5 text-xs font-bold focus:outline-none"
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <div className="flex items-center gap-1">
-                  <span className="font-black opacity-75">
-                    {t('wall.extractCountLabel')}
-                  </span>
-                  {[2, 3, 4].map((n) => (
-                    <button
-                      key={n}
-                      type="button"
-                      onClick={() => setExtractMaxCards(n)}
-                      className={`px-2 py-0.5 rounded-md border-[1.5px] border-current text-[11px] font-black cursor-pointer ${
-                        extractMaxCards === n ? 'fill-cream' : 'fill-paper opacity-70'
-                      }`}
-                    >
-                      {t('wall.extractCountOption', { count: n })}
-                    </button>
-                  ))}
-                </div>
-
-                {references.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSelectedRefNames(
-                        selectedRefNames.length === references.length
-                          ? []
-                          : references.map((r) => r.name || r.filename)
-                      )
-                    }
-                    className="text-[11px] font-black underline cursor-pointer"
-                  >
-                    {selectedRefNames.length === references.length
-                      ? t('wall.clearAll')
-                      : t('wall.selectAll')}
-                  </button>
-                )}
-              </div>
-
-              {extractError && (
-                <div className="rounded-lg border-[1.5px] border-current fill-coral px-2.5 py-1.5 text-[11px] font-black">
-                  {extractError}
-                </div>
-              )}
-
-              <div className="flex items-center justify-end gap-1.5 pt-0.5">
-                <button
-                  type="button"
-                  onClick={() => setCreateOpen(false)}
-                  className="ink-btn fill-paper px-2.5 py-1.5 text-xs font-bold cursor-pointer"
-                >
-                  {t('wall.cancel')}
-                </button>
-                <button
-                  type="submit"
-                  disabled={extracting || references.length === 0}
-                  className="ink-btn fill-lilac px-3 py-1.5 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  {extracting ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      {t('wall.extracting')}
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-3.5 h-3.5" />
-                      {t('wall.extractSubmit')}
-                    </>
-                  )}
-                </button>
-              </div>
-            </form>
-          ) : (
-            /* TAB 2: Manual Card Creation (Markdown / Interactive HTML / Video Companion) */
-            <form
-              onSubmit={(e) => void handleCreateSubmit(e)}
-              className="flex flex-col gap-2"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <div className="flex items-center gap-1">
-                  {(
-                    [
-                      { id: 'markdown', labelKey: 'wall.kindMarkdown' },
-                      { id: 'interactive-html', labelKey: 'wall.kindHtml' },
-                      { id: 'video-companion', labelKey: 'wall.kindVideo' },
-                    ] as Array<{ id: CardRenderKind; labelKey: WorkbenchMessageKey }>
-                  ).map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => handleKindChange(item.id)}
-                      className={`px-2 py-0.5 rounded-lg border-[1.5px] border-current text-[10px] font-black cursor-pointer ${
-                        renderKind === item.id ? 'fill-sky' : 'fill-paper opacity-70'
-                      }`}
-                    >
-                      {t(item.labelKey)}
-                    </button>
-                  ))}
-                </div>
-
-                {renderKind === 'interactive-html' && (
-                  <button
-                    type="button"
-                    onClick={() => manualHtmlInputRef.current?.click()}
-                    className="px-2 py-0.5 rounded-lg border-[1.5px] border-current fill-mint text-[10px] font-black inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <FileCode2 className="w-3 h-3" />
-                    {t('wall.importHtmlFileBtn')}
-                  </button>
-                )}
-              </div>
-
-              <div className="grid grid-cols-2 gap-1.5">
-                <input
-                  type="text"
-                  required
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder={t('wall.titlePlaceholder')}
-                  className="col-span-2 sm:col-span-1 rounded-lg border-[1.5px] border-current fill-paper px-2 py-1 text-xs font-bold focus:outline-none"
-                />
-                <input
-                  type="text"
-                  value={tag}
-                  onChange={(e) => setTag(e.target.value)}
-                  placeholder={t('wall.tagPlaceholder')}
-                  className="col-span-2 sm:col-span-1 rounded-lg border-[1.5px] border-current fill-paper px-2 py-1 text-xs font-bold focus:outline-none"
-                />
-              </div>
-
-              <input
-                type="text"
-                value={summary}
-                onChange={(e) => setSummary(e.target.value)}
-                placeholder={t('wall.summaryPlaceholder')}
-                className="w-full rounded-lg border-[1.5px] border-current fill-paper px-2 py-1 text-xs font-bold focus:outline-none"
-              />
-
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <div className="flex items-center gap-1">
-                  <span className="font-black opacity-75">{t('wall.colorLabel')}</span>
-                  {ACCENTS.map((a) => (
-                    <button
-                      key={a.id}
-                      type="button"
-                      onClick={() => setAccent(a.id)}
-                      title={t(a.labelKey)}
-                      className={`w-5 h-5 rounded-full border-[1.5px] border-current fill-${a.id} cursor-pointer ${
-                        accent === a.id ? 'ring-2 ring-current ring-offset-1' : 'opacity-75'
-                      }`}
-                    />
-                  ))}
-                </div>
-
-                <select
-                  value={bentoSpan}
-                  onChange={(e) => setBentoSpan(e.target.value as BentoSpan)}
-                  aria-label={t('wall.sizeAria')}
-                  className="rounded-lg border-[1.5px] border-current fill-paper px-1.5 py-0.5 text-[11px] font-black"
-                >
-                  {SPANS.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {t(s.labelKey)}
-                    </option>
-                  ))}
-                </select>
-
-                <label className="inline-flex items-center gap-1 font-black">
-                  <Clock className="w-3 h-3" />
-                  <input
-                    type="number"
-                    min={1}
-                    max={120}
-                    value={estimatedMinutes}
-                    onChange={(e) => setEstimatedMinutes(Number(e.target.value))}
-                    className="w-12 rounded-lg border-[1.5px] border-current fill-paper px-1.5 py-0.5 text-[11px] font-black"
-                  />
-                  <span>{t('wall.minUnit')}</span>
-                </label>
-              </div>
-
-              <textarea
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                rows={renderKind === 'interactive-html' ? 5 : 4}
-                placeholder={
-                  renderKind === 'interactive-html'
-                    ? t('wall.htmlContentPlaceholder')
-                    : t('wall.mdContentPlaceholder')
-                }
-                className="w-full rounded-lg border-[1.5px] border-current fill-paper p-2 text-xs font-mono leading-relaxed resize-y focus:outline-none"
-              />
-
-              <div className="flex items-center justify-end gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setCreateOpen(false)}
-                  className="ink-btn fill-paper px-2.5 py-1 text-xs font-bold cursor-pointer"
-                >
-                  {t('wall.cancel')}
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting || !title.trim()}
-                  className="ink-btn fill-mint px-3 py-1 text-xs font-black disabled:opacity-50 cursor-pointer"
-                >
-                  {submitting ? t('wall.saving') : t('wall.createAndOpen')}
-                </button>
-              </div>
-            </form>
-          )}
-        </div>
-      )}
-
-      {/* Multi-Source Reference Library Strip (Per-Source Checkboxes + Web Badges + Reindex) */}
-      {(linkedRefs.length > 0 || references.length > 0 || refNotice) && (
-        <div className="rounded-xl border-2 border-current fill-paper px-2.5 py-2 space-y-1.5 shrink-0 shadow-[2px_2px_0_var(--shadow-ink)]">
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-[11px] font-black inline-flex items-center gap-1 shrink-0">
-                <FileText className="w-3.5 h-3.5 shrink-0" />
-                {t('wall.refLibTitle')}
-              </span>
-              {references.length > 0 && (
-                <span
-                  className={`px-1.5 py-0.5 rounded-full border border-current text-[10px] font-black leading-none shrink-0 ${
-                    enabledRefCount > 0 ? 'fill-mint' : 'fill-paper opacity-70'
-                  }`}
-                >
-                  {t('wall.refLibActive', {
-                    enabled: enabledRefCount,
-                    total: references.length,
-                  })}
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {references.length > 0 && (
-                <button
-                  type="button"
-                  disabled={reindexing}
-                  onClick={() => void handleReindexLibrary()}
-                  title={t('wall.reindexTitle')}
-                  className="px-1.5 py-0.5 rounded-md border border-current/70 fill-paper hover:bg-[var(--fill-sky)] text-[10px] font-black inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <RefreshCw className={`w-2.5 h-2.5 ${reindexing ? 'animate-spin' : ''}`} />
-                  {reindexing ? t('wall.indexing') : t('wall.reindex')}
-                </button>
-              )}
-            </div>
-          </div>
-
-          {refNotice && (
-            <div className="text-[10.5px] font-bold em-blue truncate">
-              {refNotice}
-            </div>
-          )}
-
-          {/* Linked Local Files / Directories with Safe Unlink + Desktop Reveal */}
-          {linkedRefs.length > 0 && (
-            <div className="flex flex-col gap-1 max-h-[84px] overflow-y-auto ink-scroll">
-              {linkedRefs.map((link) => (
-                <div
-                  key={link.id}
-                  title={link.localPath}
-                  className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border-[1.5px] border-current fill-cream text-[11px]"
-                >
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    {link.kind === 'directory' ? (
-                      <FolderOpen className="w-3.5 h-3.5 shrink-0" />
-                    ) : (
-                      <HardDrive className="w-3.5 h-3.5 shrink-0" />
-                    )}
-                    <span className="font-black truncate">{link.label}</span>
-                    <span className="px-1.5 py-0.5 rounded border border-current/60 fill-mint text-[9px] font-black leading-none shrink-0">
-                      {t('wall.localZeroCopyBadge')}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    {desktopMode && (
-                      <button
-                        type="button"
-                        onClick={() => void revealDesktopPath(link.localPath)}
-                        title={t('wall.revealTitle')}
-                        aria-label={t('wall.revealAria')}
-                        className="p-1 rounded-md border border-current/60 fill-paper hover:bg-[var(--fill-sky)] cursor-pointer"
-                      >
-                        <ExternalLink className="w-2.5 h-2.5" />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={unlinkingId === link.id}
-                      onClick={() => void handleUnlinkReference(link)}
-                      title={t('wall.unlinkTitle')}
-                      className="px-1.5 py-0.5 rounded-md border border-current/60 fill-paper hover:bg-[var(--fill-coral)] text-[10px] font-black inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
-                    >
-                      <Unlink className="w-2.5 h-2.5" />
-                      {unlinkingId === link.id
-                        ? t('wall.unlinking')
-                        : t('wall.unlink')}
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Per-Source Enable/Disable Checkboxes + Source Type Badges */}
-          {references.length > 0 && (
-            <>
-              <div className="flex flex-col gap-1 max-h-[108px] overflow-y-auto ink-scroll pr-0.5">
-                {references.slice(0, 12).map((ref) => {
-                  const refName = ref.name || ref.filename;
-                  const isEnabled = ref.enabled !== false;
-                  const webBadge = getWebSourceBadge(ref, locale);
-                  const mediaBadge = getMediaSourceBadge(ref, locale);
-                  return (
-                    <label
-                      key={ref.id}
-                      title={ref.sourceUrl || ref.localPath || refName}
-                      className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border cursor-pointer transition-all text-[10.5px] ${
-                        isEnabled
-                          ? 'border-current/60 fill-paper font-black'
-                          : 'border-dashed border-current/35 bg-[var(--bg-muted)] opacity-55 font-bold'
-                      }`}
-                    >
-                      <span className="flex items-center gap-1.5 min-w-0">
-                        <input
-                          type="checkbox"
-                          checked={isEnabled}
-                          disabled={togglingRefName === refName}
-                          onChange={() => void handleToggleSourceEnabled(ref)}
-                          className="sr-only"
-                        />
-                        <span
-                          className={`w-3.5 h-3.5 rounded border-[1.5px] border-current flex items-center justify-center shrink-0 ${
-                            isEnabled ? 'fill-mint' : 'fill-paper'
-                          }`}
-                        >
-                          {isEnabled && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                        </span>
-                        <span className={`truncate ${isEnabled ? '' : 'line-through'}`}>
-                          {refName}
-                        </span>
-                      </span>
-
-                      <span className="flex items-center gap-1 shrink-0">
-                        {mediaBadge && (
-                          <span
-                            className={`px-1 py-0.5 rounded border border-current/55 text-[9px] font-black leading-none ${mediaBadge.fill}`}
-                          >
-                            {mediaBadge.label}
-                          </span>
-                        )}
-                        {webBadge ? (
-                          <span
-                            className={`px-1 py-0.5 rounded border border-current/55 text-[9px] font-black leading-none ${webBadge.fill}`}
-                          >
-                            {webBadge.label}
-                          </span>
-                        ) : ref.source === 'linked' ? (
-                          <span className="px-1 py-0.5 rounded border border-current/45 fill-cream text-[9px] font-black leading-none">
-                            {t('wall.localBadge')}
-                          </span>
-                        ) : (
-                          <span className="text-[9px] font-bold opacity-65">
-                            {formatFileSize(ref.sizeBytes || ref.size)}
-                          </span>
-                        )}
-                      </span>
-                    </label>
-                  );
-                })}
-                {references.length > 12 && (
-                  <div className="text-[10px] font-black opacity-70 px-1">
-                    {t('wall.moreRefs', { count: references.length - 12 })}
-                  </div>
-                )}
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => openCreatorPanel('ai-extract')}
-                  className="ink-btn fill-lilac flex-1 py-1.5 px-2 text-xs font-black inline-flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  <Wand2 className="w-3.5 h-3.5 shrink-0" />
-                  {t('wall.extractBtn')}
-                </button>
-                <button
-                  type="button"
-                  disabled={streamingCardId !== null}
-                  onClick={handleAskAgentToDigestRefs}
-                  title={t('wall.askAgentRefsTitle')}
-                  className="ink-btn fill-cream py-1.5 px-2.5 text-xs font-black inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                  {streamingCardId !== null
-                    ? t('wall.readingRefs')
-                    : t('wall.askAgent')}
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-      )}
+      {/* Spacious Centered Card Creator Modal (Zero Column Cramping) */}
+      <CardCreatorModal
+        open={createOpen}
+        initialTab={createTab}
+        plugin={plugin}
+        references={references}
+        desktopMode={desktopMode}
+        linkingLocal={linkingLocal}
+        uploadingRef={uploadingRef}
+        onClose={() => setCreateOpen(false)}
+        onPickFiles={handleDesktopPickFiles}
+        onPickFolder={handleDesktopPickFolder}
+        onMountLocalPaths={mountLocalPaths}
+        onTriggerUpload={() => refFileInputRef.current?.click()}
+        onCardCreated={(cardId) => onSelectCard(cardId)}
+        onExtractedSuccess={(notice, firstCardId) => {
+          setRefNotice(notice);
+          if (firstCardId) {
+            onSelectCard(firstCardId);
+          }
+        }}
+      />
 
       {/* Resizable Dense Card Grid (1×1 / 2×1 / 1×2 / 2×2 Slots) */}
       <div
@@ -2076,7 +1312,7 @@ export function BentoCardWall({
             <div className="text-sm font-black">{t('wall.emptyCards')}</div>
             <button
               type="button"
-              onClick={() => openCreatorPanel(references.length > 0 ? 'ai-extract' : 'manual')}
+              onClick={() => openCreatorModal(references.length > 0 ? 'ai-extract' : 'manual')}
               className="ink-btn fill-mint px-3 py-1.5 text-xs font-black cursor-pointer"
             >
               {t('wall.createFirstCard')}
@@ -2086,8 +1322,8 @@ export function BentoCardWall({
           <div
             className={`grid gap-2.5 grid-flow-dense ${
               mobileLayout
-                ? 'grid-cols-2 auto-rows-[116px]'
-                : 'grid-cols-2 @[380px]:grid-cols-3 auto-rows-[124px]'
+                ? 'grid-cols-2 auto-rows-[132px]'
+                : 'grid-cols-2 @[380px]:grid-cols-3 auto-rows-[148px]'
             }`}
           >
             {sortedCards.map((card) => (

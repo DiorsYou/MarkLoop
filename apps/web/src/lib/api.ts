@@ -235,6 +235,7 @@ export interface ReportDiagnosticErrorInput {
 export interface AgentStreamHandlers {
   onTrace?: (event: HarnessTraceEvent) => void;
   onBudget?: (budget: ContextBudgetSnapshot) => void;
+  onReasoningDelta?: (delta: string) => void;
   onTextDelta?: (delta: string) => void;
   onStatePatch?: (patch: Record<string, unknown>) => void;
   onDone?: (payload: Record<string, unknown>) => void;
@@ -1237,6 +1238,19 @@ function dispatchSseBlock(rawBlock: string, handlers: AgentStreamHandlers): void
     case 'budget':
       handlers.onBudget?.(parsed as ContextBudgetSnapshot);
       break;
+    case 'reasoning_delta': {
+      let delta = '';
+      if (typeof parsed === 'string') {
+        delta = parsed;
+      } else if (parsed && typeof parsed === 'object') {
+        const obj = parsed as Record<string, unknown>;
+        if (typeof obj.delta === 'string') delta = obj.delta;
+        else if (typeof obj.text === 'string') delta = obj.text;
+        else if (typeof obj.content === 'string') delta = obj.content;
+      }
+      if (delta) handlers.onReasoningDelta?.(delta);
+      break;
+    }
     case 'text_delta': {
       let delta = '';
       if (typeof parsed === 'string') {
@@ -1272,6 +1286,8 @@ function dispatchSseBlock(rawBlock: string, handlers: AgentStreamHandlers): void
       handlers.onError?.({ message, raw: parsed });
       break;
     }
+    case 'ping':
+      break;
     default:
       break;
   }

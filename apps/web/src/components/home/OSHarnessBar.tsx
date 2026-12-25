@@ -4,7 +4,10 @@ import {
   Activity,
   AlertCircle,
   ArrowUpRight,
+  Brain,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CornerDownLeft,
   FilePlus2,
   FolderPlus,
@@ -68,6 +71,9 @@ export function OSHarnessBar() {
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(defaultEffort);
   const [localPaths, setLocalPaths] = useState<string[]>([]);
   const [isComposing, setIsComposing] = useState(false);
+  const [nowTs, setNowTs] = useState(() => Date.now());
+  const [thinkingExpanded, setThinkingExpanded] = useState(true);
+  const [userToggledThinking, setUserToggledThinking] = useState(false);
 
   useEffect(() => {
     setReasoningEffort(defaultEffort);
@@ -81,15 +87,77 @@ export function OSHarnessBar() {
   };
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const reasoningScrollRef = useRef<HTMLDivElement | null>(null);
   const desktopMode = isDesktopApp();
   const isRunning = osCommandState.running;
 
-  // Global Esc shortcut to abort running OS command
+  // Live 1s elapsed timer ONLY while running
+  useEffect(() => {
+    if (!isRunning || !osCommandState.startedAt) return;
+    setNowTs(Date.now());
+    const timer = window.setInterval(() => setNowTs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [isRunning, osCommandState.startedAt]);
+
+  // Reset thinking panel expansion on each new command run
+  useEffect(() => {
+    if (osCommandState.startedAt) {
+      setThinkingExpanded(true);
+      setUserToggledThinking(false);
+    }
+  }, [osCommandState.startedAt]);
+
+  // Auto-collapse thinking stream once final reply text begins streaming
+  useEffect(() => {
+    if (osCommandState.reply.length > 0 && !userToggledThinking) {
+      setThinkingExpanded(false);
+    }
+  }, [osCommandState.reply.length, userToggledThinking]);
+
+  // Auto-scroll live thinking stream to bottom while expanded
+  useEffect(() => {
+    if (!thinkingExpanded || !reasoningScrollRef.current) return;
+    reasoningScrollRef.current.scrollTop = reasoningScrollRef.current.scrollHeight;
+  }, [osCommandState.reasoning, thinkingExpanded]);
+
+  const elapsedSec =
+    isRunning && osCommandState.startedAt
+      ? Math.max(0, Math.floor((nowTs - osCommandState.startedAt) / 1000))
+      : 0;
+
+  const handleStopCommand = () => {
+    const { restoredPrompt } = abortOSCommand('stop');
+    if (restoredPrompt) {
+      setInput((prev) => (prev.trim() ? prev : restoredPrompt));
+      window.requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          const len = el.value.length;
+          el.setSelectionRange(len, len);
+        }
+      });
+    }
+  };
+
+  // Global Esc shortcut to abort running OS command (respects capture-phase modals like Ctrl+K palette)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape' && useOSStore.getState().osCommandState.running) {
         e.preventDefault();
-        useOSStore.getState().abortOSCommand('stop');
+        const { restoredPrompt } = useOSStore.getState().abortOSCommand('stop');
+        if (restoredPrompt) {
+          setInput((prev) => (prev.trim() ? prev : restoredPrompt));
+          window.requestAnimationFrame(() => {
+            const el = textareaRef.current;
+            if (el) {
+              el.focus();
+              const len = el.value.length;
+              el.setSelectionRange(len, len);
+            }
+          });
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -141,7 +209,7 @@ export function OSHarnessBar() {
     } else if (e.key === 'Escape') {
       if (isRunning) {
         e.preventDefault();
-        abortOSCommand('stop');
+        handleStopCommand();
       } else if (osCommandState.open) {
         e.preventDefault();
         clearOSCommand();
@@ -225,7 +293,7 @@ export function OSHarnessBar() {
             {isRunning && (
               <button
                 type="button"
-                onClick={() => abortOSCommand('stop')}
+                onClick={handleStopCommand}
                 className="ink-btn fill-coral px-2.5 py-1.5 text-xs"
                 title={t('cmdBar.stopTitle')}
               >
@@ -311,7 +379,7 @@ export function OSHarnessBar() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.16 }}
-            className="ink-box bg-[var(--bg-surface)] p-3 space-y-2 max-h-[260px] flex flex-col"
+            className="ink-box bg-[var(--bg-surface)] p-3 space-y-2 max-h-[340px] flex flex-col"
           >
             <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-1.5 min-w-0">
@@ -326,6 +394,13 @@ export function OSHarnessBar() {
                     {osCommandState.prompt}
                   </span>
                 </span>
+                {isRunning && (
+                  <span className="shrink-0 inline-flex items-center gap-1 rounded-md border-[1.5px] border-[var(--ink)] fill-lilac px-1.5 py-0.5 text-[10.5px] font-black font-mono">
+                    {osCommandState.reply
+                      ? t('cmdBar.writingElapsed', { sec: elapsedSec })
+                      : t('cmdBar.thinkingElapsed', { sec: elapsedSec })}
+                  </span>
+                )}
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
@@ -401,6 +476,44 @@ export function OSHarnessBar() {
               </div>
             )}
 
+            {/* Collapsible Live Thinking Stream */}
+            {osCommandState.reasoning.trim().length > 0 && (
+              <div className="shrink-0 rounded-xl border-[1.5px] border-dashed border-[var(--ink)] bg-[var(--bg-muted)] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUserToggledThinking(true);
+                    setThinkingExpanded((prev) => !prev);
+                  }}
+                  aria-expanded={thinkingExpanded}
+                  aria-label={t('cmdBar.thinkingToggleAria')}
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-black text-[var(--ink)] hover:bg-[var(--fill-lilac)] transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    <Brain className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      {isRunning && !osCommandState.reply
+                        ? t('cmdBar.thinkingElapsed', { sec: elapsedSec })
+                        : t('cmdBar.thinkingStreamLabel')}
+                    </span>
+                  </span>
+                  {thinkingExpanded ? (
+                    <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                </button>
+                {thinkingExpanded && (
+                  <div
+                    ref={reasoningScrollRef}
+                    className="max-h-28 overflow-y-auto ink-scroll border-t border-dashed border-[var(--ink)]/50 px-2.5 py-2 text-[11.5px] leading-relaxed font-semibold text-[var(--ink-soft)] whitespace-pre-wrap break-words"
+                  >
+                    {osCommandState.reasoning}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Error or Streamed AI Reply */}
             {osCommandState.error ? (
               <div className="rounded-lg border-[1.5px] border-[var(--ink)] fill-coral px-2.5 py-1.5 text-xs font-black">
@@ -410,9 +523,19 @@ export function OSHarnessBar() {
               <div className="flex-1 min-h-0 overflow-y-auto ink-scroll rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-paper)] px-3.5 py-2.5 shadow-[2px_2px_0_var(--shadow-ink)]">
                 {osCommandState.reply ? (
                   <SketchMarkdown content={osCommandState.reply} compact />
-                ) : (
+                ) : isRunning ? (
                   <span className="text-xs font-bold text-[var(--ink-muted)]">
-                    {t('cmdBar.processingPlaceholder')}
+                    {osCommandState.reasoning
+                      ? t('cmdBar.thinkingWaitReply', { sec: elapsedSec })
+                      : t('cmdBar.processingElapsed', { sec: elapsedSec })}
+                  </span>
+                ) : osCommandState.aborted || osCommandState.toolActivities.length === 0 ? (
+                  <span className="text-xs font-bold text-[var(--ink-soft)]">
+                    {t('cmdBar.stoppedNoOutput')}
+                  </span>
+                ) : (
+                  <span className="text-xs font-bold text-[var(--ink-soft)]">
+                    {t('cmdBar.emptyReplyNotice')}
                   </span>
                 )}
               </div>

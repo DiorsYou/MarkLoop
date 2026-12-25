@@ -84,6 +84,7 @@ export const osZhCN = {
   'sticky.windowTitle': '{title} · 圈圈划划',
   'sticky.floatLabelDesktop': '钉在桌面',
   'sticky.floatLabelPopup': '悬浮置顶',
+  'sticky.floatedFeedback': '已贴到桌面 ✓',
   'sticky.floatBadgePip': '置顶便签 · Always on Top',
   'sticky.floatBadgePopup': '悬浮便签',
   'sticky.titleAria': '便签标题',
@@ -141,6 +142,15 @@ export const osZhCN = {
   'remoteAuth.hint': '密码保存在当前浏览器本地；如需查看或重置，请在电脑端打开「设置 → 手机与外出连接」。',
   'remoteAuth.verifying': '校验中...',
   'remoteAuth.unlock': '验证并进入',
+
+  // Desktop Close Confirmation Modal
+  'desktopClose.title': '关闭圈圈划划',
+  'desktopClose.closeAria': '取消关闭',
+  'desktopClose.desc':
+    '你可以将主窗口隐藏到系统托盘，保持桌面便签贴与手机同步继续运行；或者直接退出整个应用并关闭所有悬浮便签。',
+  'desktopClose.remember': '记住我的选择，不再提醒（可在设置里修改）',
+  'desktopClose.trayBtn': '隐藏到托盘',
+  'desktopClose.quitBtn': '直接退出',
 
   // Home desktop (OSHome)
   'home.checklistTitle': '今日学习手账',
@@ -211,6 +221,14 @@ export const osZhCN = {
   'cmdBar.toolDetailTitle': '点击打开 X-Ray 查看工具参数与返回明细',
   'cmdBar.openTarget': '立即进入：{label}',
   'cmdBar.processingPlaceholder': '正在处理请求并调用工具…',
+  'cmdBar.thinkingElapsed': '思考中 · {sec}s',
+  'cmdBar.writingElapsed': '生成中 · {sec}s',
+  'cmdBar.thinkingStreamLabel': '思考过程',
+  'cmdBar.thinkingToggleAria': '展开或收起思考过程',
+  'cmdBar.processingElapsed': '正在思考与准备工具 · {sec}s…',
+  'cmdBar.thinkingWaitReply': '正在整理回答 · {sec}s…',
+  'cmdBar.stoppedNoOutput': '已停止，尚未生成内容',
+  'cmdBar.emptyReplyNotice': '执行已完成，未返回正文（可查看上方工具记录或 X-Ray 轨迹）',
   'cmdBar.starter1.label': '把便签做成互动小工具',
   'cmdBar.starter1.prompt':
     '请查看我桌面的便签内容，选一条适合动手练习的主题，帮我生成一张互动 HTML 小工具卡片，并把对应便签挂接到这个新入口上。',
@@ -312,6 +330,8 @@ export const osZhCN = {
   'palette.searchPlaceholder': '搜索学科、卡片、便签，或直接给 AI 发指令...',
   'palette.searchAria': '全局搜索与 AI 指令输入',
   'palette.clearAria': '清空输入',
+  'palette.closeAria': '关闭搜索面板',
+  'palette.closeTitle': '关闭搜索面板 (Esc)',
   'palette.emptyResult': '没有匹配项，直接输入内容并按 Enter 交给 AI 处理',
   'palette.navHint': '选择',
   'palette.openHint': '跳转 / 执行',
@@ -395,6 +415,11 @@ export const osZhCN = {
   'settings.appearance.effortLow': '轻',
   'settings.appearance.effortMed': '中',
   'settings.appearance.effortHigh': '深',
+  'settings.desktopClose.title': '桌面关闭与托盘',
+  'settings.desktopClose.desc': '设置点击主窗口右上角关闭按钮时的默认行为',
+  'settings.desktopClose.ask': '每次询问',
+  'settings.desktopClose.tray': '隐藏到系统托盘',
+  'settings.desktopClose.quit': '直接退出',
 
   // Settings: Context Budget
   'settings.budget.title': '单次对话记忆容量（全局生效）',

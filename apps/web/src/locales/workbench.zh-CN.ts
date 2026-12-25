@@ -230,6 +230,12 @@ export const workbenchZhCN = {
   'agent.proposalRejectedPrefix': '已拒绝：',
   'agent.proposalDismissAria': '关闭结果提示',
   'agent.thinking': '思考中…',
+  'agent.thinkingElapsed': '思考中 · {sec}s',
+  'agent.thinkingLiveTitle': '正在思考 · {sec}s',
+  'agent.thinkingDone': '思考过程',
+  'agent.thinkingExpandAria': '展开思考过程',
+  'agent.thinkingCollapseAria': '收起思考过程',
+  'agent.replyingElapsed': '生成中 · {sec}s',
   'agent.slashHeader': '学习技能指令（↑↓ 选择 · Enter/Tab 确认 · Esc 关闭）',
   'agent.closeSlashAria': '关闭技能面板',
   'agent.slashEmpty': '没有匹配的学习技能',
@@ -584,6 +590,15 @@ export const workbenchZhCN = {
   'wall.askAgent': '问 Agent',
   'wall.emptyCards': '还没有知识卡片',
   'wall.createFirstCard': '＋ 充实第一张知识卡',
+  'wall.importToggle': '导入',
+  'wall.importToggleTitle': '展开或收起本地文件、网址与 HTML 互动卡导入工具条',
+  'wall.refExpand': '展开',
+  'wall.refCollapse': '收起',
+  'wall.refQuickExtract': 'AI 提取',
+  'wall.refQuickExtractTitle': '使用 AI 从已选参考资料提炼新学习卡片',
+  'wall.refFolderBadge': '目录',
+  'wall.creatorModalTitle': '充实新卡片',
+  'wall.closeCreatorModalAria': '关闭新建卡片弹窗',
 } as const;
 
 export type WorkbenchMessages = {
