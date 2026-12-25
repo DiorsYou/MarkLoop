@@ -12,28 +12,44 @@ A local-first personal learning workspace and desktop app with an integrated AI 
 
 **MarkLoop (圈圈划划)** is an open-source, local-first learning workspace and standalone Electron desktop application. All notebooks, cards, plans, sticky notes, and indexed references stay on your own machine, and you connect whichever model API you prefer (BYOK).
 
+## Screenshots
+
+**Home Workspace**
+![Home Workspace](./docs/images/home-light.png)
+
+**Three-Column Study Workbench**
+![Three-Column Study Workbench](./docs/images/workbench-light.png)
+
+**Dark Chalk Theme**
+![Dark Chalk Theme](./docs/images/workbench-dark.png)
+
 ## Features
 
 - **Subject Workspaces & Resizable Card Grid**
   - Organize study materials by subject inside a resizable 3-column workbench: reading/interactive view on the left, AI assistant in the middle, and a flexible card grid on the right.
-  - Cards support Markdown with inline highlighter marks, sandboxed interactive HTML widgets (with persistent local state), and local video playback paired with `.srt` / `.vtt` timestamped notes.
+  - Cards support Markdown with inline highlighter marks, sandboxed interactive HTML widgets (with persistent local state), and video companion notes.
   - Adjust card grid sizes (`1×1`, `2×1`, `1×2`, `2×2`), rotate card orientation (`R` while dragging), pin important cards in place (preventing accidental moves or deletion), drag to reorder, and tidy empty grid gaps with one click.
 
-- **Local & Online Reference Library**
-  - Link local files or entire directories directly without copying (`PDF`, `EPUB`, `DOCX`, `XLSX`, `CSV`, `HTML`, `Markdown`, `SRT`, `MP4`, etc.). Large documents are inspected incrementally via table of contents, keyword search, and targeted chunks.
+- **Local Multimedia & Online Reference Library**
+  - Link local files or entire directories directly without copying (`PDF`, `EPUB`, `DOCX`, `XLSX`, `CSV`, `HTML`, `Markdown`, `SRT`, `PNG`, `JPG`, `GIF`, `WEBP`, `MP3`, `WAV`, `M4A`, `MP4`, `AVI`, `MKV`, `MOV`, `WEBM`, etc.). Large documents are inspected incrementally via table of contents, keyword search, and targeted chunks.
   - Import webpages, `llms.txt` documentation indexes, and GitHub repositories as offline Markdown snapshots (with SSRF protection against private network targets).
   - Search across enabled references using a hybrid SQLite FTS5 / BM25 index, toggle individual sources on or off per question, and optionally restrict answers to the reference library with inline `[n: source · location]` citations.
 
-- **Controllable AI Study Assistant**
+- **Video & Window Capture Study Companion**
+  - Play local videos with `.srt` / `.vtt` timestamped notes, or capture a desktop course window / screen directly inside the Electron app.
+  - Optional frame-change detection automatically captures slides when the screen settles and asks the assistant to record timestamped highlight notes; optional Whisper speech-to-text transcribes audio slices into searchable notes.
+
+- **Controllable AI Study Assistant & Approval-Gated Custom Tools**
   - Stop generation at any time (`Esc`) or send a follow-up message mid-stream (`Enter`) to redirect the response without losing already-generated text (`Shift+Enter` for a new line).
   - Built-in `/` slash commands (`/card`, `/plan`, `/sticky`, `/quiz`, `/feynman`, `/compare`, `/deep`, `/review`, `/clear`), plus custom user commands loaded automatically from `vault/skills/*.md`.
   - Use `@` to explicitly reference cards, source files, or sticky notes. Tool calls, permission checks, and token usage are visible in real time in the chat and in the X-Ray drawer.
+  - When encountering an unsupported format or custom local task, the assistant can draft a Python helper tool for explicit user review and approval; approved tools are stored in `vault/tools/` and run inside an environment-stripped subprocess with no API keys exposed.
   - Automatically queries `/v1/models` to detect model context limits and native image input support (BYOK: DeepSeek, OpenAI-compatible endpoints, OpenAI, Anthropic Claude, Google Gemini, and local Ollama).
 
-- **Plans, Sticky Notes, Spaced Repetition & Desktop App**
+- **Plans, Sticky Notes, Spaced Repetition & Remote Access**
   - Home screen includes a freeform AI command bar (`Ctrl+K`), daily checklist, and sticky notes that can be pinned, linked directly to any workspace or card, or popped out into always-on-top desktop windows.
   - Built-in spaced repetition review scheduling powered by FSRS.
-  - Runs in the browser, as a standalone Windows Electron desktop app (including portable mode with all data stored beside the executable), and over your local Wi-Fi network for mobile browsers via QR code.
+  - Runs in the browser, as a standalone Windows Electron desktop app (including portable mode with all data stored beside the executable), over your local Wi-Fi network via QR code, or through a reverse proxy / tunnel (such as Cloudflare Tunnel) protected by a remote access token.
 
 ## Project Structure
 
@@ -42,17 +58,18 @@ MarkLoop/
 ├── packages/shared/       # Shared TypeScript types (workspaces, cards, skills, settings, desktop bridge)
 ├── apps/server/           # Hono + Node.js local server, VaultStore, reference extractors, and agent loop
 │   └── src/
-│       ├── vault/         # File-based storage, SQLite FTS5 card index, FSRS scheduling, linked references
+│       ├── vault/         # File-based storage, SQLite FTS5 card index, FSRS scheduling, linked references, vault/tools
 │       ├── llm/           # Multi-provider BYOK router and model capability detection
-│       └── harness/       # Context assembly, tool registry, skill registry, file extractors, library index, web ingestor
+│       └── harness/       # Context assembly, tool/skill/custom-tool registries, extractors, library index, web ingestor, transcriber
 ├── apps/web/              # React 19 + Vite + Tailwind CSS + Zustand frontend
-└── apps/desktop/          # Electron desktop shell (in-process server, native file/folder dialogs, floating stickies)
+├── apps/desktop/          # Electron desktop shell (in-process server, native dialogs, window capture, floating stickies)
+└── docs/images/           # Documentation screenshots
 ```
 
 ## Prerequisites
 
 - **Node.js 22+** (Node 24 recommended for built-in `node:sqlite` FTS5 support)
-- **Python 3.10+** (optional; enables structured TOC and page extraction for `PDF`, `EPUB`, `DOCX`, and `XLSX`)
+- **Python 3.10+** (optional; enables structured extraction for `PDF`, `EPUB`, `DOCX`, `XLSX`, image metadata, and approved custom tools)
 
 ## Quickstart
 

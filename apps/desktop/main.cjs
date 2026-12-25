@@ -1,6 +1,15 @@
 'use strict';
 
-const { app, BrowserWindow, dialog, ipcMain, screen, shell } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  desktopCapturer,
+  dialog,
+  ipcMain,
+  screen,
+  session,
+  shell,
+} = require('electron');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -166,6 +175,7 @@ const stickyWindows = new Map();
 let embeddedServerHandle = null;
 let serverPort = PREFERRED_PORT;
 let isShuttingDown = false;
+let selectedCaptureSourceId = null;
 
 /**
  * Resolve the `app-bundle` directory both in dev (`npm run desktop`) and inside
@@ -389,7 +399,7 @@ function registerIpcHandlers() {
       properties: ['openFile', 'multiSelections'],
       filters: [
         {
-          name: '学习资料与电子书',
+          name: '学习资料与音视频图片',
           extensions: [
             'pdf',
             'epub',
@@ -403,7 +413,18 @@ function registerIpcHandlers() {
             'txt',
             'srt',
             'vtt',
+            'png',
+            'jpg',
+            'jpeg',
+            'webp',
+            'gif',
+            'mp3',
+            'wav',
+            'm4a',
+            'ogg',
+            'flac',
             'mp4',
+            'avi',
             'webm',
             'mkv',
             'mov',
@@ -441,6 +462,96 @@ function registerIpcHandlers() {
   ipcMain.handle('desktop:float-sticky', async (_event, rawSticky) => {
     openOrUpdateStickyWindow(rawSticky);
   });
+
+  ipcMain.handle('desktop:list-capture-sources', async () => {
+    try {
+      const sources = await desktopCapturer.getSources({
+        types: ['window', 'screen'],
+        thumbnailSize: { width: 320, height: 180 },
+        fetchWindowIcons: false,
+      });
+
+      const ownMediaIds = new Set();
+      for (const win of [mainWindow, ...stickyWindows.values()]) {
+        if (!win || win.isDestroyed()) continue;
+        try {
+          const mediaId = win.getMediaSourceId();
+          if (mediaId) ownMediaIds.add(mediaId);
+        } catch {
+          // Ignore unavailable media source id
+        }
+      }
+
+      const mapped = [];
+      for (const src of sources) {
+        if (!src || !src.id) continue;
+        const kind = src.id.startsWith('screen:') ? 'screen' : 'window';
+        if (kind === 'window') {
+          if (ownMediaIds.has(src.id)) continue;
+          const trimmedName = (src.name || '').trim();
+          if (!trimmedName || trimmedName === '圈圈划划') continue;
+        }
+        const thumbnailDataUrl =
+          src.thumbnail && !src.thumbnail.isEmpty() ? src.thumbnail.toDataURL() : '';
+        mapped.push({
+          id: src.id,
+          name: (src.name || '').trim() || (kind === 'screen' ? '整个屏幕' : '未命名窗口'),
+          kind,
+          thumbnailDataUrl,
+        });
+      }
+
+      // Present application windows first (course players / browsers), then full screens
+      mapped.sort((a, b) => {
+        if (a.kind !== b.kind) return a.kind === 'window' ? -1 : 1;
+        return a.name.localeCompare(b.name, 'zh-CN');
+      });
+      return mapped;
+    } catch (err) {
+      bootLog('CAPTURE_SOURCES_ERR', err instanceof Error ? err.message : String(err));
+      return [];
+    }
+  });
+
+  ipcMain.handle('desktop:select-capture-source', async (_event, sourceId) => {
+    selectedCaptureSourceId =
+      typeof sourceId === 'string' && sourceId.trim() ? sourceId.trim() : null;
+  });
+}
+
+function registerDisplayMediaHandler() {
+  session.defaultSession.setDisplayMediaRequestHandler(
+    async (request, callback) => {
+      try {
+        const sources = await desktopCapturer.getSources({
+          types: ['window', 'screen'],
+          thumbnailSize: { width: 1, height: 1 },
+        });
+        if (!sources || sources.length === 0) {
+          callback({});
+          return;
+        }
+
+        let chosen = null;
+        if (selectedCaptureSourceId) {
+          chosen = sources.find((s) => s.id === selectedCaptureSourceId) || null;
+        }
+        if (!chosen) {
+          chosen = sources.find((s) => s.id.startsWith('screen:')) || sources[0];
+        }
+
+        const grant = { video: chosen };
+        if (request.audioRequested && process.platform === 'win32') {
+          grant.audio = 'loopback';
+        }
+        callback(grant);
+      } catch (err) {
+        bootLog('DISPLAY_MEDIA_ERR', err instanceof Error ? err.message : String(err));
+        callback({});
+      }
+    },
+    { useSystemPicker: false },
+  );
 }
 
 const STICKY_ACCENTS = {
@@ -855,6 +966,8 @@ async function runSmokeProbe(win, serverInfo) {
         hasPickFolder: Boolean(bridge && typeof bridge.pickFolder === 'function'),
         hasReveal: Boolean(bridge && typeof bridge.revealInExplorer === 'function'),
         hasFloatSticky: Boolean(bridge && typeof bridge.floatSticky === 'function'),
+        hasListCaptureSources: Boolean(bridge && typeof bridge.listCaptureSources === 'function'),
+        hasSelectCaptureSource: Boolean(bridge && typeof bridge.selectCaptureSource === 'function'),
         rootTextLen: stableText.length,
       };
     })()
@@ -895,6 +1008,8 @@ async function runSmokeProbe(win, serverInfo) {
       probe.hasPickFolder &&
       probe.hasReveal &&
       probe.hasFloatSticky &&
+      probe.hasListCaptureSources &&
+      probe.hasSelectCaptureSource &&
       floatStickyIpcOk &&
       probe.rootTextLen > 0 &&
       pluginsRes &&
@@ -911,6 +1026,7 @@ async function runSmokeProbe(win, serverInfo) {
     isDesktop: probe ? probe.isDesktop : false,
     platform: probe ? probe.platform : null,
     hasFloatSticky: probe ? probe.hasFloatSticky : false,
+    hasCaptureBridge: Boolean(probe && probe.hasListCaptureSources && probe.hasSelectCaptureSource),
     floatStickyIpcOk,
     rootTextLen: probe ? probe.rootTextLen : 0,
     pluginCount: plugins.length,
@@ -993,6 +1109,7 @@ process.on('SIGTERM', () => {
 if (shouldBoot) {
   app.whenReady().then(async () => {
     registerIpcHandlers();
+    registerDisplayMediaHandler();
 
     // Open visible manga splash window immediately so double-clicking gives instant response (<300ms)
     const win = createMainWindow();

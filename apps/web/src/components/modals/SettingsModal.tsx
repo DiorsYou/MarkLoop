@@ -2,18 +2,24 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Check,
+  Code2,
   Copy,
   Eye,
   Gauge,
+  Globe,
   KeyRound,
   Loader2,
+  Lock,
+  Mic,
   QrCode,
   RefreshCw,
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Trash2,
   Unlock,
   Wifi,
+  Wrench,
   X,
   Zap,
 } from 'lucide-react';
@@ -35,6 +41,20 @@ interface EndpointDraft {
   model: string;
   apiKey: string;
   enabled?: boolean;
+}
+
+interface TranscriptionDraft {
+  enabled: boolean;
+  provider: 'openai-compatible' | 'local-whisper';
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+}
+
+interface RemoteAccessDraft {
+  enabled: boolean;
+  publicUrl: string;
+  accessToken: string;
 }
 
 interface DiscoveredModelsState {
@@ -102,9 +122,13 @@ export function SettingsModal() {
   const settingsOpen = useOSStore((s) => s.settingsOpen);
   const settingsTab = useOSStore((s) => s.settingsTab);
   const settings = useOSStore((s) => s.settings);
+  const customTools = useOSStore((s) => s.customTools);
   const setSettingsOpen = useOSStore((s) => s.setSettingsOpen);
   const setSettingsTab = useOSStore((s) => s.setSettingsTab);
   const saveSettings = useOSStore((s) => s.saveSettings);
+  const refreshCustomTools = useOSStore((s) => s.refreshCustomTools);
+  const toggleCustomTool = useOSStore((s) => s.toggleCustomTool);
+  const removeCustomTool = useOSStore((s) => s.removeCustomTool);
 
   const [primary, setPrimary] = useState<EndpointDraft>({
     provider: 'deepseek',
@@ -124,6 +148,18 @@ export function SettingsModal() {
     model: 'qwen-vl-plus',
     apiKey: '',
     enabled: false,
+  });
+  const [transcription, setTranscription] = useState<TranscriptionDraft>({
+    enabled: false,
+    provider: 'openai-compatible',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'whisper-1',
+    apiKey: '',
+  });
+  const [remoteAccess, setRemoteAccess] = useState<RemoteAccessDraft>({
+    enabled: false,
+    publicUrl: '',
+    accessToken: '',
   });
   const [compactionPct, setCompactionPct] = useState(75);
   const [maxTokens, setMaxTokens] = useState(128_000);
@@ -145,7 +181,11 @@ export function SettingsModal() {
   const [networkInfo, setNetworkInfo] = useState<NetworkInfoResponse | null>(null);
   const [loadingNetwork, setLoadingNetwork] = useState(false);
   const [networkError, setNetworkError] = useState<string | null>(null);
-  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  const [copiedText, setCopiedText] = useState<string | null>(null);
+  const [generatingToken, setGeneratingToken] = useState(false);
+  const [freshGeneratedToken, setFreshGeneratedToken] = useState<string | null>(null);
+  const [remoteNotice, setRemoteNotice] = useState<string | null>(null);
+  const [confirmDeleteToolId, setConfirmDeleteToolId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!settingsOpen || !settings) return;
@@ -168,6 +208,18 @@ export function SettingsModal() {
       apiKey: '',
       enabled: settings.vision.enabled,
     });
+    setTranscription({
+      enabled: Boolean(settings.transcription?.enabled),
+      provider: settings.transcription?.provider ?? 'openai-compatible',
+      baseUrl: settings.transcription?.baseUrl || 'https://api.openai.com/v1',
+      model: settings.transcription?.model || 'whisper-1',
+      apiKey: '',
+    });
+    setRemoteAccess({
+      enabled: Boolean(settings.remoteAccess?.enabled),
+      publicUrl: settings.remoteAccess?.publicUrl ?? '',
+      accessToken: '',
+    });
     setCompactionPct(settings.compactionThresholdPct);
     setMaxTokens(settings.maxContextTokens);
     setBudgetMode(settings.contextBudgetMode ?? 'agile');
@@ -179,7 +231,10 @@ export function SettingsModal() {
     );
     setPermissionGate(settings.permissionGateEnabled);
     setSaveNotice(null);
+    setRemoteNotice(null);
+    setFreshGeneratedToken(null);
     setTestResults({});
+    setConfirmDeleteToolId(null);
   }, [settingsOpen, settings]);
 
   useEffect(() => {
@@ -193,6 +248,13 @@ export function SettingsModal() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [settingsOpen, setSettingsOpen]);
+
+  // Auto-reset inline tool delete confirmation after 3 seconds
+  useEffect(() => {
+    if (!confirmDeleteToolId) return;
+    const timer = window.setTimeout(() => setConfirmDeleteToolId(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [confirmDeleteToolId]);
 
   // Silently auto-detect model capabilities when opening Settings with an active key
   useEffect(() => {
@@ -227,7 +289,7 @@ export function SettingsModal() {
       const info = await api.fetchNetworkInfo();
       setNetworkInfo(info);
     } catch (err) {
-      setNetworkError(err instanceof Error ? err.message : '获取局域网地址失败');
+      setNetworkError(err instanceof Error ? err.message : '获取网络地址失败');
     } finally {
       setLoadingNetwork(false);
     }
@@ -236,8 +298,10 @@ export function SettingsModal() {
   useEffect(() => {
     if (settingsOpen && settingsTab === 'mobile') {
       void loadNetwork();
+    } else if (settingsOpen && settingsTab === 'tools') {
+      void refreshCustomTools();
     }
-  }, [settingsOpen, settingsTab]);
+  }, [settingsOpen, settingsTab, refreshCustomTools]);
 
   // Resolve real capability info for the currently entered primary model
   const activePrimaryCapability = useMemo<ModelCapabilityInfo | null>(() => {
@@ -304,11 +368,22 @@ export function SettingsModal() {
       return out;
     };
 
+    const transcriptionPayload: Record<string, unknown> = {
+      enabled: Boolean(transcription.enabled),
+      provider: transcription.provider,
+      baseUrl: transcription.baseUrl.trim(),
+      model: transcription.model.trim(),
+    };
+    if (transcription.apiKey.trim()) {
+      transcriptionPayload.apiKey = transcription.apiKey.trim();
+    }
+
     const safeCompaction = Math.min(95, Math.max(40, Math.round(compactionPct || 75)));
     return {
       primary: cleanSlot(primary),
       reasoner: cleanSlot(reasoner),
       vision: cleanSlot(vision, true),
+      transcription: transcriptionPayload,
       compactionThresholdPct: safeCompaction,
       maxContextTokens: clampedMaxTokens,
       primaryModelContextLimit: detectedContextLimit,
@@ -327,11 +402,56 @@ export function SettingsModal() {
       setPrimary((p) => ({ ...p, apiKey: '' }));
       setReasoner((r) => ({ ...r, apiKey: '' }));
       setVision((v) => ({ ...v, apiKey: '' }));
+      setTranscription((t) => ({ ...t, apiKey: '' }));
       setSaveNotice('配置已保存到本地 Vault！');
     } catch (err) {
       setSaveNotice(err instanceof Error ? `保存失败：${err.message}` : '保存失败');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSaveRemoteAccess = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setSaving(true);
+    setRemoteNotice(null);
+    try {
+      const payload: Record<string, unknown> = {
+        enabled: Boolean(remoteAccess.enabled),
+        publicUrl: remoteAccess.publicUrl.trim(),
+      };
+      if (remoteAccess.accessToken.trim()) {
+        payload.accessToken = remoteAccess.accessToken.trim();
+      }
+      await saveSettings({ remoteAccess: payload });
+      setRemoteAccess((r) => ({ ...r, accessToken: '' }));
+      setRemoteNotice('远程访问配置已保存！');
+      await loadNetwork();
+    } catch (err) {
+      setRemoteNotice(err instanceof Error ? `保存失败：${err.message}` : '保存失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleGenerateRemoteToken = async () => {
+    setGeneratingToken(true);
+    setRemoteNotice(null);
+    try {
+      const res = await api.generateRemoteToken();
+      if (res.token) {
+        setFreshGeneratedToken(res.token);
+        setRemoteAccess((prev) => ({ ...prev, enabled: true, accessToken: '' }));
+      }
+      // Refresh settings & network QR cleanly
+      const updated = await api.fetchSettings();
+      useOSStore.setState({ settings: updated });
+      await loadNetwork();
+      setRemoteNotice('已生成新口令并启用保护，请及时复制保存给手机端使用。');
+    } catch (err) {
+      setRemoteNotice(err instanceof Error ? `生成口令失败：${err.message}` : '生成口令失败');
+    } finally {
+      setGeneratingToken(false);
     }
   };
 
@@ -342,6 +462,7 @@ export function SettingsModal() {
       setPrimary((p) => ({ ...p, apiKey: '' }));
       setReasoner((r) => ({ ...r, apiKey: '' }));
       setVision((v) => ({ ...v, apiKey: '' }));
+      setTranscription((t) => ({ ...t, apiKey: '' }));
       const result = await api.testSettings(role);
       setTestResults((prev) => ({ ...prev, [role]: result }));
     } catch (err) {
@@ -364,6 +485,7 @@ export function SettingsModal() {
       setPrimary((p) => ({ ...p, apiKey: '' }));
       setReasoner((r) => ({ ...r, apiKey: '' }));
       setVision((v) => ({ ...v, apiKey: '' }));
+      setTranscription((t) => ({ ...t, apiKey: '' }));
       const res = await api.fetchAvailableModels(role);
       setAvailableModels((prev) => ({
         ...prev,
@@ -425,7 +547,7 @@ export function SettingsModal() {
         baseUrl: 'https://api.deepseek.com/v1',
         model: 'deepseek-reasoner',
       }));
-      setSaveNotice('已填充 DeepSeek 默认基地预设，点击「保存 API 配置」或「拉取可用模型」即可生效');
+      setSaveNotice('已填充 DeepSeek 默认预设，点击「保存 API 配置」或「拉取可用模型」即可生效');
     } else {
       setPrimary((p) => ({
         ...p,
@@ -445,11 +567,11 @@ export function SettingsModal() {
     }
   };
 
-  const handleCopyUrl = async (url: string) => {
+  const handleCopy = async (text: string) => {
     try {
-      await navigator.clipboard.writeText(url);
-      setCopiedUrl(url);
-      setTimeout(() => setCopiedUrl(null), 1800);
+      await navigator.clipboard.writeText(text);
+      setCopiedText(text);
+      setTimeout(() => setCopiedText(null), 1800);
     } catch {
       // Clipboard may be unavailable on non-HTTPS LAN origins
     }
@@ -499,6 +621,8 @@ export function SettingsModal() {
     return map;
   }, [availableModels.primary]);
 
+  const tunnelCmd = `cloudflared tunnel --url http://127.0.0.1:${networkInfo?.port ?? 3456}`;
+
   return (
     <AnimatePresence>
       {settingsOpen && (
@@ -520,9 +644,9 @@ export function SettingsModal() {
             onClick={(e) => e.stopPropagation()}
             className="ink-box w-full max-w-2xl max-h-[90dvh] flex flex-col overflow-hidden"
           >
-            {/* Header + Tab Switcher */}
+            {/* Header + 3-Tab Switcher */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[var(--ink)] bg-[var(--bg-muted)] px-4 py-3">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setSettingsTab('api')}
@@ -531,7 +655,7 @@ export function SettingsModal() {
                   }`}
                 >
                   <KeyRound className="w-3.5 h-3.5" />
-                  <span>BYOK API 配置</span>
+                  <span>模型与语音 API</span>
                 </button>
                 <button
                   type="button"
@@ -541,7 +665,17 @@ export function SettingsModal() {
                   }`}
                 >
                   <QrCode className="w-3.5 h-3.5" />
-                  <span>手机双端连接（LAN PWA）</span>
+                  <span>远程访问与手机连接</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettingsTab('tools')}
+                  className={`ink-btn px-3 py-1.5 text-xs ${
+                    settingsTab === 'tools' ? 'fill-sky' : 'bg-[var(--bg-surface)]'
+                  }`}
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                  <span>本地工具库 ({customTools.length})</span>
                 </button>
               </div>
               <button
@@ -556,7 +690,7 @@ export function SettingsModal() {
 
             {/* Body */}
             <div className="flex-1 overflow-y-auto ink-scroll p-4">
-              {settingsTab === 'api' ? (
+              {settingsTab === 'api' && (
                 <form onSubmit={handleSave} className="space-y-3.5">
                   {/* 1-Click Engine Presets */}
                   <div className="rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-muted)] p-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -671,7 +805,6 @@ export function SettingsModal() {
                       </button>
                     </div>
 
-                    {/* Auto-detected Real Model Capabilities Readout */}
                     {(detectedContextLimit || detectedSupportsVision) && (
                       <div className="flex flex-wrap items-center gap-1.5">
                         {detectedContextLimit && (
@@ -768,7 +901,6 @@ export function SettingsModal() {
                       </span>
                     </div>
 
-                    {/* 3-Tier Preset Buttons */}
                     <div className="grid grid-cols-3 gap-2">
                       <button
                         type="button"
@@ -808,7 +940,6 @@ export function SettingsModal() {
                       </button>
                     </div>
 
-                    {/* Dynamic Range Slider + Direct Input */}
                     <div className="flex flex-wrap items-center gap-3">
                       <input
                         type="range"
@@ -1044,6 +1175,92 @@ export function SettingsModal() {
                     </div>
                   </div>
 
+                  {/* Transcription (Whisper) Slot */}
+                  <div className="rounded-xl border-2 border-[var(--ink)] fill-sky p-3 space-y-2.5">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(transcription.enabled)}
+                        onChange={(e) =>
+                          setTranscription({ ...transcription, enabled: e.target.checked })
+                        }
+                        className="h-4 w-4 accent-[#1E1D1B]"
+                      />
+                      <span className="text-sm font-black flex items-center gap-1">
+                        <Mic className="w-4 h-4" />
+                        4. 语音转写（Whisper · 无字幕网课与音频资料）
+                      </span>
+                    </label>
+                    <p className="text-[11px] font-bold text-[var(--ink-soft)]">
+                      启用后，网课窗口捕获可同步录音转字幕，也可以直接把本地音频/视频转成带时间戳的文本。
+                    </p>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-black mb-1">转写方式</label>
+                        <select
+                          value={transcription.provider}
+                          onChange={(e) => {
+                            const nextProvider = e.target.value as
+                              | 'openai-compatible'
+                              | 'local-whisper';
+                            setTranscription((prev) => ({
+                              ...prev,
+                              provider: nextProvider,
+                              model:
+                                nextProvider === 'local-whisper' ? 'base' : 'whisper-1',
+                            }));
+                          }}
+                          className="ink-input w-full px-2 py-1.5 text-xs font-extrabold"
+                        >
+                          <option value="openai-compatible">OpenAI 兼容接口 (Whisper API)</option>
+                          <option value="local-whisper">本机 Whisper CLI（离线）</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-black mb-1">Base URL</label>
+                        <input
+                          type="text"
+                          disabled={transcription.provider === 'local-whisper'}
+                          value={transcription.baseUrl}
+                          onChange={(e) =>
+                            setTranscription({ ...transcription, baseUrl: e.target.value })
+                          }
+                          placeholder="https://api.openai.com/v1"
+                          className="ink-input w-full px-2.5 py-1.5 text-xs disabled:opacity-50"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-black mb-1">Model</label>
+                        <input
+                          type="text"
+                          value={transcription.model}
+                          onChange={(e) =>
+                            setTranscription({ ...transcription, model: e.target.value })
+                          }
+                          placeholder="whisper-1"
+                          className="ink-input w-full px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    {transcription.provider === 'openai-compatible' && (
+                      <input
+                        type="password"
+                        value={transcription.apiKey}
+                        onChange={(e) =>
+                          setTranscription({ ...transcription, apiKey: e.target.value })
+                        }
+                        placeholder={
+                          settings?.transcription?.hasApiKey
+                            ? `已配置 (${settings.transcription.apiKeyMasked})，留空保持不变`
+                            : '语音转写 API Key（OpenAI / Groq / 兼容服务）'
+                        }
+                        className="ink-input w-full px-2.5 py-1.5 text-xs"
+                      />
+                    )}
+                  </div>
+
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <span className="text-xs font-black text-[var(--em-green)]">
                       {saveNotice ?? ''}
@@ -1073,15 +1290,17 @@ export function SettingsModal() {
                     </div>
                   </div>
                 </form>
-              ) : (
-                /* TAB 2: Mobile LAN PWA Sync */
+              )}
+
+              {settingsTab === 'mobile' && (
+                /* TAB 2: Remote Access (Cloudflare Tunnel) & Mobile LAN PWA Sync */
                 <div className="space-y-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-base font-black tracking-tight flex items-center gap-1.5">
                           <Smartphone className="w-4 h-4" />
-                          手机双端无缝联动（同 Wi-Fi 扫码即用 PWA）
+                          远程访问与手机连接（局域网 / Cloudflare Tunnel）
                         </h3>
                         {isDesktopApp() && (
                           <span className="rounded-md border-[1.5px] border-[var(--ink)] fill-sky px-2 py-0.5 text-[11px] font-black">
@@ -1090,7 +1309,7 @@ export function SettingsModal() {
                         )}
                       </div>
                       <p className="text-xs font-bold text-[var(--ink-soft)] mt-0.5">
-                        手机打开直接读写本机同一份本地 Vault：电脑精读做笔记，通勤手机刷卡片 + Agent 问答！
+                        同 Wi-Fi 可直接扫码连接；外出时可通过 Cloudflare Tunnel 绑定自己的公网 HTTPS 域名安全访问。
                       </p>
                     </div>
                     <button
@@ -1112,86 +1331,359 @@ export function SettingsModal() {
                     </div>
                   )}
 
+                  {/* QR Code & Access URLs */}
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
                     <div className="sm:col-span-5 flex flex-col items-center justify-center rounded-2xl border-2 border-[var(--ink)] bg-white p-3.5 shadow-[3px_3px_0_var(--shadow-ink)]">
                       {loadingNetwork ? (
-                        <div className="w-44 h-44 flex items-center justify-center text-[#1E1D1B]">
+                        <div className="w-40 h-40 flex items-center justify-center text-[#1E1D1B]">
                           <Loader2 className="w-7 h-7 animate-spin" />
                         </div>
                       ) : networkInfo?.qrSvg ? (
                         <div
-                          className="w-44 h-44 [&>svg]:w-full [&>svg]:h-full"
+                          className="w-40 h-40 [&>svg]:w-full [&>svg]:h-full"
                           dangerouslySetInnerHTML={{ __html: networkInfo.qrSvg }}
                         />
                       ) : (
-                        <div className="w-44 h-44 flex flex-col items-center justify-center text-center text-xs font-extrabold text-[#1E1D1B] p-3">
+                        <div className="w-40 h-40 flex flex-col items-center justify-center text-center text-xs font-extrabold text-[#1E1D1B] p-3">
                           <Wifi className="w-7 h-7 mb-2" />
-                          未检测到局域网 IPv4，请确认已连接 Wi-Fi
+                          未检测到局域网地址
                         </div>
                       )}
                       <span className="mt-2 rounded-md border-[1.5px] border-[#1E1D1B] bg-[#FDF0C4] px-2 py-0.5 text-[11px] font-black text-[#1E1D1B]">
-                        手机相机扫一扫
+                        {networkInfo?.publicUrl ? '公网域名二维码' : '局域网扫码连接'}
                       </span>
                     </div>
 
                     <div className="sm:col-span-7 space-y-2.5">
-                      <div className="rounded-xl border-2 border-[var(--ink)] fill-cream p-3">
-                        <p className="text-xs font-black mb-1.5">本机局域网访问地址：</p>
-                        {networkInfo && networkInfo.lanUrls.length > 0 ? (
-                          <div className="space-y-1.5">
-                            {networkInfo.lanUrls.map((url) => (
-                              <div
-                                key={url}
-                                className="flex items-center justify-between gap-2 rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                      <div className="rounded-xl border-2 border-[var(--ink)] fill-cream p-3 space-y-2">
+                        {networkInfo?.publicUrl && (
+                          <div>
+                            <p className="text-xs font-black mb-1 flex items-center gap-1">
+                              <Globe className="w-3.5 h-3.5" />
+                              <span>公网 HTTPS 访问地址（Cloudflare Tunnel）：</span>
+                            </p>
+                            <div className="flex items-center justify-between gap-2 rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+                              <code className="text-xs font-black truncate">
+                                {networkInfo.publicUrl}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={() => void handleCopy(networkInfo.publicUrl!)}
+                                className="ink-btn fill-mint px-2 py-0.5 text-[11px] shrink-0"
                               >
-                                <code className="text-xs font-black truncate">{url}</code>
-                                <button
-                                  type="button"
-                                  onClick={() => void handleCopyUrl(url)}
-                                  className="ink-btn fill-mint px-2 py-0.5 text-[11px] shrink-0"
-                                >
-                                  {copiedUrl === url ? (
-                                    <>
-                                      <Check className="w-3 h-3" />
-                                      <span>已复制</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Copy className="w-3 h-3" />
-                                      <span>复制</span>
-                                    </>
-                                  )}
-                                </button>
-                              </div>
-                            ))}
+                                {copiedText === networkInfo.publicUrl ? (
+                                  <>
+                                    <Check className="w-3 h-3" />
+                                    <span>已复制</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    <span>复制</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
                           </div>
-                        ) : (
-                          <p className="text-xs font-bold text-[var(--ink-soft)]">
-                            当前仅本机回环可用（http://127.0.0.1:{networkInfo?.webPort ?? 5173}）
-                          </p>
                         )}
+
+                        <div>
+                          <p className="text-xs font-black mb-1">本机局域网访问地址：</p>
+                          {networkInfo && networkInfo.lanUrls.length > 0 ? (
+                            <div className="space-y-1.5">
+                              {networkInfo.lanUrls.map((url) => (
+                                <div
+                                  key={url}
+                                  className="flex items-center justify-between gap-2 rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                                >
+                                  <code className="text-xs font-black truncate">{url}</code>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleCopy(url)}
+                                    className="ink-btn fill-mint px-2 py-0.5 text-[11px] shrink-0"
+                                  >
+                                    {copiedText === url ? (
+                                      <>
+                                        <Check className="w-3 h-3" />
+                                        <span>已复制</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="w-3 h-3" />
+                                        <span>复制</span>
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="text-xs font-bold text-[var(--ink-soft)]">
+                              当前仅本机回环可用（http://127.0.0.1:{networkInfo?.webPort ?? 5173}）
+                            </p>
+                          )}
+                        </div>
+
                         {networkInfo && (
-                          <p className="mt-2 text-[11px] font-bold text-[var(--ink-muted)]">
+                          <p className="text-[11px] font-bold text-[var(--ink-muted)]">
                             {networkInfo.webPort === networkInfo.port
-                              ? `内置一体服务端口 :${networkInfo.port}（Web + Harness API 同源直连）`
-                              : `前端端口 :${networkInfo.webPort} · 本地 Harness API :${networkInfo.port}`}
+                              ? `内置一体服务端口 :${networkInfo.port}（Web + API 同源）`
+                              : `前端端口 :${networkInfo.webPort} · 本地 API :${networkInfo.port}`}
                           </p>
                         )}
                       </div>
-
-                      <ol className="rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-surface)] p-3 space-y-1.5 text-xs font-extrabold">
-                        <li>
-                          <span className="hl-yellow">1.</span> 确保手机与电脑连接在同一个 Wi-Fi 局域网。
-                        </li>
-                        <li>
-                          <span className="hl-mint">2.</span> 用手机相机或微信扫左侧二维码，自动切换竖屏卡片墙 + Agent 抽屉模式。
-                        </li>
-                        <li>
-                          <span className="hl-sky">3.</span> 在 Safari / Chrome 点击「添加到主屏幕」，即可像原生 App 一样全屏学习！
-                        </li>
-                      </ol>
                     </div>
                   </div>
+
+                  {/* Cloudflare Tunnel & Remote Auth Protection Panel */}
+                  <form
+                    onSubmit={handleSaveRemoteAccess}
+                    className="rounded-xl border-2 border-[var(--ink)] fill-sky p-3 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={remoteAccess.enabled}
+                          onChange={(e) =>
+                            setRemoteAccess({ ...remoteAccess, enabled: e.target.checked })
+                          }
+                          className="h-4 w-4 accent-[#1E1D1B]"
+                        />
+                        <span className="text-sm font-black flex items-center gap-1.5">
+                          <Lock className="w-4 h-4" />
+                          启用远程访问口令保护（Cloudflare Tunnel 公网穿透）
+                        </span>
+                      </label>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleGenerateRemoteToken()}
+                        disabled={generatingToken}
+                        className="ink-btn fill-cream px-2.5 py-1 text-xs"
+                      >
+                        {generatingToken ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <KeyRound className="w-3.5 h-3.5" />
+                        )}
+                        <span>生成口令</span>
+                      </button>
+                    </div>
+
+                    <p className="text-[11px] font-bold text-[var(--ink-soft)]">
+                      开启后，本机直接访问仍无需口令；任何经过 Cloudflare Tunnel 或外部 IP 的 /api/* 请求都必须输入口令。
+                    </p>
+
+                    {freshGeneratedToken && (
+                      <div className="rounded-lg border-2 border-[var(--ink)] fill-cream p-2.5 space-y-1">
+                        <p className="text-[11px] font-black">
+                          新生成的访问口令（仅展示这一次，请复制给手机端）：
+                        </p>
+                        <div className="flex items-center justify-between gap-2">
+                          <code className="text-xs font-black break-all select-all">
+                            {freshGeneratedToken}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopy(freshGeneratedToken)}
+                            className="ink-btn fill-mint px-2 py-0.5 text-[11px] shrink-0"
+                          >
+                            {copiedText === freshGeneratedToken ? '已复制' : '复制口令'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-black mb-1">
+                          公网访问域名（可选）
+                        </label>
+                        <input
+                          type="text"
+                          value={remoteAccess.publicUrl}
+                          onChange={(e) =>
+                            setRemoteAccess({ ...remoteAccess, publicUrl: e.target.value })
+                          }
+                          placeholder="https://study.example.com"
+                          className="ink-input w-full px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-black mb-1">
+                          自定义访问口令（留空保持当前口令）
+                        </label>
+                        <input
+                          type="password"
+                          value={remoteAccess.accessToken}
+                          onChange={(e) =>
+                            setRemoteAccess({ ...remoteAccess, accessToken: e.target.value })
+                          }
+                          placeholder={
+                            settings?.remoteAccess?.hasAccessToken
+                              ? `已设置 (${settings.remoteAccess.accessTokenMasked})`
+                              : '点击上方「生成口令」或自行输入'
+                          }
+                          className="ink-input w-full px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Concise cloudflared snippet */}
+                    <div className="rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-2.5 py-2 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-black">
+                          Cloudflare Tunnel 快速启动命令：
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopy(tunnelCmd)}
+                          className="ink-btn fill-mint px-2 py-0.5 text-[10.5px]"
+                        >
+                          {copiedText === tunnelCmd ? '已复制' : '复制命令'}
+                        </button>
+                      </div>
+                      <code className="block text-[11px] font-mono font-bold break-all text-[var(--ink-soft)]">
+                        {tunnelCmd}
+                      </code>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                      <span className="text-xs font-black text-[var(--em-green)]">
+                        {remoteNotice ?? ''}
+                      </span>
+                      <button
+                        type="submit"
+                        disabled={saving}
+                        className="ink-btn fill-cream px-3.5 py-1.5 text-xs"
+                      >
+                        {saving ? '保存中...' : '保存远程访问配置'}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
+
+              {settingsTab === 'tools' && (
+                /* TAB 3: Local Custom Tool Library (vault/tools/) */
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-base font-black tracking-tight flex items-center gap-1.5">
+                        <Wrench className="w-4 h-4" />
+                        本地自定义工具库
+                      </h3>
+                      <p className="text-xs font-bold text-[var(--ink-soft)] mt-0.5">
+                        经你批准保存的 Python 工具存放在 vault/tools/，运行时自动隔离环境变量，不传递任何 API 密钥。
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void refreshCustomTools()}
+                      className="ink-btn fill-sky px-2.5 py-1 text-xs"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>刷新列表</span>
+                    </button>
+                  </div>
+
+                  {customTools.length === 0 ? (
+                    <div className="rounded-xl border-2 border-dashed border-[var(--ink-muted)] p-6 text-center space-y-1.5">
+                      <p className="text-sm font-black">当前还没有已保存的自定义工具</p>
+                      <p className="text-xs font-semibold text-[var(--ink-soft)]">
+                        当 AI 遇到特殊文件格式或需要定制本地脚本时，会在对话区提交工具提议卡片，经你审查并批准后才会出现在这里。
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {customTools.map((tool) => {
+                        const isConfirming = confirmDeleteToolId === tool.id;
+                        return (
+                          <div
+                            key={tool.id}
+                            className={`rounded-xl border-2 border-[var(--ink)] p-3 space-y-2 ${
+                              tool.enabled ? 'bg-[var(--bg-surface)]' : 'bg-[var(--bg-muted)] opacity-80'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <code className="rounded-md border-[1.5px] border-[var(--ink)] fill-cream px-1.5 py-0.5 text-xs font-black">
+                                    {tool.name}
+                                  </code>
+                                  <span
+                                    className={`rounded-md border-[1.5px] border-[var(--ink)] px-1.5 py-0.5 text-[10.5px] font-black ${
+                                      tool.enabled ? 'fill-mint' : 'bg-[var(--bg-muted)]'
+                                    }`}
+                                  >
+                                    {tool.enabled ? '已启用' : '已停用'}
+                                  </span>
+                                </div>
+                                <p className="mt-1 text-xs font-bold text-[var(--ink-soft)]">
+                                  {tool.description}
+                                </p>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => void toggleCustomTool(tool.id, !tool.enabled)}
+                                  className={`ink-btn px-2.5 py-1 text-[11px] ${
+                                    tool.enabled ? 'bg-[var(--bg-surface)]' : 'fill-mint'
+                                  }`}
+                                >
+                                  {tool.enabled ? '停用' : '启用'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (isConfirming) {
+                                      setConfirmDeleteToolId(null);
+                                      void removeCustomTool(tool.id);
+                                    } else {
+                                      setConfirmDeleteToolId(tool.id);
+                                    }
+                                  }}
+                                  className={`ink-btn px-2 py-1 text-[11px] ${
+                                    isConfirming ? 'fill-coral' : 'bg-[var(--bg-surface)]'
+                                  }`}
+                                  title="删除此自定义工具"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  {isConfirming && <span>确认删?</span>}
+                                </button>
+                              </div>
+                            </div>
+
+                            {tool.allowedPaths && tool.allowedPaths.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1 text-[10.5px] font-bold">
+                                <span className="text-[var(--ink-muted)]">声明访问路径：</span>
+                                {tool.allowedPaths.map((p) => (
+                                  <code
+                                    key={p}
+                                    className="rounded border border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5"
+                                  >
+                                    {p}
+                                  </code>
+                                ))}
+                              </div>
+                            )}
+
+                            <details className="pt-0.5">
+                              <summary className="cursor-pointer inline-flex items-center gap-1 text-[11px] font-black text-[var(--ink-soft)] hover:text-[var(--ink)]">
+                                <Code2 className="w-3.5 h-3.5" />
+                                <span>查看 Python 源码</span>
+                              </summary>
+                              <pre className="mt-1.5 max-h-56 overflow-auto rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] p-2.5 text-[11px] font-mono leading-relaxed ink-scroll">
+                                {tool.scriptCode}
+                              </pre>
+                            </details>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

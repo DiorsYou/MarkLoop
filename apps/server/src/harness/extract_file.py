@@ -16,6 +16,9 @@ import io
 import json
 import os
 import re
+import shutil
+import struct
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
@@ -1230,6 +1233,248 @@ def handle_linear_text(
     }
 
 
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".ogg", ".flac"}
+VIDEO_EXTS = {".mp4", ".avi", ".mkv", ".mov", ".webm"}
+
+
+def _parse_png_dims(raw: bytes) -> tuple[int | None, int | None]:
+    if len(raw) >= 24 and raw[:8] == b"\x89PNG\r\n\x1a\n" and raw[12:16] == b"IHDR":
+        w, h = struct.unpack(">II", raw[16:24])
+        return int(w), int(h)
+    return None, None
+
+
+def _parse_gif_info(raw: bytes) -> tuple[int | None, int | None, int]:
+    if len(raw) >= 10 and raw[:6] in (b"GIF87a", b"GIF89a"):
+        w, h = struct.unpack("<HH", raw[6:10])
+        frames = max(1, raw.count(b"\x21\xf9\x04"))
+        return int(w), int(h), frames
+    return None, None, 1
+
+
+def _parse_jpeg_dims(raw: bytes) -> tuple[int | None, int | None]:
+    if len(raw) < 4 or raw[:2] != b"\xff\xd8":
+        return None, None
+    i = 2
+    n = len(raw)
+    sof_markers = {
+        0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+        0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF,
+    }
+    while i + 4 < n:
+        if raw[i] != 0xFF:
+            i += 1
+            continue
+        while i < n and raw[i] == 0xFF:
+            i += 1
+        if i >= n:
+            break
+        marker = raw[i]
+        i += 1
+        if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+            continue
+        if i + 2 > n:
+            break
+        seg_len = struct.unpack(">H", raw[i : i + 2])[0]
+        if seg_len < 2 or i + seg_len > n:
+            break
+        if marker in sof_markers and i + 7 <= n:
+            h, w = struct.unpack(">HH", raw[i + 3 : i + 7])
+            return int(w), int(h)
+        i += seg_len
+    return None, None
+
+
+def _parse_webp_dims(raw: bytes) -> tuple[int | None, int | None]:
+    if len(raw) < 30 or raw[:4] != b"RIFF" or raw[8:12] != b"WEBP":
+        return None, None
+    chunk = raw[12:16]
+    if chunk == b"VP8X" and len(raw) >= 30:
+        w = 1 + int.from_bytes(raw[24:27], "little")
+        h = 1 + int.from_bytes(raw[27:30], "little")
+        return w, h
+    if chunk == b"VP8 " and len(raw) >= 30:
+        w = struct.unpack("<H", raw[26:28])[0] & 0x3FFF
+        h = struct.unpack("<H", raw[28:30])[0] & 0x3FFF
+        return int(w), int(h)
+    if chunk == b"VP8L" and len(raw) >= 25:
+        bits = struct.unpack("<I", raw[21:25])[0]
+        w = (bits & 0x3FFF) + 1
+        h = ((bits >> 14) & 0x3FFF) + 1
+        return int(w), int(h)
+    return None, None
+
+
+def handle_image(
+    file_path: Path,
+    ext: str,
+    mode: str,
+    query: str,
+    offset: int,
+    max_chars: int,
+    size_bytes: int,
+) -> dict[str, Any]:
+    fmt = ext.lstrip(".").upper()
+    width: int | None = None
+    height: int | None = None
+    frames = 1
+    parser_name = "stdlib-image-header"
+
+    try:
+        from PIL import Image  # type: ignore
+
+        with Image.open(str(file_path)) as im:
+            fmt = (im.format or fmt).upper()
+            width, height = im.size
+            frames = int(getattr(im, "n_frames", 1) or 1)
+            parser_name = "pillow"
+    except Exception:
+        with open(file_path, "rb") as fh:
+            head = fh.read(min(size_bytes, 512 * 1024))
+        if ext == ".png":
+            width, height = _parse_png_dims(head)
+        elif ext == ".gif":
+            width, height, frames = _parse_gif_info(head)
+        elif ext in (".jpg", ".jpeg"):
+            width, height = _parse_jpeg_dims(head)
+        elif ext == ".webp":
+            width, height = _parse_webp_dims(head)
+
+    dim_str = f"{width}x{height}" if width and height else "未知尺寸"
+    size_kb = max(1, round(size_bytes / 1024))
+    lines = [
+        f"# 图片资料：{file_path.name}",
+        f"- 格式：{fmt}",
+        f"- 分辨率：{dim_str}",
+        f"- 文件大小：{size_kb} KB ({size_bytes} bytes)",
+    ]
+    if ext == ".gif" or frames > 1:
+        lines.append(f"- 帧数：{frames}")
+    lines.append("- 说明：可通过主模型原生看图能力或预览接口查看图片内容，也可按需提议自定义 OCR/图表解析工具。")
+
+    full_text = "\n".join(lines)
+    toc = [{"level": 1, "title": f"{file_path.name} ({fmt} {dim_str})", "offset": 0}]
+    res = handle_linear_text(
+        file_path, ext, size_bytes, parser_name, file_path.name, full_text, toc, mode, query, offset, max_chars
+    )
+    res["mediaMeta"] = {
+        "mediaKind": "image",
+        "format": fmt,
+        "width": width,
+        "height": height,
+        "frames": frames,
+    }
+    return res
+
+
+def handle_av_media(
+    file_path: Path,
+    ext: str,
+    mode: str,
+    query: str,
+    offset: int,
+    max_chars: int,
+    size_bytes: int,
+) -> dict[str, Any]:
+    media_kind = "audio" if ext in AUDIO_EXTS else "video"
+    ffprobe_bin = shutil.which("ffprobe")
+    ffmpeg_bin = shutil.which("ffmpeg")
+    has_ffprobe = bool(ffprobe_bin)
+    has_ffmpeg = bool(ffmpeg_bin)
+
+    duration_sec: float | None = None
+    bit_rate: int | None = None
+    streams_summary: list[dict[str, Any]] = []
+    parser_name = "ffprobe" if has_ffprobe else "media-stat-fallback"
+
+    if ffprobe_bin:
+        try:
+            proc = subprocess.run(
+                [
+                    ffprobe_bin,
+                    "-v",
+                    "quiet",
+                    "-print_format",
+                    "json",
+                    "-show_format",
+                    "-show_streams",
+                    str(file_path),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=8,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                probe = json.loads(proc.stdout)
+                fmt_obj = probe.get("format") or {}
+                if fmt_obj.get("duration"):
+                    duration_sec = round(float(fmt_obj["duration"]), 2)
+                if fmt_obj.get("bit_rate"):
+                    bit_rate = int(float(fmt_obj["bit_rate"]))
+                for st in (probe.get("streams") or [])[:8]:
+                    st_type = st.get("codec_type", "unknown")
+                    entry: dict[str, Any] = {
+                        "type": st_type,
+                        "codec": st.get("codec_name", ""),
+                    }
+                    if st_type == "video":
+                        entry["width"] = st.get("width")
+                        entry["height"] = st.get("height")
+                        entry["fps"] = st.get("r_frame_rate")
+                    elif st_type == "audio":
+                        entry["sampleRate"] = st.get("sample_rate")
+                        entry["channels"] = st.get("channels")
+                    streams_summary.append(entry)
+        except Exception:
+            parser_name = "media-stat-fallback"
+
+    size_mb = round(size_bytes / (1024 * 1024), 2)
+    dur_label = "未知"
+    if duration_sec is not None:
+        total_s = int(duration_sec)
+        h, rem = divmod(total_s, 3600)
+        m, s = divmod(rem, 60)
+        dur_label = f"{h:02d}:{m:02d}:{s:02d}" if h > 0 else f"{m:02d}:{s:02d}"
+
+    lines = [
+        f"# {'音频' if media_kind == 'audio' else '视频'}资料：{file_path.name}",
+        f"- 媒体类型：{media_kind} ({ext})",
+        f"- 文件大小：{size_mb} MB ({size_bytes} bytes)",
+        f"- 时长：{dur_label}",
+        f"- ffmpeg 可用：{'是' if has_ffmpeg else '否'} | ffprobe 可用：{'是' if has_ffprobe else '否'}",
+    ]
+    for st in streams_summary:
+        if st["type"] == "video":
+            lines.append(f"- 视频轨：{st.get('codec')} {st.get('width')}x{st.get('height')} (fps={st.get('fps')})")
+        elif st["type"] == "audio":
+            lines.append(f"- 音频轨：{st.get('codec')} {st.get('sampleRate')}Hz {st.get('channels')}ch")
+        else:
+            lines.append(f"- {st['type']} 轨：{st.get('codec')}")
+    if not has_ffmpeg:
+        lines.append("- 说明：当前环境未检测到 ffmpeg，可直接在视频伴看台播放/捕获网课窗口，或配置语音转写 API。")
+    else:
+        lines.append("- 说明：支持通过 /api/media/transcribe 抽取音轨进行语音转写，或在视频伴看台配合截帧提问。")
+
+    full_text = "\n".join(lines)
+    toc = [{"level": 1, "title": f"{file_path.name} ({media_kind} · {dur_label})", "offset": 0}]
+    res = handle_linear_text(
+        file_path, ext, size_bytes, parser_name, file_path.name, full_text, toc, mode, query, offset, max_chars
+    )
+    res["mediaMeta"] = {
+        "mediaKind": media_kind,
+        "format": ext.lstrip(".").upper(),
+        "durationSec": duration_sec,
+        "bitRate": bit_rate,
+        "streams": streams_summary,
+        "hasFfmpeg": has_ffmpeg,
+        "hasFfprobe": has_ffprobe,
+    }
+    return res
+
+
 def extract_file(
     file_path: Path,
     mode: str = "chunk",
@@ -1247,6 +1492,11 @@ def extract_file(
     safe_mode = mode if mode in ("toc", "search", "chunk") else "chunk"
     safe_max_chars = max(200, min(max_chars, MAX_CHUNK_CHARS))
     safe_offset = max(0, offset)
+
+    if ext in IMAGE_EXTS:
+        return handle_image(file_path, ext, safe_mode, query, safe_offset, safe_max_chars, size_bytes)
+    if ext in AUDIO_EXTS or ext in VIDEO_EXTS:
+        return handle_av_media(file_path, ext, safe_mode, query, safe_offset, safe_max_chars, size_bytes)
 
     if ext == ".pdf":
         return handle_pdf(

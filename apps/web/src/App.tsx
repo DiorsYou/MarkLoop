@@ -19,6 +19,11 @@ import {
   X,
 } from 'lucide-react';
 import type { AccentToken, KnowledgePluginWithCards, StickyNote } from '@learning-os/shared';
+import {
+  AUTH_REQUIRED_EVENT,
+  setStoredRemoteToken,
+  verifyRemoteToken,
+} from './lib/api';
 import { floatDesktopSticky, getFloatStickyLabel } from './lib/desktop';
 import { useOSStore } from './store/useOSStore';
 import { PluginIcon } from './components/icons/PluginIcons';
@@ -309,6 +314,45 @@ export function App() {
 
   const [stickyPopoverOpen, setStickyPopoverOpen] = useState(false);
   const [stickyFilter, setStickyFilter] = useState<'pinned' | 'all'>('pinned');
+  const [authGateOpen, setAuthGateOpen] = useState(false);
+  const [authGateMessage, setAuthGateMessage] = useState('请输入电脑端设置的远程访问口令以继续使用');
+  const [authTokenInput, setAuthTokenInput] = useState('');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onAuthRequired = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ message?: string }>).detail;
+      setAuthGateMessage(
+        detail?.message || '当前通过远程地址访问，请输入你在电脑端设置的访问口令',
+      );
+      setAuthGateOpen(true);
+    };
+    window.addEventListener(AUTH_REQUIRED_EVENT, onAuthRequired);
+    return () => window.removeEventListener(AUTH_REQUIRED_EVENT, onAuthRequired);
+  }, []);
+
+  const handleUnlockRemote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = authTokenInput.trim();
+    if (!cleaned || authSubmitting) return;
+    setAuthSubmitting(true);
+    setAuthError(null);
+    try {
+      const res = await verifyRemoteToken(cleaned);
+      if (!res.ok) {
+        setAuthError(res.error || '口令不正确，请检查后重试');
+        return;
+      }
+      setStoredRemoteToken(cleaned);
+      setAuthTokenInput('');
+      setAuthGateOpen(false);
+      clearError();
+      await bootstrap();
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
 
   useEffect(() => {
     void bootstrap();
@@ -658,6 +702,77 @@ export function App() {
       <ForgePluginModal />
       <SettingsModal />
       <XRayDrawer />
+
+      {/* Remote Access Unlock Gate Modal (only shown on HTTP 401 authRequired from remote tunnel/LAN) */}
+      <AnimatePresence>
+        {authGateOpen && (
+          <motion.div
+            key="remote-auth-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[70] flex items-center justify-center p-3"
+            style={{ backgroundColor: 'var(--backdrop)' }}
+          >
+            <motion.div
+              key="remote-auth-dialog"
+              initial={{ opacity: 0, scale: 0.94, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 10 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 30 }}
+              className="ink-box w-full max-w-md p-5 space-y-3.5"
+            >
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border-2 border-[var(--ink)] fill-cream">
+                  <Lock className="w-5 h-5 stroke-[2.5]" />
+                </span>
+                <div>
+                  <h2 className="text-base font-black tracking-tight">远程访问口令验证</h2>
+                  <p className="text-xs font-bold text-[var(--ink-soft)]">{authGateMessage}</p>
+                </div>
+              </div>
+
+              <form onSubmit={handleUnlockRemote} className="space-y-3">
+                <input
+                  type="password"
+                  autoFocus
+                  value={authTokenInput}
+                  onChange={(e) => setAuthTokenInput(e.target.value)}
+                  placeholder="粘贴或输入远程访问口令..."
+                  className="ink-input w-full px-3 py-2 text-sm"
+                />
+
+                {authError && (
+                  <div className="rounded-xl border-2 border-[var(--ink)] fill-coral px-3 py-2 text-xs font-black">
+                    {authError}
+                  </div>
+                )}
+
+                <p className="text-[11px] font-bold text-[var(--ink-muted)]">
+                  口令保存在当前浏览器本地存储中；如需查看或重置，请在电脑端打开「设置 → 远程访问与手机连接」。
+                </p>
+
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="submit"
+                    disabled={authSubmitting || !authTokenInput.trim()}
+                    className="ink-btn fill-mint px-4 py-2 text-sm"
+                  >
+                    {authSubmitting ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>校验中...</span>
+                      </>
+                    ) : (
+                      <span>验证并进入</span>
+                    )}
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

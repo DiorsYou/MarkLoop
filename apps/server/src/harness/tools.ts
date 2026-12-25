@@ -5,14 +5,22 @@ import type {
   AppSettings,
   BentoSpan,
   CardRenderKind,
+  CustomToolDefinition,
   HarnessTraceEvent,
   KnowledgeCard,
+  PendingToolProposal,
   PluginIconKind,
   StickyNote,
   VideoHighlightNote,
 } from '@learning-os/shared';
 import type { VaultStore } from '../vault/store.js';
 import { formatTimeLabel } from './context-engine.js';
+import {
+  executeCustomTool,
+  pendingProposalStore,
+  scanCustomToolCode,
+  type PendingProposalStore,
+} from './custom-tools.js';
 import {
   defaultExtractorRegistry,
   type ExtractMode,
@@ -48,6 +56,7 @@ export interface HarnessToolContext {
   cardId?: string;
   enabledRefNames?: string[];
   extractorRegistry?: ExtractorRegistry;
+  proposalStore?: PendingProposalStore;
   emitTrace: (event: Omit<HarnessTraceEvent, 'id' | 'timestamp'>) => Promise<void> | void;
   emitStatePatch: (patch: StatePatchEvent) => Promise<void> | void;
 }
@@ -180,8 +189,89 @@ export class ToolRegistry {
       });
     }
 
+    // Dynamically load all approved, enabled custom Python tools from vault/tools/
+    const approvedCustomTools = ctx.store.listCustomTools().filter((t) => t.enabled);
+    for (const ct of approvedCustomTools) {
+      if (aiTools[ct.name]) continue; // Never shadow built-in tools
+      aiTools[ct.name] = tool({
+        description: `[用户已批准的自定义本地工具] ${ct.description}`,
+        parameters: buildZodSchemaForCustomTool(ct),
+        execute: async (args) => {
+          await ctx.emitTrace({
+            type: 'tool_call',
+            summary: `调用自定义本地工具 ${ct.name}`,
+            detail: { tool: ct.name, toolId: ct.id, tier: 2, source: 'custom', args },
+          });
+          await ctx.emitTrace({
+            type: 'permission_gate',
+            summary: `Permission Gate 放行已批准工具 ${ct.name}（隔离无密钥沙箱 · 15s 超时）`,
+            detail: {
+              tool: ct.name,
+              toolId: ct.id,
+              tier: 2,
+              decision: 'approved_custom_sandbox',
+            },
+          });
+          const runRes = await executeCustomTool(
+            ctx.store,
+            ct,
+            args && typeof args === 'object' ? (args as Record<string, unknown>) : {},
+          );
+          await ctx.emitTrace({
+            type: 'tool_result',
+            summary: `自定义工具 ${ct.name} 执行${runRes.ok ? '成功' : '失败'} (${runRes.durationMs}ms)`,
+            detail: {
+              tool: ct.name,
+              toolId: ct.id,
+              ok: runRes.ok,
+              exitCode: runRes.exitCode,
+              timedOut: runRes.timedOut,
+              ...(runRes.error ? { error: runRes.error } : {}),
+            },
+          });
+          return runRes.parsed !== undefined
+            ? { ok: runRes.ok, result: runRes.parsed, durationMs: runRes.durationMs }
+            : {
+                ok: runRes.ok,
+                stdout: runRes.stdout,
+                stderr: runRes.stderr,
+                ...(runRes.error ? { error: runRes.error } : {}),
+              };
+        },
+      });
+    }
+
     return aiTools;
   }
+}
+
+function buildZodSchemaForCustomTool(ct: CustomToolDefinition): z.ZodObject<Record<string, z.ZodTypeAny>> {
+  const shape: Record<string, z.ZodTypeAny> = {};
+  const rawProps =
+    ct.parametersSchema &&
+    typeof ct.parametersSchema === 'object' &&
+    ct.parametersSchema.properties &&
+    typeof ct.parametersSchema.properties === 'object'
+      ? (ct.parametersSchema.properties as Record<string, unknown>)
+      : null;
+
+  if (rawProps) {
+    for (const [key, val] of Object.entries(rawProps)) {
+      const propObj = val && typeof val === 'object' ? (val as Record<string, unknown>) : {};
+      const desc = typeof propObj.description === 'string' ? propObj.description : undefined;
+      const t = typeof propObj.type === 'string' ? propObj.type.toLowerCase() : 'any';
+      let field: z.ZodTypeAny;
+      if (t === 'string') field = z.string().optional();
+      else if (t === 'number' || t === 'integer') field = z.number().optional();
+      else if (t === 'boolean') field = z.boolean().optional();
+      else if (t === 'array') field = z.array(z.unknown()).optional();
+      else if (t === 'object') field = z.record(z.unknown()).optional();
+      else field = z.unknown().optional();
+      shape[key] = desc ? field.describe(desc) : field;
+    }
+  }
+
+  return z.object(shape).passthrough();
 }
 
 const accentSchema = z.enum(['cream', 'mint', 'sky', 'lilac', 'coral', 'paper']);
@@ -962,6 +1052,99 @@ export function createDefaultToolRegistry(): ToolRegistry {
       }
 
       return { ok: true, note: newNote, cardId: targetCardId, title: newNote.title };
+    },
+  });
+
+  registry.registerTool({
+    name: 'list_custom_tools',
+    tier: 0,
+    source: 'builtin',
+    description: '列出用户已批准并保存在本地 vault/tools/ 中的自定义 Python 工具（只读，Tier 0）。',
+    parameters: z.object({}),
+    execute: async (ctx) => {
+      const tools = ctx.store.listCustomTools().map((t) => ({
+        id: t.id,
+        name: t.name,
+        description: t.description,
+        enabled: t.enabled,
+        allowedPaths: t.allowedPaths ?? [],
+        approvedAt: t.approvedAt,
+      }));
+      const proposals = (ctx.proposalStore ?? pendingProposalStore).list();
+      return {
+        ok: true,
+        count: tools.length,
+        tools,
+        pendingProposalsCount: proposals.length,
+      };
+    },
+  });
+
+  registry.registerTool({
+    name: 'propose_custom_tool',
+    tier: 0,
+    source: 'builtin',
+    description:
+      '当遇到暂不支持解析的特殊文件格式或专门的本地数据处理任务时，起草一个精简的 Python 3 工具提议卡片供用户审查。注意：调用本工具不会自动执行代码，必须等待用户在界面查看代码与安全提示并明确点击「批准」后才会保存与运行！脚本应从 sys.stdin 读取 JSON 参数并向 sys.stdout 输出 JSON 结果。',
+    parameters: z.object({
+      name: z
+        .string()
+        .regex(/^[a-z][a-z0-9_]{1,40}$/, '工具名须为小写字母开头的 snake_case')
+        .describe('工具名称（小写字母+数字+下划线，如 parse_anki_csv）'),
+      description: z.string().min(1).describe('简明说明该工具的功能与适用场景'),
+      parametersSchema: z
+        .record(z.unknown())
+        .default({ type: 'object', properties: {} })
+        .describe('工具输入参数的 JSON Schema 对象'),
+      scriptCode: z
+        .string()
+        .min(10)
+        .describe('完整的 Python 3 脚本源码（从 sys.stdin 读取 JSON 参数，向 sys.stdout 打印 JSON 结果）'),
+      allowedPaths: z
+        .array(z.string().min(1))
+        .optional()
+        .describe('声明该工具预期读取的本地路径范围（向用户透明展示）'),
+      sampleArgs: z
+        .record(z.unknown())
+        .optional()
+        .describe('用户点击批准后可选用于立即试跑的示例 JSON 参数'),
+    }),
+    execute: async (ctx, args) => {
+      const cleanName = args.name.trim().toLowerCase();
+      if (registry.getTool(cleanName)) {
+        return { ok: false, error: `工具名 "${cleanName}" 与内置工具重名，请更换名称。` };
+      }
+
+      const safetyWarnings = scanCustomToolCode(args.scriptCode);
+      const proposal: PendingToolProposal = {
+        proposalId: `prop-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+        name: cleanName,
+        description: args.description.trim(),
+        parametersSchema: args.parametersSchema ?? { type: 'object', properties: {} },
+        scriptCode: args.scriptCode,
+        ...(args.allowedPaths?.length ? { allowedPaths: args.allowedPaths } : {}),
+        safetyWarnings,
+        ...(args.sampleArgs ? { sampleArgs: args.sampleArgs } : {}),
+        createdAt: new Date().toISOString(),
+      };
+
+      const pStore = ctx.proposalStore ?? pendingProposalStore;
+      pStore.add(proposal);
+
+      await ctx.emitTrace({
+        type: 'tool_proposal',
+        summary: `AI 提议新建自定义工具「${proposal.name}」（等待用户审查批准）`,
+        detail: proposal as unknown as Record<string, unknown>,
+      });
+
+      return {
+        ok: true,
+        status: 'awaiting_user_approval',
+        proposalId: proposal.proposalId,
+        name: proposal.name,
+        safetyWarnings,
+        message: '已生成 Tier-2 工具审批卡片，等待用户在聊天区审查 Python 代码并点击批准后才会保存并执行。',
+      };
     },
   });
 

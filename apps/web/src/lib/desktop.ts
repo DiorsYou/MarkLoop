@@ -1,4 +1,4 @@
-import type { AccentToken, DesktopBridge } from '@learning-os/shared';
+import type { AccentToken, DesktopBridge, DesktopCaptureSource } from '@learning-os/shared';
 
 interface DocumentPictureInPictureApi {
   requestWindow: (options?: { width?: number; height?: number }) => Promise<Window>;
@@ -217,6 +217,27 @@ export async function revealDesktopPath(localPath: string): Promise<void> {
     await bridge.revealInExplorer(localPath);
   } catch {
     // Ignore shell reveal errors cleanly
+  }
+}
+
+export async function listDesktopCaptureSources(): Promise<DesktopCaptureSource[]> {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.listCaptureSources !== 'function') return [];
+  try {
+    const sources = await bridge.listCaptureSources();
+    return Array.isArray(sources) ? sources : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function selectDesktopCaptureSource(sourceId: string | null): Promise<void> {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.selectCaptureSource !== 'function') return;
+  try {
+    await bridge.selectCaptureSource(sourceId);
+  } catch {
+    // Ignore selection errors cleanly
   }
 }
 

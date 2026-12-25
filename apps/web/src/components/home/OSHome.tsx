@@ -560,7 +560,7 @@ export function OSHome() {
             </form>
 
             {/* Checklist Items */}
-            <div className="flex-1 min-h-0 overflow-y-auto ink-scroll space-y-2 pr-0.5">
+            <div className="flex-1 min-h-0 overflow-y-auto ink-scroll space-y-2 pt-1.5 pl-1 pr-2 pb-2">
               {plans.length === 0 ? (
                 <div className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-[var(--ink-muted)] py-8 text-center">
                   <p className="text-sm font-black">今日清单还是空白手账纸</p>
@@ -663,7 +663,7 @@ export function OSHome() {
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-3 pl-2 pr-2 pb-2">
               {visibleStickies.map((sticky) => {
                 const linked = sticky.pluginId ? pluginMap.get(sticky.pluginId) : undefined;
                 return (
@@ -721,7 +721,7 @@ export function OSHome() {
               </button>
             </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto ink-scroll pr-0.5">
+            <div className="flex-1 min-h-0 overflow-y-auto ink-scroll pt-3 pl-2.5 pr-3 pb-3">
               {plugins.length === 0 ? (
                 <div className="h-full min-h-[260px] flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[var(--ink)] bg-[var(--bg-muted)]/45 p-5 text-center gap-3">
                   <PluginIcon kind="spark" className="w-14 h-14" />

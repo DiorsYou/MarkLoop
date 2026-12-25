@@ -22,11 +22,15 @@ import {
   AtSign,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Code2,
   CornerDownLeft,
   FileText,
   Link2,
   Loader2,
   Send,
+  ShieldAlert,
   ShieldCheck,
   Slash,
   Sparkles,
@@ -71,6 +75,7 @@ const SKILL_CATEGORY_META: Record<
 
 const TOOL_LABEL_MAP: Record<string, string> = {
   search_library: '跨库溯源检索',
+  propose_custom_tool: '提议自定义工具',
   inspect_reference_file: '检索资料',
   list_reference_files: '查看资料库',
   create_card: '创建卡片',
@@ -294,6 +299,11 @@ export function AgentPane({
   const [toolActivityCardId, setToolActivityCardId] = useState<string | null>(null);
   const [strictGrounding, setStrictGrounding] = useState<boolean>(false);
   const strictInitializedRef = useRef(false);
+  const [expandedProposalIds, setExpandedProposalIds] = useState<Record<string, boolean>>({});
+  const [actingProposalId, setActingProposalId] = useState<string | null>(null);
+  const [proposalResults, setProposalResults] = useState<
+    Array<{ id: string; name: string; status: 'approved' | 'rejected'; output: string }>
+  >([]);
 
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -306,8 +316,11 @@ export function AgentPane({
   const stickies = useOSStore((s) => s.stickies);
   const skills = useOSStore((s) => s.skills);
   const activeToolActivities = useOSStore((s) => s.activeToolActivities);
+  const pendingToolProposals = useOSStore((s) => s.pendingToolProposals);
   const sendAgentMessage = useOSStore((s) => s.sendAgentMessage);
   const abortAgentStream = useOSStore((s) => s.abortAgentStream);
+  const approveToolProposal = useOSStore((s) => s.approveToolProposal);
+  const rejectToolProposal = useOSStore((s) => s.rejectToolProposal);
   const setCompareCard = useOSStore((s) => s.setCompareCard);
   const clearCardChat = useOSStore((s) => s.clearCardChat);
   const setXrayOpen = useOSStore((s) => s.setXrayOpen);
@@ -394,6 +407,8 @@ export function AgentPane({
     streamingText,
     isStreamingHere,
     activeToolActivities.length,
+    pendingToolProposals.length,
+    proposalResults.length,
     activeCard.id,
   ]);
 
@@ -725,6 +740,51 @@ export function AgentPane({
     mentionedRefNames.length > 0 ||
     resolvedMentionedStickies.length > 0;
 
+  const handleApproveProposal = async (proposalId: string, toolName: string) => {
+    if (actingProposalId) return;
+    setActingProposalId(proposalId);
+    try {
+      const res = await approveToolProposal(proposalId, { runSample: true });
+      const formattedOutput = res?.runResult
+        ? typeof res.runResult.output === 'string'
+          ? res.runResult.output
+          : typeof res.runResult.stdout === 'string'
+            ? res.runResult.stdout
+            : JSON.stringify(res.runResult, null, 2)
+        : '工具已批准并加入本地工具库。';
+      setProposalResults((prev) => [
+        ...prev.slice(-3),
+        {
+          id: `${proposalId}-${Date.now()}`,
+          name: res?.tool?.name || toolName,
+          status: 'approved',
+          output: formattedOutput.slice(0, 1200),
+        },
+      ]);
+    } finally {
+      setActingProposalId(null);
+    }
+  };
+
+  const handleRejectProposal = async (proposalId: string, toolName: string) => {
+    if (actingProposalId) return;
+    setActingProposalId(proposalId);
+    try {
+      await rejectToolProposal(proposalId);
+      setProposalResults((prev) => [
+        ...prev.slice(-3),
+        {
+          id: `${proposalId}-${Date.now()}`,
+          name: toolName,
+          status: 'rejected',
+          output: '已拒绝此自定义工具提议，未执行且未保存。',
+        },
+      ]);
+    } finally {
+      setActingProposalId(null);
+    }
+  };
+
   const hasDraftToSend = input.trim().length > 0 || activeSkill !== null;
 
   const renderToolActivityStrip = (live: boolean) => {
@@ -946,6 +1006,165 @@ export function AgentPane({
               </div>
             );
           })
+        )}
+
+        {/* Tier-2 Custom Tool Approval Cards */}
+        {pendingToolProposals.length > 0 && (
+          <div className="space-y-2 w-full min-w-0">
+            {pendingToolProposals.map((proposal) => {
+              const codeOpen = Boolean(expandedProposalIds[proposal.proposalId]);
+              const isActing = actingProposalId === proposal.proposalId;
+              const hasWarnings = proposal.safetyWarnings.length > 0;
+              return (
+                <div
+                  key={proposal.proposalId}
+                  className="rounded-xl border-2 border-current fill-cream p-2.5 space-y-2 shadow-[2.5px_2.5px_0_var(--shadow-ink)]"
+                >
+                  <div className="flex items-start justify-between gap-1.5">
+                    <div className="min-w-0">
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-current fill-coral text-[10px] font-black mb-1">
+                        <ShieldAlert className="w-3 h-3 shrink-0" />
+                        需人工确认 · 自定义 Python 工具
+                      </span>
+                      <div className="font-mono text-xs font-black break-all">
+                        {proposal.name}
+                      </div>
+                    </div>
+                  </div>
+
+                  <p className="text-[11.5px] font-bold leading-snug m-0">
+                    {proposal.description}
+                  </p>
+
+                  {proposal.allowedPaths && proposal.allowedPaths.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="text-[10px] font-black opacity-75">声明路径:</span>
+                      {proposal.allowedPaths.map((p) => (
+                        <span
+                          key={p}
+                          className="px-1.5 py-0.5 rounded border border-current/50 fill-paper font-mono text-[10px] font-bold max-w-full truncate"
+                          title={p}
+                        >
+                          {p}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {hasWarnings ? (
+                    <div className="rounded-lg border-[1.5px] border-current fill-coral p-2 space-y-0.5 text-[10.5px] font-extrabold">
+                      <div className="font-black">安全检查提示：</div>
+                      {proposal.safetyWarnings.map((w, idx) => (
+                        <div key={idx} className="leading-snug">
+                          • {w}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-current/60 fill-mint text-[10px] font-black">
+                      <ShieldCheck className="w-3 h-3 shrink-0" />
+                      静态检查通过 · 隔离无密钥子进程运行（15 秒超时）
+                    </div>
+                  )}
+
+                  <div className="rounded-lg border-[1.5px] border-current/70 fill-paper overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedProposalIds((prev) => ({
+                          ...prev,
+                          [proposal.proposalId]: !prev[proposal.proposalId],
+                        }))
+                      }
+                      className="w-full px-2 py-1 flex items-center justify-between text-[11px] font-black hover:bg-[var(--bg-muted)] cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <Code2 className="w-3 h-3" />
+                        {codeOpen ? '收起 Python 源码' : '展开查看完整 Python 源码'}
+                      </span>
+                      {codeOpen ? (
+                        <ChevronUp className="w-3 h-3" />
+                      ) : (
+                        <ChevronDown className="w-3 h-3" />
+                      )}
+                    </button>
+                    {codeOpen && (
+                      <pre className="m-0 p-2 border-t border-current/30 bg-[var(--bg-muted)] text-[10.5px] font-mono leading-relaxed max-h-[200px] overflow-auto ink-scroll">
+                        <code>{proposal.scriptCode}</code>
+                      </pre>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-end gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      disabled={isActing}
+                      onClick={() =>
+                        void handleRejectProposal(proposal.proposalId, proposal.name)
+                      }
+                      className="ink-btn fill-paper px-2.5 py-1 text-[11px] font-black cursor-pointer"
+                    >
+                      拒绝
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isActing}
+                      onClick={() =>
+                        void handleApproveProposal(proposal.proposalId, proposal.name)
+                      }
+                      className="ink-btn fill-mint px-2.5 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      {isActing ? (
+                        <>
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          执行中…
+                        </>
+                      ) : (
+                        <>
+                          <CheckCircle2 className="w-3 h-3" />
+                          批准运行并加入工具库
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Approved / Rejected Custom Tool Execution Results */}
+        {proposalResults.length > 0 && (
+          <div className="space-y-1.5 w-full min-w-0">
+            {proposalResults.map((res) => (
+              <div
+                key={res.id}
+                className={`rounded-xl border-[1.5px] border-current p-2 text-[11px] space-y-1 ${
+                  res.status === 'approved' ? 'fill-mint' : 'fill-paper'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1.5 font-black">
+                  <span className="truncate font-mono">
+                    {res.status === 'approved' ? '✓ 已批准运行：' : '已拒绝：'}
+                    {res.name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setProposalResults((prev) => prev.filter((item) => item.id !== res.id))
+                    }
+                    aria-label="关闭结果提示"
+                    className="p-0.5 rounded hover:bg-black/10 cursor-pointer shrink-0"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+                <pre className="m-0 p-1.5 rounded-lg border border-current/35 fill-paper font-mono text-[10.5px] whitespace-pre-wrap break-words max-h-[140px] overflow-y-auto ink-scroll">
+                  {res.output}
+                </pre>
+              </div>
+            ))}
+          </div>
         )}
 
         {/* Live Tool Activity Pills + Live Streaming Bubble */}

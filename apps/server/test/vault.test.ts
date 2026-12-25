@@ -18,6 +18,12 @@ const ENV_KEYS = [
   'VISION_API_KEY',
   'VISION_BASE_URL',
   'VISION_MODEL',
+  'TRANSCRIPTION_PROVIDER',
+  'TRANSCRIPTION_API_KEY',
+  'TRANSCRIPTION_BASE_URL',
+  'TRANSCRIPTION_MODEL',
+  'MARKLOOP_REMOTE_TOKEN',
+  'MARKLOOP_PUBLIC_URL',
   'VAULT_DIR',
   'LEARNING_OS_VAULT_DIR',
 ] as const;
@@ -637,5 +643,155 @@ describe('VaultStore', () => {
     store.createPlan({ text: 'Atomic write check', done: false, estimatedMinutes: 5 });
     const tmpFiles = fs.readdirSync(tmpDir).filter((f) => f.endsWith('.tmp'));
     expect(tmpFiles).toEqual([]);
+  });
+
+  it('supports multimedia extensions, transcription/remoteAccess masking, and vault/tools/ CRUD', () => {
+    // 1. Multimedia extensions in linked directories
+    const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'learning-os-media-'));
+    try {
+      const mediaFiles = [
+        'diagram.png',
+        'slide.jpg',
+        'photo.jpeg',
+        'chart.webp',
+        'anim.gif',
+        'lecture.mp3',
+        'voice.wav',
+        'podcast.m4a',
+        'clip.ogg',
+        'lossless.flac',
+        'course.mp4',
+        'old.avi',
+        'hd.mkv',
+        'screen.mov',
+        'web.webm',
+      ];
+      for (const name of mediaFiles) {
+        fs.writeFileSync(path.join(mediaDir, name), 'dummy', 'utf8');
+      }
+      store.addLinkedReference('plug-video', mediaDir);
+      const refs = store.listReferences('plug-video');
+      const dirLabel = path.basename(mediaDir);
+      for (const name of mediaFiles) {
+        expect(refs.some((r) => r.name === `${dirLabel}/${name}` && r.source === 'linked')).toBe(
+          true,
+        );
+      }
+    } finally {
+      fs.rmSync(mediaDir, { recursive: true, force: true });
+    }
+
+    // 2. transcription & remoteAccess settings persistence, masking, and token generation
+    const pub1 = store.updateSettings({
+      transcription: {
+        enabled: true,
+        provider: 'openai-compatible',
+        apiKey: 'sk-whisper-secret-4321',
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'whisper-1',
+      },
+      remoteAccess: {
+        enabled: true,
+        publicUrl: 'https://study.example.com',
+        accessToken: 'tok-manual-secret-9999',
+      },
+    });
+    expect(pub1.transcription?.enabled).toBe(true);
+    expect(pub1.transcription?.hasApiKey).toBe(true);
+    expect(pub1.transcription?.apiKeyMasked).toBe('sk-w****4321');
+    expect('apiKey' in (pub1.transcription || {})).toBe(false);
+
+    expect(pub1.remoteAccess?.enabled).toBe(true);
+    expect(pub1.remoteAccess?.publicUrl).toBe('https://study.example.com');
+    expect(pub1.remoteAccess?.hasAccessToken).toBe(true);
+    expect(pub1.remoteAccess?.accessTokenMasked).toBe('tok-****9999');
+    expect('accessToken' in (pub1.remoteAccess || {})).toBe(false);
+
+    // Blank update preserves existing secrets
+    const pub2 = store.updateSettings({
+      transcription: {
+        enabled: true,
+        provider: 'openai-compatible',
+        apiKey: '',
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'whisper-1',
+      },
+      remoteAccess: {
+        enabled: true,
+        publicUrl: 'https://study.example.com',
+        accessToken: '',
+      },
+    });
+    expect(pub2.transcription?.hasApiKey).toBe(true);
+    expect(pub2.remoteAccess?.hasAccessToken).toBe(true);
+    expect(store.getSettings().transcription?.apiKey).toBe('sk-whisper-secret-4321');
+    expect(store.getSettings().remoteAccess?.accessToken).toBe('tok-manual-secret-9999');
+
+    // generateRemoteAccessToken creates a base64url token, persists it, and masks it publicly
+    const generatedToken = store.generateRemoteAccessToken();
+    expect(generatedToken).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(store.getSettings().remoteAccess?.accessToken).toBe(generatedToken);
+    expect(store.getSettings().remoteAccess?.publicUrl).toBe('https://study.example.com');
+    const pub3 = store.getPublicSettings();
+    expect(pub3.remoteAccess?.hasAccessToken).toBe(true);
+    expect(JSON.stringify(pub3)).not.toContain(generatedToken);
+
+    // 3. vault/tools/ CustomToolDefinition CRUD
+    expect(store.listCustomTools()).toEqual([]);
+    const now = new Date().toISOString();
+    const savedTool = store.saveCustomTool({
+      id: 'tool-csv-stats',
+      name: 'csv_column_stats',
+      description: 'Compute basic min/max/avg stats on a CSV file',
+      parametersSchema: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: ['path'],
+      },
+      scriptCode: 'import sys, json\nprint(json.dumps({"ok": True}))\n',
+      allowedPaths: [tmpDir],
+      enabled: true,
+      approvedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect(savedTool.id).toBe('tool-csv-stats');
+    expect(fs.existsSync(path.join(tmpDir, 'tools', 'tool-csv-stats.json'))).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, 'tools', 'tool-csv-stats.py'))).toBe(true);
+    expect(store.listCustomTools().length).toBe(1);
+    expect(store.getCustomTool('tool-csv-stats')?.name).toBe('csv_column_stats');
+    expect(store.getCustomTool('csv_column_stats')?.id).toBe('tool-csv-stats');
+
+    const updatedTool = store.updateCustomTool('tool-csv-stats', {
+      enabled: false,
+      description: 'Updated CSV stats helper',
+      scriptCode: 'print("updated")\n',
+    });
+    expect(updatedTool?.enabled).toBe(false);
+    expect(updatedTool?.description).toBe('Updated CSV stats helper');
+    expect(fs.readFileSync(path.join(tmpDir, 'tools', 'tool-csv-stats.py'), 'utf8')).toBe(
+      'print("updated")\n',
+    );
+
+    // Invalid ID/name must be rejected
+    expect(() =>
+      store.saveCustomTool({
+        ...savedTool,
+        id: '../escape',
+      }),
+    ).toThrow();
+    expect(() =>
+      store.saveCustomTool({
+        ...savedTool,
+        id: 'tool-bad-name',
+        name: 'bad name!',
+      }),
+    ).toThrow();
+
+    expect(store.deleteCustomTool('tool-csv-stats')).toBe(true);
+    expect(store.deleteCustomTool('tool-csv-stats')).toBe(false);
+    expect(fs.existsSync(path.join(tmpDir, 'tools', 'tool-csv-stats.json'))).toBe(false);
+    expect(fs.existsSync(path.join(tmpDir, 'tools', 'tool-csv-stats.py'))).toBe(false);
+    expect(store.listCustomTools()).toEqual([]);
   });
 });

@@ -1,10 +1,11 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { serve } from '@hono/node-server';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { streamSSE } from 'hono/streaming';
 import QRCode from 'qrcode';
@@ -15,6 +16,7 @@ import type {
   AppSettings,
   BentoSpan,
   CardRenderKind,
+  CustomToolDefinition,
   ExtractCardsRequest,
   ForgePluginRequest,
   KnowledgeCard,
@@ -36,7 +38,12 @@ import {
   runOSHarnessLoop,
   summarizeTranscriptChunks,
 } from './harness/agent-loop.js';
+import {
+  executeCustomTool,
+  pendingProposalStore,
+} from './harness/custom-tools.js';
 import { libraryIndex } from './harness/library-index.js';
+import { transcribeMedia } from './harness/media-transcriber.js';
 import { defaultSkillRegistry } from './harness/skills.js';
 import { ingestWebSource } from './harness/web-ingestor.js';
 
@@ -158,10 +165,51 @@ function isPathWithinRoot(targetPath: string, rootDir: string): boolean {
   return !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
+const IMAGE_PREVIEW_MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+};
+const MAX_IMAGE_PREVIEW_BYTES = Math.floor(1.5 * 1024 * 1024);
+
+function constantTimeTokenEquals(provided: string, expected: string): boolean {
+  const a = crypto.createHash('sha256').update(provided, 'utf8').digest();
+  const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function isDirectLocalLoopback(c: Context): boolean {
+  // Any request arriving via Cloudflare Tunnel or a reverse proxy is treated as remote
+  if (c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for')) {
+    return false;
+  }
+  const envObj = c.env as
+    | { incoming?: { socket?: { remoteAddress?: string } } }
+    | undefined;
+  const remoteAddr = envObj?.incoming?.socket?.remoteAddress;
+  if (remoteAddr) {
+    const clean = remoteAddr.trim().toLowerCase();
+    return clean === '127.0.0.1' || clean === '::1' || clean === '::ffff:127.0.0.1';
+  }
+  // Direct in-memory Hono tests without socket/forwarded headers default to local loopback
+  return true;
+}
+
+function extractRequestAuthToken(c: Context): string {
+  const custom = c.req.header('x-markloop-token')?.trim();
+  if (custom) return custom;
+  const auth = c.req.header('authorization')?.trim() || '';
+  const bearer = /^Bearer\s+(.+)$/i.exec(auth);
+  return bearer ? bearer[1].trim() : '';
+}
+
 export async function getNetworkInfo(
   port = Number(process.env.PORT || 3456),
   webPort?: number,
   servingWeb?: boolean,
+  remoteOpts?: { publicUrl?: string | null; remoteAuthEnabled?: boolean },
 ): Promise<NetworkInfoResponse> {
   const ips = detectLanIpv4Addresses();
   const isHostingWebDirectly =
@@ -170,10 +218,15 @@ export async function getNetworkInfo(
     webPort ?? (isHostingWebDirectly ? port : Number(process.env.WEB_PORT || 5173));
   const lanUrls = ips.map((ip) => `http://${ip}:${effectiveWebPort}`);
 
+  const cleanPublicUrl = remoteOpts?.publicUrl?.trim()
+    ? remoteOpts.publicUrl.trim().replace(/\/+$/, '')
+    : null;
+  const qrTarget = cleanPublicUrl || lanUrls[0] || null;
+
   let qrSvg: string | null = null;
-  if (lanUrls.length > 0) {
+  if (qrTarget) {
     try {
-      qrSvg = await QRCode.toString(lanUrls[0], {
+      qrSvg = await QRCode.toString(qrTarget, {
         type: 'svg',
         margin: 1,
         color: {
@@ -190,6 +243,8 @@ export async function getNetworkInfo(
     port,
     webPort: effectiveWebPort,
     lanUrls,
+    publicUrl: cleanPublicUrl,
+    remoteAuthEnabled: Boolean(remoteOpts?.remoteAuthEnabled),
     qrSvg,
   };
 }
@@ -284,12 +339,40 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
 
   app.use('*', cors());
 
+  // Cloudflare Tunnel / Remote Access Token Auth Middleware
+  // Local loopback passes freely; remote/proxied `/api/*` requests require Bearer or X-MarkLoop-Token
+  app.use('/api/*', async (c, next) => {
+    if (c.req.method === 'OPTIONS') {
+      return next();
+    }
+    const reqPath = c.req.path;
+    if (reqPath === '/api/health' || reqPath === '/api/auth/verify') {
+      return next();
+    }
+
+    const remote = store.getSettings().remoteAccess;
+    if (!remote?.enabled || !remote.accessToken?.trim()) {
+      return next();
+    }
+
+    if (isDirectLocalLoopback(c)) {
+      return next();
+    }
+
+    const provided = extractRequestAuthToken(c);
+    if (!provided || !constantTimeTokenEquals(provided, remote.accessToken.trim())) {
+      return c.json({ error: '需要远程访问口令', authRequired: true }, 401);
+    }
+
+    return next();
+  });
+
   app.onError((err, c) => {
     const message = err instanceof Error ? err.message : 'Internal server error';
     return c.json({ error: message }, 500);
   });
 
-  // Health & LAN Mobile QR Discovery
+  // Health & Remote Auth Verification
   app.get('/api/health', (c) => {
     return c.json({
       ok: true,
@@ -298,6 +381,32 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
       servingWeb: Boolean(webDistDir),
       timestamp: new Date().toISOString(),
     });
+  });
+
+  app.post('/api/auth/verify', async (c) => {
+    const remote = store.getSettings().remoteAccess;
+    const remoteAuthEnabled = Boolean(remote?.enabled && remote.accessToken?.trim());
+    if (!remoteAuthEnabled) {
+      return c.json({ ok: true, remoteAuthEnabled: false });
+    }
+    let bodyToken = '';
+    try {
+      const body = (await c.req.json()) as { token?: string };
+      bodyToken = body.token?.trim() || '';
+    } catch {
+      // Allow token via header too
+    }
+    const provided = bodyToken || extractRequestAuthToken(c);
+    if (!provided || !constantTimeTokenEquals(provided, remote!.accessToken.trim())) {
+      return c.json({ ok: false, error: '访问口令不正确', authRequired: true }, 401);
+    }
+    return c.json({ ok: true, remoteAuthEnabled: true });
+  });
+
+  app.post('/api/settings/remote-token/generate', (c) => {
+    const token = store.generateRemoteAccessToken();
+    const publicSettings = store.getPublicSettings();
+    return c.json({ ok: true, token, settings: publicSettings });
   });
 
   // Optional one-click generic demo workspace seeding (for fresh empty vaults)
@@ -313,7 +422,14 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
 
   app.get('/api/network', async (c) => {
     const port = options.port ?? Number(process.env.PORT || 3456);
-    const info = await getNetworkInfo(port, undefined, Boolean(webDistDir || isServeWebFlagEnabled()));
+    const remote = store.getSettings().remoteAccess;
+    const remoteAuthEnabled = Boolean(remote?.enabled && remote.accessToken?.trim());
+    const publicUrl =
+      remote?.enabled && remote.publicUrl?.trim() ? remote.publicUrl.trim() : null;
+    const info = await getNetworkInfo(port, undefined, Boolean(webDistDir || isServeWebFlagEnabled()), {
+      publicUrl,
+      remoteAuthEnabled,
+    });
     return c.json(info);
   });
 
@@ -581,6 +697,50 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
     });
   });
 
+  // Image Reference Preview (capped <= 1.5 MB)
+  app.get('/api/plugins/:pluginId/references/:name/preview', (c) => {
+    const pluginId = c.req.param('pluginId');
+    if (!store.getPlugin(pluginId)) {
+      return c.json({ error: 'Plugin not found' }, 404);
+    }
+    let decodedName = c.req.param('name');
+    try {
+      decodedName = decodeURIComponent(decodedName);
+    } catch {
+      return c.json({ error: 'Invalid reference name encoding' }, 400);
+    }
+    const resolved = store.resolveReferenceFile(pluginId, decodedName);
+    if (!resolved) {
+      return c.json({ error: 'Reference image not found' }, 404);
+    }
+    const ext = path.extname(resolved.absPath).toLowerCase();
+    const mimeType = IMAGE_PREVIEW_MIME[ext];
+    if (!mimeType) {
+      return c.json({ error: `Preview only supports image files (${ext})` }, 400);
+    }
+    const stat = fs.statSync(resolved.absPath);
+    if (stat.size > MAX_IMAGE_PREVIEW_BYTES) {
+      return c.json({ error: '图片超过 1.5 MB 预览上限' }, 413);
+    }
+    const buf = fs.readFileSync(resolved.absPath);
+    if (c.req.query('raw') === '1') {
+      return new Response(buf, {
+        status: 200,
+        headers: {
+          'Content-Type': mimeType,
+          'Cache-Control': 'private, max-age=300',
+        },
+      });
+    }
+    return c.json({
+      ok: true,
+      name: resolved.name,
+      mimeType,
+      sizeBytes: buf.byteLength,
+      dataUrl: `data:${mimeType};base64,${buf.toString('base64')}`,
+    });
+  });
+
   app.post('/api/plugins/:pluginId/references', async (c) => {
     const pluginId = c.req.param('pluginId');
     if (!store.getPlugin(pluginId)) {
@@ -808,6 +968,145 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
   // Learning Skills Registry (built-in + vault/skills/*.md)
   app.get('/api/skills', (c) => {
     return c.json(defaultSkillRegistry.listSkills(store.getVaultDir()));
+  });
+
+  // Audio / Video Speech-to-Text Transcription (OpenAI-compatible Whisper or local whisper CLI)
+  app.post('/api/media/transcribe', async (c) => {
+    const contentType = (c.req.header('content-type') || '').toLowerCase();
+    if (contentType.includes('multipart/form-data')) {
+      const form = await c.req.formData();
+      const uploaded = form.get('file');
+      if (
+        !uploaded ||
+        typeof uploaded === 'string' ||
+        typeof uploaded.arrayBuffer !== 'function'
+      ) {
+        return c.json({ ok: false, text: '', segments: [], error: 'multipart field "file" is required' }, 400);
+      }
+      const offsetRaw = form.get('timestampOffsetSec');
+      const languageRaw = form.get('language');
+      const result = await transcribeMedia(store, {
+        audioBuffer: Buffer.from(await uploaded.arrayBuffer()),
+        filename: uploaded.name || 'chunk.webm',
+        mimeType: uploaded.type || 'audio/webm',
+        timestampOffsetSec: typeof offsetRaw === 'string' ? Number(offsetRaw) || 0 : 0,
+        language: typeof languageRaw === 'string' ? languageRaw : undefined,
+      });
+      return c.json(result);
+    }
+
+    let body: {
+      audioBase64?: string;
+      filename?: string;
+      mimeType?: string;
+      pluginId?: string;
+      refName?: string;
+      timestampOffsetSec?: number;
+      language?: string;
+    };
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return c.json({ ok: false, text: '', segments: [], error: 'Invalid JSON body' }, 400);
+    }
+
+    const result = await transcribeMedia(store, body);
+    return c.json(result);
+  });
+
+  // Dynamic Custom Python Tools (Tier-2 Approval + Local Vault Persistence)
+  app.get('/api/tools/custom', (c) => {
+    return c.json({
+      tools: store.listCustomTools(),
+      proposals: pendingProposalStore.list(),
+    });
+  });
+
+  app.post('/api/tools/custom/proposals/:proposalId/approve', async (c) => {
+    const proposalId = c.req.param('proposalId');
+    const proposal = pendingProposalStore.get(proposalId);
+    if (!proposal) {
+      return c.json({ error: 'Tool proposal not found or already resolved' }, 404);
+    }
+
+    let body: { runSample?: boolean; scriptCode?: string; allowedPaths?: string[] } = {};
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      // Allow empty body
+    }
+
+    const now = new Date().toISOString();
+    const finalCode = typeof body.scriptCode === 'string' && body.scriptCode.trim()
+      ? body.scriptCode
+      : proposal.scriptCode;
+    const toolDef: CustomToolDefinition = {
+      id: `ctool-${proposal.name}-${Date.now().toString(36).slice(-4)}`,
+      name: proposal.name,
+      description: proposal.description,
+      parametersSchema: proposal.parametersSchema,
+      scriptCode: finalCode,
+      ...(body.allowedPaths ?? proposal.allowedPaths
+        ? { allowedPaths: body.allowedPaths ?? proposal.allowedPaths }
+        : {}),
+      enabled: true,
+      approvedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    let saved: CustomToolDefinition;
+    try {
+      saved = store.saveCustomTool(toolDef);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return c.json({ error: message }, 400);
+    }
+    pendingProposalStore.remove(proposalId);
+
+    let runResult = null;
+    if (body.runSample === true || (body.runSample !== false && proposal.sampleArgs !== undefined)) {
+      runResult = await executeCustomTool(store, saved, proposal.sampleArgs ?? {});
+    }
+
+    return c.json({ tool: saved, runResult }, 201);
+  });
+
+  app.post('/api/tools/custom/proposals/:proposalId/reject', (c) => {
+    const proposalId = c.req.param('proposalId');
+    const removed = pendingProposalStore.remove(proposalId);
+    if (!removed) {
+      return c.json({ error: 'Tool proposal not found' }, 404);
+    }
+    return c.json({ ok: true });
+  });
+
+  app.patch('/api/tools/custom/:id', async (c) => {
+    const id = c.req.param('id');
+    let patch: Partial<
+      Pick<
+        CustomToolDefinition,
+        'enabled' | 'description' | 'scriptCode' | 'parametersSchema' | 'allowedPaths'
+      >
+    >;
+    try {
+      patch = (await c.req.json()) as typeof patch;
+    } catch {
+      return c.json({ error: 'Invalid JSON body' }, 400);
+    }
+    const updated = store.updateCustomTool(id, patch);
+    if (!updated) {
+      return c.json({ error: 'Custom tool not found' }, 404);
+    }
+    return c.json({ tool: updated });
+  });
+
+  app.delete('/api/tools/custom/:id', (c) => {
+    const ok = store.deleteCustomTool(c.req.param('id'));
+    if (!ok) {
+      return c.json({ error: 'Custom tool not found' }, 404);
+    }
+    return c.json({ ok: true });
   });
 
   // Agent Harness SSE Chat (with real AbortSignal interruption + Skill & @-mention injection)

@@ -5,6 +5,7 @@ import type {
   CardRenderKind,
   ChatMessage,
   ContextBudgetSnapshot,
+  CustomToolDefinition,
   ExtractCardsRequest,
   ExtractCardsResponse,
   ForgePluginRequest,
@@ -15,6 +16,7 @@ import type {
   ModelCapabilityInfo,
   NetworkInfoResponse,
   OSCommandRequest,
+  PendingToolProposal,
   PublicSettings,
   StickyNote,
   StudyPlanItem,
@@ -154,6 +156,41 @@ export interface SeedDemoResponse {
   stickies: StickyNote[];
 }
 
+export interface TranscribeMediaRequest {
+  audioBase64?: string;
+  mimeType?: string;
+  timestampOffsetSec?: number;
+  pluginId?: string;
+  refName?: string;
+}
+
+export interface TranscribeMediaResponse {
+  ok: boolean;
+  text: string;
+  segments: Array<{ startSec: number; endSec: number; text: string }>;
+  error?: string;
+}
+
+export interface CustomToolsListResponse {
+  tools: CustomToolDefinition[];
+  proposals: PendingToolProposal[];
+}
+
+export interface ApproveCustomToolResponse {
+  tool: CustomToolDefinition;
+  runResult?: Record<string, unknown>;
+}
+
+export interface GenerateRemoteTokenResponse {
+  token: string;
+  settings?: PublicSettings;
+}
+
+export interface VerifyRemoteTokenResponse {
+  ok: boolean;
+  error?: string;
+}
+
 export interface AgentStreamHandlers {
   onTrace?: (event: HarnessTraceEvent) => void;
   onBudget?: (budget: ContextBudgetSnapshot) => void;
@@ -165,13 +202,58 @@ export interface AgentStreamHandlers {
 
 const API_BASE = '/api';
 
+export const REMOTE_TOKEN_STORAGE_KEY = 'markloop-remote-token';
+export const AUTH_REQUIRED_EVENT = 'markloop:auth-required';
+
+export function getStoredRemoteToken(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return localStorage.getItem(REMOTE_TOKEN_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredRemoteToken(token: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (token && token.trim()) {
+      localStorage.setItem(REMOTE_TOKEN_STORAGE_KEY, token.trim());
+    } else {
+      localStorage.removeItem(REMOTE_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
+
+function withAuthHeaders(headers?: HeadersInit): Headers {
+  const out = new Headers(headers);
+  const token = getStoredRemoteToken();
+  if (token && !out.has('X-MarkLoop-Token')) {
+    out.set('X-MarkLoop-Token', token);
+  }
+  return out;
+}
+
+function notifyAuthRequired(message: string): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent(AUTH_REQUIRED_EVENT, {
+      detail: { message },
+    }),
+  );
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = withAuthHeaders(init?.headers);
+  if (!headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
+    headers,
   });
 
   const text = await res.text();
@@ -182,6 +264,22 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       parsed = text;
     }
+  }
+
+  if (res.status === 401) {
+    const authFlag =
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      'authRequired' in parsed &&
+      Boolean((parsed as { authRequired?: unknown }).authRequired);
+    const errMsg =
+      typeof parsed === 'object' && parsed !== null && 'error' in parsed
+        ? String((parsed as { error: unknown }).error)
+        : '需要远程访问口令';
+    if (authFlag || path !== '/auth/verify') {
+      notifyAuthRequired(errMsg);
+    }
+    throw new Error(errMsg);
   }
 
   if (!res.ok) {
@@ -626,6 +724,7 @@ export async function uploadReferenceFile(
 
   const res = await fetch(`${API_BASE}/plugins/${encodeURIComponent(pluginId)}/references`, {
     method: 'POST',
+    headers: withAuthHeaders(),
     body: form,
   });
 
@@ -637,6 +736,15 @@ export async function uploadReferenceFile(
     } catch {
       parsed = text;
     }
+  }
+
+  if (res.status === 401) {
+    const errMsg =
+      typeof parsed === 'object' && parsed !== null && 'error' in parsed
+        ? String((parsed as { error: unknown }).error)
+        : '需要远程访问口令';
+    notifyAuthRequired(errMsg);
+    throw new Error(errMsg);
   }
 
   if (!res.ok) {
@@ -681,6 +789,128 @@ export async function seedDemoWorkspace(): Promise<SeedDemoResponse> {
     plans: Array.isArray(data?.plans) ? data.plans : [],
     stickies: Array.isArray(data?.stickies) ? data.stickies : [],
   };
+}
+
+export async function transcribeMedia(
+  payload: TranscribeMediaRequest,
+): Promise<TranscribeMediaResponse> {
+  const data = await requestJson<Partial<TranscribeMediaResponse>>('/media/transcribe', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return {
+    ok: Boolean(data?.ok),
+    text: typeof data?.text === 'string' ? data.text : '',
+    segments: Array.isArray(data?.segments) ? data.segments : [],
+    error: typeof data?.error === 'string' ? data.error : undefined,
+  };
+}
+
+export async function listCustomTools(): Promise<CustomToolsListResponse> {
+  const data = await requestJson<Partial<CustomToolsListResponse>>('/tools/custom');
+  return {
+    tools: Array.isArray(data?.tools) ? data.tools : [],
+    proposals: Array.isArray(data?.proposals) ? data.proposals : [],
+  };
+}
+
+export async function approveCustomToolProposal(
+  proposalId: string,
+  opts?: { runSample?: boolean; scriptCode?: string },
+): Promise<ApproveCustomToolResponse> {
+  const data = await requestJson<ApproveCustomToolResponse>(
+    `/tools/custom/proposals/${encodeURIComponent(proposalId)}/approve`,
+    {
+      method: 'POST',
+      body: JSON.stringify(opts ?? { runSample: true }),
+    },
+  );
+  return data;
+}
+
+export async function rejectCustomToolProposal(
+  proposalId: string,
+): Promise<{ ok: boolean }> {
+  const data = await requestJson<{ ok?: boolean }>(
+    `/tools/custom/proposals/${encodeURIComponent(proposalId)}/reject`,
+    { method: 'POST' },
+  );
+  return { ok: data?.ok !== false };
+}
+
+export async function updateCustomTool(
+  id: string,
+  patch: Partial<
+    Pick<
+      CustomToolDefinition,
+      'enabled' | 'description' | 'scriptCode' | 'parametersSchema' | 'allowedPaths'
+    >
+  >,
+): Promise<CustomToolDefinition> {
+  const data = await requestJson<unknown>(`/tools/custom/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+  return unwrapObject<CustomToolDefinition>(data, 'tool');
+}
+
+export async function deleteCustomTool(id: string): Promise<{ ok: boolean }> {
+  const data = await requestJson<{ ok?: boolean } | null>(
+    `/tools/custom/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+  );
+  return { ok: data?.ok !== false };
+}
+
+export async function generateRemoteToken(): Promise<GenerateRemoteTokenResponse> {
+  const data = await requestJson<{
+    token?: string;
+    accessToken?: string;
+    settings?: PublicSettings;
+  }>('/settings/remote-token/generate', {
+    method: 'POST',
+  });
+  return {
+    token: data.token ?? data.accessToken ?? '',
+    settings: data.settings,
+  };
+}
+
+export async function verifyRemoteToken(token: string): Promise<VerifyRemoteTokenResponse> {
+  try {
+    const res = await fetch(`${API_BASE}/auth/verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-MarkLoop-Token': token,
+      },
+      body: JSON.stringify({ token }),
+    });
+    const text = await res.text();
+    let parsed: Record<string, unknown> = {};
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        parsed = {};
+      }
+    }
+    if (res.ok && parsed.ok !== false) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      error:
+        typeof parsed.error === 'string'
+          ? parsed.error
+          : `口令校验失败 (${res.status})`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : '无法连接到服务端校验口令',
+    };
+  }
 }
 
 export async function forgePlugin(req: ForgePluginRequest): Promise<ForgePluginResponse> {
@@ -827,12 +1057,13 @@ async function streamSseEndpoint(
 
   let res: Response;
   try {
+    const headers = withAuthHeaders({
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    });
     res = await fetch(`${API_BASE}${path}`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream',
-      },
+      headers,
       body: JSON.stringify(body),
       signal,
     });
@@ -842,6 +1073,22 @@ async function streamSseEndpoint(
   }
 
   if (signal?.aborted) return;
+
+  if (res.status === 401) {
+    const errText = await res.text().catch(() => '');
+    let message = '需要远程访问口令';
+    if (errText) {
+      try {
+        const parsed = JSON.parse(errText) as { error?: string; message?: string };
+        message = parsed.error ?? parsed.message ?? message;
+      } catch {
+        message = errText;
+      }
+    }
+    notifyAuthRequired(message);
+    handlers.onError?.({ message });
+    return;
+  }
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');

@@ -6,27 +6,29 @@ Repository: https://github.com/DiorsYou/MarkLoop
 License: MIT
 
 ## Summary
-MarkLoop (圈圈划划) is a local-first study workspace where notebooks, cards, plans, sticky notes, and indexed references are stored locally on disk. Users bring their own model API keys (BYOK) and study from Markdown cards, interactive HTML widgets, local videos with subtitles, linked local files/folders, and imported web/GitHub snapshots.
+MarkLoop (圈圈划划) is a local-first study workspace where notebooks, cards, plans, sticky notes, and indexed references are stored locally on disk. Users bring their own model API keys (BYOK) and study from Markdown cards, interactive HTML widgets, local videos or captured course windows, linked local multimedia/book folders, and imported web/GitHub snapshots.
 
 ## Core Capabilities
-- **Local-First Storage & LAN Access**: Data is persisted in a local `vault/` directory (or `<exeDir>/MarkLoopData/vault` in desktop portable mode); a local QR code allows mobile browsers on the same Wi-Fi network to connect on port `3456`.
+- **Local-First Storage & Protected Remote Access**: Data is persisted in a local `vault/` directory (or `<exeDir>/MarkLoopData/vault` in desktop portable mode). Mobile browsers can connect over local Wi-Fi via QR code on port `3456`, or through a reverse proxy / tunnel (e.g. Cloudflare Tunnel) protected by a remote access token (`Authorization: Bearer` / `X-MarkLoop-Token`).
 - **Resizable 3-Column Workbench & Card Grid**: Reading/interactive pane, AI chat pane, and a flexible card grid supporting `1x1`, `2x1`, `1x2`, `2x2` footprints, `R` key rotation while dragging, card pin locks, drag-to-reorder, and 2D grid auto-packing.
-- **Multi-Source Reference Library**: Zero-copy mounting of local files and folders (`PDF`, `EPUB`, `DOCX`, `XLSX`, `CSV`, `HTML`, `MD`, `SRT`, `MP4`) with incremental `toc`, `search`, and `chunk` reading; SSRF-safe offline import for webpages, `llms.txt`, and GitHub repositories; hybrid SQLite FTS5 / BM25 cross-source search (`search_library`); per-source enable/disable toggles and strict reference-grounded answers with inline `[n: source · location]` citations.
-- **Transparent & Interruptible AI Study Assistant**: Mid-stream abort (`Esc`) and interrupt-and-steer (`Enter`), pluggable `/` slash commands (`SkillRegistry` + custom `vault/skills/*.md`), `@` mentions (`@card`, `@reference`, `@sticky`), 16 audited workspace tools (`ToolRegistry`), and an X-Ray panel showing token budget, prefix cache stability, and tool traces.
+- **Multimedia & Multi-Source Reference Library**: Zero-copy mounting of local files and folders (`PDF`, `EPUB`, `DOCX`, `XLSX`, `CSV`, `HTML`, `MD`, `SRT`, `PNG`, `JPG`, `GIF`, `WEBP`, `MP3`, `WAV`, `M4A`, `MP4`, `AVI`, `MKV`, `MOV`, `WEBM`) with incremental `toc`, `search`, `chunk`, and image/media inspection; SSRF-safe offline import for webpages, `llms.txt`, and GitHub repositories; hybrid SQLite FTS5 / BM25 cross-source search (`search_library`); per-source toggles and strict reference-grounded answers with inline `[n: source · location]` citations.
+- **Course Window Capture & Optional Transcription**: Local video playback with `.srt`/`.vtt` notes or Electron desktop window/screen capture with loopback audio, canvas frame-change auto-notes, and optional Whisper speech-to-text (`POST /api/media/transcribe`).
+- **Transparent AI Study Assistant & Approval-Gated Custom Tools**: Mid-stream abort (`Esc`) and interrupt-and-steer (`Enter`), pluggable `/` slash commands (`SkillRegistry` + custom `vault/skills/*.md`), `@` mentions (`@card`, `@reference`, `@sticky`), audited workspace tools (`ToolRegistry`), approval-gated custom Python tools persisted in `vault/tools/` and executed in an env-stripped subprocess (no API keys), and an X-Ray panel showing token budget, prefix cache stability, and tool traces.
 - **Model Capability Detection**: Queries `/v1/models` to detect context window limits and native multimodal vision input across DeepSeek, OpenAI-compatible gateways, OpenAI, Anthropic Claude, Google Gemini, and local Ollama.
 - **Sticky Notes & Spaced Repetition**: Daily checklist, FSRS spaced repetition scheduling, and 3-level sticky notes (pinned list with portal links, workbench drawer, and always-on-top floating desktop windows).
 
 ## Architecture Overview
-- `packages/shared/src/index.ts`: Shared TypeScript contracts (`KnowledgePluginManifest`, `KnowledgeCard`, `LearningSkillDefinition`, `ModelCapabilityInfo`, `SourceCitation`, `DesktopBridge`).
-- `apps/server/src/vault/store.ts`: File-based `VaultStore`, FSRS scheduling, zero-copy linked references, web snapshots, and source toggles.
-- `apps/server/src/harness/tools.ts`: `ToolRegistry` (16 audited workspace tools).
+- `packages/shared/src/index.ts`: Shared TypeScript contracts (`KnowledgePluginManifest`, `KnowledgeCard`, `LearningSkillDefinition`, `ModelCapabilityInfo`, `SourceCitation`, `CustomToolDefinition`, `DesktopBridge`).
+- `apps/server/src/vault/store.ts`: File-based `VaultStore`, FSRS scheduling, zero-copy linked references, web snapshots, source toggles, remote access token & `vault/tools/` persistence.
+- `apps/server/src/harness/tools.ts` & `custom-tools.ts`: `ToolRegistry`, static code safety scanner, approval queue, and env-stripped Python tool runner.
 - `apps/server/src/harness/skills.ts`: `SkillRegistry` (9 built-in commands + dynamic `vault/skills/*.md` loader).
-- `apps/server/src/harness/reference-extractor.ts` & `extract_file.py`: Pluggable file extraction (`toc`, `search`, `chunk`).
+- `apps/server/src/harness/reference-extractor.ts` & `extract_file.py`: Pluggable document and multimedia extraction (`toc`, `search`, `chunk`, image/media metadata).
+- `apps/server/src/harness/media-transcriber.ts`: Audio/video speech-to-text via OpenAI-compatible Whisper endpoint or local Whisper CLI.
 - `apps/server/src/harness/library-index.ts`: Hybrid SQLite FTS5 + BM25 cross-source index.
 - `apps/server/src/harness/web-ingestor.ts`: SSRF-guarded URL / `llms.txt` / GitHub snapshot importer.
 - `apps/server/src/llm/router.ts`: Multi-provider BYOK model router and capability resolver.
 - `apps/web/src/components/workbench/renderers.ts`: Card renderer registry (`markdown`, `interactive-html`, `video-companion`).
-- `apps/desktop/main.cjs`: Electron desktop wrapper with in-process server, native file/folder pickers, portable data mode, and floating sticky windows.
+- `apps/desktop/main.cjs`: Electron desktop wrapper with in-process server, native file/folder pickers, desktop window capture, portable data mode, and floating sticky windows.
 
 ## Common Commands
 - `npm install` — Install workspace dependencies

@@ -576,7 +576,7 @@ export function StudyWorkbench() {
               {/* Pane 3: Asymmetric Comic-Panel Bento Card Wall */}
               <aside
                 style={{ flex: `${splits.bentoPct} 1 0%`, minWidth: '240px' }}
-                className="flex flex-col min-h-0 min-w-0 overflow-hidden"
+                className="flex flex-col min-h-0 min-w-0 pr-1 pb-1"
               >
                 <BentoCardWall
                   plugin={activePlugin}
@@ -693,7 +693,7 @@ export function StudyWorkbench() {
 
         {/* Screen A: 2-Column Bento Card Wall */}
         {mobileView === 'wall' ? (
-          <div className="flex-1 min-h-0 overflow-hidden">
+          <div className="flex-1 min-h-0 flex flex-col pr-1 pb-1">
             <BentoCardWall
               plugin={activePlugin}
               activeCardId={activeCard?.id ?? null}

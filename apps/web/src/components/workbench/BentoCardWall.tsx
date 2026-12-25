@@ -75,7 +75,27 @@ interface BentoCardWallProps {
 }
 
 const REFERENCE_ACCEPT =
-  '.pdf,.docx,.xlsx,.csv,.epub,.html,.htm,.md,.txt,.srt,.json';
+  '.pdf,.docx,.xlsx,.csv,.epub,.html,.htm,.md,.txt,.srt,.vtt,.json,.png,.jpg,.jpeg,.webp,.gif,.mp3,.wav,.m4a,.ogg,.flac,.mp4,.avi,.mkv,.mov,.webm';
+
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+const AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.ogg', '.flac']);
+const VIDEO_EXTS = new Set(['.mp4', '.avi', '.mkv', '.mov', '.webm']);
+
+function getMediaSourceBadge(ref: ReferenceFileItem): { label: string; fill: string } | null {
+  const rawName = (ref.ext || ref.name || ref.filename || '').toLowerCase();
+  const dotIdx = rawName.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? rawName.slice(dotIdx) : '';
+  if (IMAGE_EXTS.has(ext)) {
+    return { label: '[图片]', fill: 'fill-mint' };
+  }
+  if (AUDIO_EXTS.has(ext)) {
+    return { label: '[音频]', fill: 'fill-lilac' };
+  }
+  if (VIDEO_EXTS.has(ext)) {
+    return { label: '[视频]', fill: 'fill-coral' };
+  }
+  return null;
+}
 
 function notifyRefsChanged(pluginId: string): void {
   if (typeof window === 'undefined') return;
@@ -285,7 +305,7 @@ function BentoCardTile({
           onSelect();
         }
       }}
-      className={`${spanClasses} ink-card fill-${card.accent} p-2 flex flex-col justify-between gap-1.5 text-left select-none relative group transition-all cursor-grab active:cursor-grabbing overflow-hidden ${
+      className={`${spanClasses} ink-card fill-${card.accent} p-2 flex flex-col justify-between gap-1.5 text-left select-none relative hover:z-10 group cursor-grab active:cursor-grabbing ${
         isDragging ? 'opacity-30 border-dashed scale-[0.98]' : ''
       } ${
         showSwapOverlay
@@ -1195,7 +1215,7 @@ export function BentoCardWall({
                 type="button"
                 disabled={uploadingRef}
                 onClick={() => refFileInputRef.current?.click()}
-                title="上传 PDF / Word / Excel / EPUB / HTML / Markdown / 字幕等参考资料"
+                title="上传 PDF / Word / Excel / EPUB / HTML / 图片 / 音频 / 视频等参考资料"
                 className="ink-btn fill-sky px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
               >
                 <Paperclip className="w-3 h-3 shrink-0" />
@@ -1807,6 +1827,7 @@ export function BentoCardWall({
                   const refName = ref.name || ref.filename;
                   const isEnabled = ref.enabled !== false;
                   const webBadge = getWebSourceBadge(ref);
+                  const mediaBadge = getMediaSourceBadge(ref);
                   return (
                     <label
                       key={ref.id}
@@ -1838,6 +1859,13 @@ export function BentoCardWall({
                       </span>
 
                       <span className="flex items-center gap-1 shrink-0">
+                        {mediaBadge && (
+                          <span
+                            className={`px-1 py-0.5 rounded border border-current/55 text-[9px] font-black leading-none ${mediaBadge.fill}`}
+                          >
+                            {mediaBadge.label}
+                          </span>
+                        )}
                         {webBadge ? (
                           <span
                             className={`px-1 py-0.5 rounded border border-current/55 text-[9px] font-black leading-none ${webBadge.fill}`}
@@ -1898,7 +1926,7 @@ export function BentoCardWall({
             'radial-gradient(var(--dot-color) 1.2px, transparent 1.2px)',
           backgroundSize: '16px 16px',
         }}
-        className="@container flex-1 overflow-y-auto ink-scroll rounded-xl border-2 border-dashed border-current/25 p-2 min-h-0"
+        className="@container flex-1 overflow-y-auto ink-scroll rounded-xl border-2 border-dashed border-current/25 pt-3 pl-3 pr-3.5 pb-3.5 min-h-0"
       >
         {sortedCards.length === 0 ? (
           <div className="ink-box fill-paper p-6 text-center space-y-2">
@@ -1913,7 +1941,7 @@ export function BentoCardWall({
           </div>
         ) : (
           <div
-            className={`grid gap-2 grid-flow-dense ${
+            className={`grid gap-2.5 grid-flow-dense ${
               mobileLayout
                 ? 'grid-cols-2 auto-rows-[116px]'
                 : 'grid-cols-2 @[380px]:grid-cols-3 auto-rows-[124px]'

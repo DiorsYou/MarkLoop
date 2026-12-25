@@ -54,6 +54,7 @@ export interface ExtractedReferenceResult {
   hasMore: boolean;
   nextOffset: number | null;
   text: string;
+  mediaMeta?: Record<string, unknown>;
   hint?: string;
   error?: string;
 }
@@ -125,6 +126,7 @@ function normalizeResult(
     hasMore: Boolean(raw.hasMore),
     nextOffset: raw.nextOffset ?? null,
     text: typeof raw.text === 'string' ? raw.text : '',
+    ...(raw.mediaMeta !== undefined ? { mediaMeta: raw.mediaMeta } : {}),
     ...(raw.hint !== undefined ? { hint: raw.hint } : {}),
     ...(raw.error !== undefined ? { error: raw.error } : {}),
   };
@@ -146,6 +148,21 @@ export const pythonUniversalExtractor: FileExtractorProvider = {
     '.txt',
     '.srt',
     '.vtt',
+    '.png',
+    '.jpg',
+    '.jpeg',
+    '.webp',
+    '.gif',
+    '.mp3',
+    '.wav',
+    '.m4a',
+    '.ogg',
+    '.flac',
+    '.mp4',
+    '.avi',
+    '.mkv',
+    '.mov',
+    '.webm',
     '*',
   ],
   priority: 100,

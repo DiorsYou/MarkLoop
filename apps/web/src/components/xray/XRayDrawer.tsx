@@ -16,6 +16,8 @@ function traceMeta(type: HarnessTraceEvent['type']): { label: string; fill: stri
       return { label: 'TOOL CALL', fill: 'fill-lilac' };
     case 'permission_gate':
       return { label: 'GATE', fill: 'fill-coral' };
+    case 'tool_proposal':
+      return { label: 'PROPOSAL', fill: 'fill-cream' };
     case 'tool_result':
       return { label: 'TOOL OK', fill: 'fill-mint' };
     case 'vision_bridge':

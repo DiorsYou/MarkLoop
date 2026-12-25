@@ -6,6 +6,7 @@ import type {
   CardRenderKind,
   ChatMessage,
   ContextBudgetSnapshot,
+  CustomToolDefinition,
   ExtractCardsRequest,
   ExtractCardsResponse,
   ForgePluginRequest,
@@ -14,6 +15,7 @@ import type {
   KnowledgePluginWithCards,
   LearningSkillDefinition,
   OSCommandRequest,
+  PendingToolProposal,
   PublicSettings,
   StickyNote,
   StudyPlanItem,
@@ -21,7 +23,7 @@ import type {
 import * as api from '../lib/api';
 
 type ThemeMode = 'sketch-light' | 'chalk-dark';
-type SettingsTab = 'api' | 'mobile';
+type SettingsTab = 'api' | 'mobile' | 'tools';
 
 export interface ToolActivityItem {
   id: string;
@@ -217,7 +219,68 @@ function applyTraceToToolActivities(
       },
     ];
   }
+  if (trace.type === 'tool_proposal') {
+    const name = extractToolName(trace);
+    return [
+      ...current,
+      {
+        id: trace.id,
+        name,
+        status: 'running',
+        summary: trace.summary,
+      },
+    ];
+  }
   return current;
+}
+
+function extractToolProposalFromTrace(
+  trace: HarnessTraceEvent,
+): PendingToolProposal | null {
+  if (trace.type !== 'tool_proposal' || !trace.detail || typeof trace.detail !== 'object') {
+    return null;
+  }
+  const raw =
+    trace.detail.proposal && typeof trace.detail.proposal === 'object'
+      ? (trace.detail.proposal as Record<string, unknown>)
+      : (trace.detail as Record<string, unknown>);
+  if (typeof raw.proposalId !== 'string' || typeof raw.name !== 'string') {
+    return null;
+  }
+  return {
+    proposalId: raw.proposalId,
+    name: raw.name,
+    description: typeof raw.description === 'string' ? raw.description : '',
+    parametersSchema:
+      raw.parametersSchema && typeof raw.parametersSchema === 'object'
+        ? (raw.parametersSchema as Record<string, unknown>)
+        : {},
+    scriptCode: typeof raw.scriptCode === 'string' ? raw.scriptCode : '',
+    allowedPaths: Array.isArray(raw.allowedPaths)
+      ? raw.allowedPaths.filter((p): p is string => typeof p === 'string')
+      : undefined,
+    safetyWarnings: Array.isArray(raw.safetyWarnings)
+      ? raw.safetyWarnings.filter((w): w is string => typeof w === 'string')
+      : [],
+    sampleArgs:
+      raw.sampleArgs && typeof raw.sampleArgs === 'object'
+        ? (raw.sampleArgs as Record<string, unknown>)
+        : undefined,
+    createdAt:
+      typeof raw.createdAt === 'string' ? raw.createdAt : trace.timestamp,
+  };
+}
+
+function upsertPendingProposal(
+  list: PendingToolProposal[],
+  proposal: PendingToolProposal | null,
+): PendingToolProposal[] {
+  if (!proposal) return list;
+  const exists = list.some((p) => p.proposalId === proposal.proposalId);
+  if (exists) {
+    return list.map((p) => (p.proposalId === proposal.proposalId ? proposal : p));
+  }
+  return [proposal, ...list];
 }
 
 function extractCreatedTargetFromPatch(
@@ -349,6 +412,8 @@ export interface OSStoreState {
   activeToolActivities: ToolActivityItem[];
   osCommandState: OSCommandState;
   skills: LearningSkillDefinition[];
+  customTools: CustomToolDefinition[];
+  pendingToolProposals: PendingToolProposal[];
   widgetTelemetry: Record<string, Record<string, unknown>>;
   traces: HarnessTraceEvent[];
   contextBudget: ContextBudgetSnapshot | null;
@@ -436,6 +501,14 @@ export interface OSStoreState {
   setSettingsTab: (tab: SettingsTab) => void;
   setForgeOpen: (v: boolean) => void;
   saveSettings: (patch: Record<string, unknown>) => Promise<void>;
+  refreshCustomTools: () => Promise<void>;
+  approveToolProposal: (
+    proposalId: string,
+    opts?: { runSample?: boolean; scriptCode?: string },
+  ) => Promise<api.ApproveCustomToolResponse | null>;
+  rejectToolProposal: (proposalId: string) => Promise<void>;
+  toggleCustomTool: (id: string, enabled: boolean) => Promise<void>;
+  removeCustomTool: (id: string) => Promise<void>;
   clearCardChat: (cardId: string) => Promise<void>;
   clearError: () => void;
 }
@@ -457,6 +530,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   activeToolActivities: [],
   osCommandState: INITIAL_OS_COMMAND_STATE,
   skills: DEFAULT_SKILLS,
+  customTools: [],
+  pendingToolProposals: [],
   widgetTelemetry: {},
   traces: [],
   contextBudget: null,
@@ -469,12 +544,13 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   bootstrap: async () => {
     set({ loading: true, error: null });
     try {
-      const [plugins, plans, stickies, settings, fetchedSkills] = await Promise.all([
+      const [plugins, plans, stickies, settings, fetchedSkills, customToolsData] = await Promise.all([
         api.fetchPlugins(),
         api.fetchPlans(),
         api.fetchStickies(),
         api.fetchSettings(),
         api.fetchSkills().catch(() => DEFAULT_SKILLS),
+        api.listCustomTools().catch(() => ({ tools: [], proposals: [] })),
       ]);
       const theme: ThemeMode =
         settings?.theme === 'chalk-dark' ? 'chalk-dark' : 'sketch-light';
@@ -485,6 +561,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         stickies: sortStickies(stickies),
         settings,
         skills: fetchedSkills.length > 0 ? fetchedSkills : DEFAULT_SKILLS,
+        customTools: customToolsData.tools,
+        pendingToolProposals: customToolsData.proposals,
         theme,
         loading: false,
         error: null,
@@ -693,8 +771,10 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         {
           onTrace: (trace) => {
             if (myGen !== activeOSGeneration) return;
+            const proposal = extractToolProposalFromTrace(trace);
             set((s) => ({
               traces: [...s.traces, trace].slice(-120),
+              pendingToolProposals: upsertPendingProposal(s.pendingToolProposals, proposal),
               osCommandState: {
                 ...s.osCommandState,
                 toolActivities: applyTraceToToolActivities(
@@ -939,77 +1019,15 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         {
           onTrace: (trace) => {
             if (myGen !== activeStreamGeneration) return;
-            set((s) => {
-              let nextActivities = s.activeToolActivities;
-              if (trace.type === 'tool_call') {
-                const name = extractToolName(trace);
-                nextActivities = [
-                  ...s.activeToolActivities,
-                  {
-                    id: trace.id,
-                    name,
-                    status: 'running',
-                    summary: trace.summary,
-                  },
-                ];
-              } else if (trace.type === 'tool_result') {
-                const name = extractToolName(trace);
-                const failed =
-                  trace.detail?.ok === false ||
-                  (typeof trace.detail?.error === 'string' && trace.detail.error.length > 0);
-                const nextStatus: 'ok' | 'error' = failed ? 'error' : 'ok';
-
-                let matchIdx = -1;
-                for (let i = s.activeToolActivities.length - 1; i >= 0; i -= 1) {
-                  const item = s.activeToolActivities[i];
-                  if (item.status === 'running' && item.name === name) {
-                    matchIdx = i;
-                    break;
-                  }
-                }
-                if (matchIdx === -1) {
-                  for (let i = s.activeToolActivities.length - 1; i >= 0; i -= 1) {
-                    if (s.activeToolActivities[i].status === 'running') {
-                      matchIdx = i;
-                      break;
-                    }
-                  }
-                }
-
-                if (matchIdx >= 0) {
-                  nextActivities = s.activeToolActivities.map((item, idx) =>
-                    idx === matchIdx
-                      ? { ...item, status: nextStatus, summary: trace.summary }
-                      : item,
-                  );
-                } else {
-                  nextActivities = [
-                    ...s.activeToolActivities,
-                    {
-                      id: trace.id,
-                      name,
-                      status: nextStatus,
-                      summary: trace.summary,
-                    },
-                  ];
-                }
-              } else if (trace.type === 'vision_bridge') {
-                nextActivities = [
-                  ...s.activeToolActivities,
-                  {
-                    id: trace.id,
-                    name: 'vision_bridge',
-                    status: 'ok',
-                    summary: trace.summary,
-                  },
-                ];
-              }
-
-              return {
-                traces: [...s.traces, trace].slice(-120),
-                activeToolActivities: nextActivities,
-              };
-            });
+            const proposal = extractToolProposalFromTrace(trace);
+            set((s) => ({
+              traces: [...s.traces, trace].slice(-120),
+              pendingToolProposals: upsertPendingProposal(s.pendingToolProposals, proposal),
+              activeToolActivities: applyTraceToToolActivities(
+                s.activeToolActivities,
+                trace,
+              ),
+            }));
           },
           onBudget: (budget) => {
             if (myGen !== activeStreamGeneration) return;
@@ -1526,6 +1544,81 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       const msg = err instanceof Error ? err.message : '保存配置失败';
       set({ error: msg });
       throw err;
+    }
+  },
+
+  refreshCustomTools: async () => {
+    try {
+      const res = await api.listCustomTools();
+      set({
+        customTools: res.tools,
+        pendingToolProposals: res.proposals,
+      });
+    } catch {
+      // Ignore transient refresh failures
+    }
+  },
+
+  approveToolProposal: async (proposalId, opts) => {
+    set({ error: null });
+    try {
+      const res = await api.approveCustomToolProposal(proposalId, opts);
+      set((s) => ({
+        pendingToolProposals: s.pendingToolProposals.filter(
+          (p) => p.proposalId !== proposalId,
+        ),
+        customTools: [
+          res.tool,
+          ...s.customTools.filter((t) => t.id !== res.tool.id),
+        ],
+      }));
+      return res;
+    } catch (err) {
+      set({
+        error: err instanceof Error ? err.message : '批准并运行自定义工具失败',
+      });
+      return null;
+    }
+  },
+
+  rejectToolProposal: async (proposalId) => {
+    set((s) => ({
+      pendingToolProposals: s.pendingToolProposals.filter(
+        (p) => p.proposalId !== proposalId,
+      ),
+    }));
+    try {
+      await api.rejectCustomToolProposal(proposalId);
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : '拒绝工具提议失败' });
+      await get().refreshCustomTools();
+    }
+  },
+
+  toggleCustomTool: async (id, enabled) => {
+    set((s) => ({
+      customTools: s.customTools.map((t) => (t.id === id ? { ...t, enabled } : t)),
+    }));
+    try {
+      const updated = await api.updateCustomTool(id, { enabled });
+      set((s) => ({
+        customTools: s.customTools.map((t) => (t.id === id ? updated : t)),
+      }));
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : '更新工具启用状态失败' });
+      await get().refreshCustomTools();
+    }
+  },
+
+  removeCustomTool: async (id) => {
+    set((s) => ({
+      customTools: s.customTools.filter((t) => t.id !== id),
+    }));
+    try {
+      await api.deleteCustomTool(id);
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : '删除本地工具失败' });
+      await get().refreshCustomTools();
     }
   },
 

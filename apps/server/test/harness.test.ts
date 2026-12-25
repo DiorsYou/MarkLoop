@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -46,6 +47,14 @@ import {
 import {
   LibraryIndex,
 } from '../src/harness/library-index.js';
+import {
+  PendingProposalStore,
+  pendingProposalStore,
+  scanCustomToolCode,
+} from '../src/harness/custom-tools.js';
+import {
+  transcribeMedia,
+} from '../src/harness/media-transcriber.js';
 import {
   ingestWebSource,
   validatePublicHttpUrl,
@@ -618,10 +627,19 @@ describe('AgentLoop, ToolRegistry, Forger, Chunk Notes & Hono API Integration', 
   const savedEnv: Record<string, string | undefined> = {};
 
   beforeEach(async () => {
-    for (const key of ['DEEPSEEK_API_KEY', 'VISION_API_KEY', 'oc_api', 'OC_API']) {
+    for (const key of [
+      'DEEPSEEK_API_KEY',
+      'VISION_API_KEY',
+      'TRANSCRIPTION_API_KEY',
+      'MARKLOOP_REMOTE_TOKEN',
+      'MARKLOOP_PUBLIC_URL',
+      'oc_api',
+      'OC_API',
+    ]) {
       savedEnv[key] = process.env[key];
       delete process.env[key];
     }
+    pendingProposalStore.clear();
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'learning-os-harness-'));
     store = createVaultStore(tmpDir);
     await store.init();
@@ -1783,5 +1801,437 @@ describe('AgentLoop, ToolRegistry, Forger, Chunk Notes & Hono API Integration', 
       emptyStore.close();
       fs.rmSync(emptyVaultDir, { recursive: true, force: true });
     }
+  });
+
+  it('extracts image & audio/video metadata and serves bounded image preview endpoint', async () => {
+    // Build a spec-compliant 64x32 RGB PNG (passes both Pillow and pure-Python binary parser)
+    const crc32 = (buf: Buffer): number => {
+      let crc = 0xffffffff;
+      for (let i = 0; i < buf.length; i++) {
+        crc ^= buf[i];
+        for (let b = 0; b < 8; b++) {
+          crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+        }
+      }
+      return (crc ^ 0xffffffff) >>> 0;
+    };
+    const makePngChunk = (type: string, data: Buffer): Buffer => {
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(data.length, 0);
+      const typeBuf = Buffer.from(type, 'ascii');
+      const crcBuf = Buffer.alloc(4);
+      crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+      return Buffer.concat([len, typeBuf, data, crcBuf]);
+    };
+    const width = 64;
+    const height = 32;
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(width, 0);
+    ihdr.writeUInt32BE(height, 4);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 2; // RGB
+    const rawScanlines = Buffer.alloc(height * (1 + width * 3), 0x80);
+    for (let y = 0; y < height; y++) {
+      rawScanlines[y * (1 + width * 3)] = 0; // filter byte = None
+    }
+    const pngBuf = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      makePngChunk('IHDR', ihdr),
+      makePngChunk('IDAT', zlib.deflateSync(rawScanlines)),
+      makePngChunk('IEND', Buffer.alloc(0)),
+    ]);
+
+    const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'markloop-media-'));
+    try {
+      const pngPath = path.join(mediaDir, 'diagram.png');
+      const mp3Path = path.join(mediaDir, 'lecture-clip.mp3');
+      fs.writeFileSync(pngPath, pngBuf);
+      fs.writeFileSync(mp3Path, Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00sample-audio', 'latin1'));
+
+      const imgRes = await extractReferenceFile(pngPath, { mode: 'toc' });
+      expect(imgRes.ok).toBe(true);
+      expect(imgRes.mediaMeta?.mediaKind).toBe('image');
+      expect(imgRes.mediaMeta?.format).toBe('PNG');
+      expect(imgRes.mediaMeta?.width).toBe(64);
+      expect(imgRes.mediaMeta?.height).toBe(32);
+
+      const audioRes = await extractReferenceFile(mp3Path, { mode: 'toc' });
+      expect(audioRes.ok).toBe(true);
+      expect(audioRes.mediaMeta?.mediaKind).toBe('audio');
+      expect(typeof audioRes.mediaMeta?.hasFfmpeg).toBe('boolean');
+
+      // Upload PNG to plugin and verify GET /api/plugins/:id/references/:name/preview
+      const plugin = store.listPlugins()[0];
+      store.saveReferenceFile(plugin.id, 'diagram.png', pngBuf);
+
+      const app = createApp(store);
+      const previewRes = await app.request(
+        `/api/plugins/${plugin.id}/references/diagram.png/preview`,
+      );
+      expect(previewRes.status).toBe(200);
+      const previewJson = (await previewRes.json()) as {
+        ok: boolean;
+        mimeType: string;
+        sizeBytes: number;
+        dataUrl: string;
+      };
+      expect(previewJson.ok).toBe(true);
+      expect(previewJson.mimeType).toBe('image/png');
+      expect(previewJson.sizeBytes).toBe(pngBuf.byteLength);
+      expect(previewJson.dataUrl.startsWith('data:image/png;base64,')).toBe(true);
+
+      // Raw binary preview mode
+      const rawPreview = await app.request(
+        `/api/plugins/${plugin.id}/references/diagram.png/preview?raw=1`,
+      );
+      expect(rawPreview.status).toBe(200);
+      expect(rawPreview.headers.get('content-type')).toBe('image/png');
+    } finally {
+      fs.rmSync(mediaDir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it('transcribes audio chunks via OpenAI-compatible Whisper API with timestamp offset and reports clear disabled notice', async () => {
+    // 1. Disabled by default -> clean notice via HTTP route
+    const app = createApp(store);
+    const disabledRes = await app.request('/api/media/transcribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        audioBase64: Buffer.from('fake-webm-audio').toString('base64'),
+        filename: 'chunk.webm',
+      }),
+    });
+    expect(disabledRes.status).toBe(200);
+    const disabledJson = (await disabledRes.json()) as { ok: boolean; error?: string };
+    expect(disabledJson.ok).toBe(false);
+    expect(disabledJson.error).toContain('尚未启用');
+
+    // 2. Enabled openai-compatible provider with mocked fetchImpl & timestampOffsetSec
+    store.updateSettings({
+      transcription: {
+        enabled: true,
+        provider: 'openai-compatible',
+        apiKey: 'sk-whisper-test-key',
+        baseUrl: 'https://whisper.example.test/v1',
+        model: 'whisper-1',
+      },
+    });
+
+    let seenUrl = '';
+    let seenAuth = '';
+    const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      seenUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const hdrs = init?.headers as Record<string, string> | undefined;
+      seenAuth = hdrs?.Authorization || hdrs?.authorization || '';
+      return new Response(
+        JSON.stringify({
+          text: '今天讲解上下文缓存与工具审批机制。',
+          segments: [
+            { start: 2.5, end: 8.0, text: '今天讲解上下文缓存' },
+            { start: 8.5, end: 15.2, text: '与工具审批机制。' },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const result = await transcribeMedia(store, {
+      audioBuffer: Buffer.from('fake-audio-bytes'),
+      filename: 'lecture.webm',
+      mimeType: 'audio/webm',
+      timestampOffsetSec: 120,
+      language: 'zh',
+      fetchImpl: mockFetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(seenUrl).toBe('https://whisper.example.test/v1/audio/transcriptions');
+    expect(seenAuth).toBe('Bearer sk-whisper-test-key');
+    expect(result.text).toContain('上下文缓存');
+    expect(result.segments.length).toBe(2);
+    expect(result.segments[0].startSec).toBe(123);
+    expect(result.segments[0].endSec).toBe(128);
+    expect(result.segments[1].startSec).toBe(129);
+  });
+
+  it('enforces Tier-2 custom tool proposal -> approval -> env-stripped sandbox execution & dynamic ToolRegistry binding', async () => {
+    // 1. Static safety scanner flags risky constructs
+    const riskyWarnings = scanCustomToolCode(`
+import os, subprocess, shutil, requests
+eval("1+1")
+shutil.rmtree("/tmp/demo")
+token = os.environ.get("oc_api")
+`);
+    expect(riskyWarnings.length).toBeGreaterThanOrEqual(4);
+
+    const plugin = store.listPlugins()[0];
+    const card = plugin.cards[0];
+    const traces: Array<Omit<HarnessTraceEvent, 'id' | 'timestamp'>> = [];
+    const registry = createDefaultToolRegistry();
+    const tools = createHarnessTools(
+      {
+        store,
+        settings: store.getSettings(),
+        pluginId: plugin.id,
+        cardId: card.id,
+        proposalStore: pendingProposalStore,
+        emitTrace: (t) => {
+          traces.push(t);
+        },
+        emitStatePatch: () => {},
+      },
+      registry,
+    );
+
+    const sampleScript = [
+      'import json, os, sys',
+      'data = json.loads(sys.stdin.read() or "{}")',
+      'print(json.dumps({',
+      '  "echo": data.get("msg"),',
+      '  "oc_api": os.environ.get("oc_api"),',
+      '  "deepseek": os.environ.get("DEEPSEEK_API_KEY"),',
+      '  "remote": os.environ.get("MARKLOOP_REMOTE_TOKEN"),',
+      '}, ensure_ascii=False))',
+    ].join('\n');
+
+    // 2. Propose custom tool -> queues proposal + emits tool_proposal trace, NEVER executes or persists yet!
+    const propRes = (await tools.propose_custom_tool.execute!(
+      {
+        name: 'echo_env_check',
+        description: '回显输入并验证沙箱已剥离敏感环境变量',
+        parametersSchema: {
+          type: 'object',
+          properties: { msg: { type: 'string' } },
+          required: ['msg'],
+        },
+        scriptCode: sampleScript,
+        sampleArgs: { msg: 'hello-markloop' },
+      },
+      { toolCallId: 'ct-prop-1', messages: [] },
+    )) as { ok: boolean; status: string; proposalId: string; safetyWarnings: string[] };
+
+    expect(propRes.ok).toBe(true);
+    expect(propRes.status).toBe('awaiting_user_approval');
+    expect(propRes.safetyWarnings.length).toBeGreaterThanOrEqual(1); // os.environ warning
+    expect(traces.some((t) => t.type === 'tool_proposal')).toBe(true);
+    expect(store.listCustomTools()).toHaveLength(0);
+    expect(pendingProposalStore.list()).toHaveLength(1);
+
+    // 3. Approve via HTTP API while injecting dummy secrets into process.env -> MUST be stripped in Python!
+    const app = createApp(store);
+    const listBefore = (await (await app.request('/api/tools/custom')).json()) as {
+      tools: unknown[];
+      proposals: Array<{ proposalId: string }>;
+    };
+    expect(listBefore.tools).toHaveLength(0);
+    expect(listBefore.proposals).toHaveLength(1);
+
+    process.env.oc_api = 'secret-oc-never-leak';
+    process.env.DEEPSEEK_API_KEY = 'secret-ds-never-leak';
+    process.env.MARKLOOP_REMOTE_TOKEN = 'secret-token-never-leak';
+    try {
+      const approveRes = await app.request(
+        `/api/tools/custom/proposals/${propRes.proposalId}/approve`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ runSample: true }),
+        },
+      );
+      expect(approveRes.status).toBe(201);
+      const approveJson = (await approveRes.json()) as {
+        tool: { id: string; name: string; enabled: boolean };
+        runResult: {
+          ok: boolean;
+          parsed: { echo: string; oc_api: unknown; deepseek: unknown; remote: unknown };
+        };
+      };
+      expect(approveJson.tool.name).toBe('echo_env_check');
+      expect(approveJson.tool.enabled).toBe(true);
+      expect(approveJson.runResult.ok).toBe(true);
+      expect(approveJson.runResult.parsed.echo).toBe('hello-markloop');
+      expect(approveJson.runResult.parsed.oc_api).toBeNull();
+      expect(approveJson.runResult.parsed.deepseek).toBeNull();
+      expect(approveJson.runResult.parsed.remote).toBeNull();
+
+      // 4. Approved tool is dynamically exposed in ToolRegistry.toAiSdkTools(ctx) and executes cleanly
+      const dynTools = createHarnessTools(
+        {
+          store,
+          settings: store.getSettings(),
+          pluginId: plugin.id,
+          cardId: card.id,
+          emitTrace: () => {},
+          emitStatePatch: () => {},
+        },
+        registry,
+      );
+      expect(dynTools.echo_env_check).toBeDefined();
+      const dynRes = (await dynTools.echo_env_check.execute!(
+        { msg: 'roundtrip-ok' },
+        { toolCallId: 'ct-run-1', messages: [] },
+      )) as { ok: boolean; result: { echo: string; oc_api: unknown } };
+      expect(dynRes.ok).toBe(true);
+      expect(dynRes.result.echo).toBe('roundtrip-ok');
+      expect(dynRes.result.oc_api).toBeNull();
+
+      // 5. Disable via PATCH -> omitted from ToolRegistry.toAiSdkTools(ctx)
+      const patchRes = await app.request(`/api/tools/custom/${approveJson.tool.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: false }),
+      });
+      expect(patchRes.status).toBe(200);
+      const dynAfterDisable = createHarnessTools(
+        {
+          store,
+          settings: store.getSettings(),
+          pluginId: plugin.id,
+          cardId: card.id,
+          emitTrace: () => {},
+          emitStatePatch: () => {},
+        },
+        registry,
+      );
+      expect(dynAfterDisable.echo_env_check).toBeUndefined();
+
+      // 6. Delete via DELETE
+      const delRes = await app.request(`/api/tools/custom/${approveJson.tool.id}`, {
+        method: 'DELETE',
+      });
+      expect(delRes.status).toBe(200);
+      expect(store.listCustomTools()).toHaveLength(0);
+    } finally {
+      delete process.env.oc_api;
+      delete process.env.DEEPSEEK_API_KEY;
+      delete process.env.MARKLOOP_REMOTE_TOKEN;
+    }
+
+    // 7. Reject workflow removes queued proposal cleanly
+    const isolatedStore = new PendingProposalStore();
+    expect(isolatedStore.list()).toHaveLength(0);
+    const prop2 = (await tools.propose_custom_tool.execute!(
+      {
+        name: 'reject_me_tool',
+        description: '测试拒绝流程',
+        parametersSchema: { type: 'object', properties: {} },
+        scriptCode: 'print("{}")',
+      },
+      { toolCallId: 'ct-prop-2', messages: [] },
+    )) as { proposalId: string };
+    const rejRes = await app.request(`/api/tools/custom/proposals/${prop2.proposalId}/reject`, {
+      method: 'POST',
+    });
+    expect(rejRes.status).toBe(200);
+    expect(pendingProposalStore.get(prop2.proposalId)).toBeUndefined();
+  }, 15_000);
+
+  it('enforces Cloudflare Tunnel remote access token middleware while letting local loopback pass freely', async () => {
+    const app = createApp(store);
+
+    // 1. Generate token and enable remoteAccess + publicUrl
+    const genRes = await app.request('/api/settings/remote-token/generate', { method: 'POST' });
+    expect(genRes.status).toBe(200);
+    const genJson = (await genRes.json()) as {
+      ok: boolean;
+      token: string;
+      settings: { remoteAccess?: { hasAccessToken: boolean } };
+    };
+    expect(genJson.ok).toBe(true);
+    expect(genJson.token.length).toBeGreaterThanOrEqual(20);
+    expect(genJson.settings.remoteAccess?.hasAccessToken).toBe(true);
+
+    const enableRes = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        remoteAccess: {
+          enabled: true,
+          publicUrl: 'https://study.example.com',
+        },
+      }),
+    });
+    expect(enableRes.status).toBe(200);
+
+    // 2. Direct local loopback (no CF-Connecting-IP / X-Forwarded-For) passes freely without token
+    const localPlugins = await app.request('/api/plugins');
+    expect(localPlugins.status).toBe(200);
+
+    // 3. Remote proxied request (CF-Connecting-IP) without token -> 401 authRequired
+    const remoteNoToken = await app.request('/api/plugins', {
+      headers: { 'CF-Connecting-IP': '203.0.113.42' },
+    });
+    expect(remoteNoToken.status).toBe(401);
+    const noTokenJson = (await remoteNoToken.json()) as { authRequired: boolean; error: string };
+    expect(noTokenJson.authRequired).toBe(true);
+
+    // 4. Remote proxied request (X-Forwarded-For) with wrong token -> 401
+    const remoteBadToken = await app.request('/api/plugins', {
+      headers: {
+        'X-Forwarded-For': '203.0.113.42',
+        'X-MarkLoop-Token': 'wrong-token-value',
+      },
+    });
+    expect(remoteBadToken.status).toBe(401);
+
+    // 5. Remote proxied request with Authorization: Bearer <token> -> 200
+    const remoteBearerOk = await app.request('/api/plugins', {
+      headers: {
+        'CF-Connecting-IP': '203.0.113.42',
+        Authorization: `Bearer ${genJson.token}`,
+      },
+    });
+    expect(remoteBearerOk.status).toBe(200);
+
+    // 6. Remote proxied request with X-MarkLoop-Token: <token> -> 200
+    const remoteHeaderOk = await app.request('/api/plugins', {
+      headers: {
+        'CF-Connecting-IP': '203.0.113.42',
+        'X-MarkLoop-Token': genJson.token,
+      },
+    });
+    expect(remoteHeaderOk.status).toBe(200);
+
+    // 7. Exempt endpoints: /api/health and /api/auth/verify remain reachable remotely
+    const remoteHealth = await app.request('/api/health', {
+      headers: { 'CF-Connecting-IP': '203.0.113.42' },
+    });
+    expect(remoteHealth.status).toBe(200);
+
+    const verifyBad = await app.request('/api/auth/verify', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '203.0.113.42',
+      },
+      body: JSON.stringify({ token: 'wrong-token' }),
+    });
+    expect(verifyBad.status).toBe(401);
+
+    const verifyGood = await app.request('/api/auth/verify', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '203.0.113.42',
+      },
+      body: JSON.stringify({ token: genJson.token }),
+    });
+    expect(verifyGood.status).toBe(200);
+    const verifyGoodJson = (await verifyGood.json()) as { ok: boolean; remoteAuthEnabled: boolean };
+    expect(verifyGoodJson.ok).toBe(true);
+    expect(verifyGoodJson.remoteAuthEnabled).toBe(true);
+
+    // 8. GET /api/network reflects publicUrl + remoteAuthEnabled + public QR SVG
+    const netRes = await app.request('/api/network');
+    expect(netRes.status).toBe(200);
+    const netJson = (await netRes.json()) as {
+      publicUrl: string | null;
+      remoteAuthEnabled: boolean;
+      qrSvg: string | null;
+    };
+    expect(netJson.publicUrl).toBe('https://study.example.com');
+    expect(netJson.remoteAuthEnabled).toBe(true);
+    expect(netJson.qrSvg).toContain('<svg');
   });
 });

@@ -145,11 +145,59 @@ export interface SourceCitation {
   snippet: string;
 }
 
+export interface TranscriptionConfig {
+  enabled: boolean;
+  provider: 'openai-compatible' | 'local-whisper';
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+}
+
+export interface RemoteAccessConfig {
+  enabled: boolean;
+  publicUrl: string;
+  accessToken: string;
+}
+
+export interface CustomToolDefinition {
+  id: string;
+  name: string;
+  description: string;
+  parametersSchema: Record<string, unknown>;
+  scriptCode: string;
+  allowedPaths?: string[];
+  enabled: boolean;
+  approvedAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PendingToolProposal {
+  proposalId: string;
+  name: string;
+  description: string;
+  parametersSchema: Record<string, unknown>;
+  scriptCode: string;
+  allowedPaths?: string[];
+  safetyWarnings: string[];
+  sampleArgs?: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface DesktopCaptureSource {
+  id: string;
+  name: string;
+  kind: 'window' | 'screen';
+  thumbnailDataUrl: string;
+}
+
 export interface AppSettings {
   theme: 'sketch-light' | 'chalk-dark';
   primary: ModelEndpointConfig;
   reasoner: ModelEndpointConfig;
   vision: ModelEndpointConfig & { enabled: boolean };
+  transcription?: TranscriptionConfig;
+  remoteAccess?: RemoteAccessConfig;
   compactionThresholdPct: number;
   maxContextTokens: number;
   permissionGateEnabled: boolean;
@@ -171,6 +219,14 @@ export interface PublicSettings {
     enabled: boolean;
     hasApiKey: boolean;
     apiKeyMasked: string;
+  };
+  transcription?: Omit<TranscriptionConfig, 'apiKey'> & {
+    hasApiKey: boolean;
+    apiKeyMasked: string;
+  };
+  remoteAccess?: Omit<RemoteAccessConfig, 'accessToken'> & {
+    hasAccessToken: boolean;
+    accessTokenMasked: string;
   };
   compactionThresholdPct: number;
   maxContextTokens: number;
@@ -202,6 +258,7 @@ export interface HarnessTraceEvent {
     | 'compaction'
     | 'tool_call'
     | 'permission_gate'
+    | 'tool_proposal'
     | 'tool_result'
     | 'vision_bridge'
     | 'llm_done'
@@ -300,11 +357,15 @@ export interface DesktopBridge {
     text: string;
     accent: AccentToken;
   }) => Promise<void>;
+  listCaptureSources?: () => Promise<DesktopCaptureSource[]>;
+  selectCaptureSource?: (sourceId: string | null) => Promise<void>;
 }
 
 export interface NetworkInfoResponse {
   port: number;
   webPort: number;
   lanUrls: string[];
+  publicUrl?: string | null;
+  remoteAuthEnabled?: boolean;
   qrSvg: string | null;
 }
