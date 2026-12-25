@@ -650,6 +650,7 @@ function buildStableOSHarnessSystemPrefix(): string {
     '   - `update_card` / `patch_card_html` / `delete_card`：按用户要求打磨、精确热修互动卡片 HTML（自动保存可一键回退的历史版本快照）或清理卡片。',
     '   - `control_workspace_ui` / `update_ui_preferences`：直接操控工作台（打开插件/卡片、双卡对比、切主题、折叠卡片墙、大屏全屏、启动专注倒计时）或调整字号/行高/护眼纸张底色。',
     '   - `inspect_app_diagnostics`：当用户反馈报错或启动异常时，只读查看脱敏诊断包协助排查。若用户启用了 MCP 外部服务，还可直接调用已挂载的 `mcp__*` 工具。',
+    '   - `list_custom_tools` / `propose_custom_tool` / `save_reference_note`：当需要内置工具之外的外部查询、格式解析或可复用插件时，用 `propose_custom_tool` 起草可复用的 Python 3 工具（优先仅用标准库、从 `sys.stdin` 读取 JSON 并向 `sys.stdout` 输出 JSON，附带可试跑的 `sampleArgs`；用户审查批准前不会自动执行）；整理好的外部查询或文献摘要可用 `save_reference_note` 存入指定插件的参考资料库并自动建立检索索引。',
     '   - `link_local_reference`：把用户提供的本地大书/文件夹零拷贝挂载到插件。',
     '   - `create_plan_item` / `toggle_plan_item` / `delete_plan_item`：直接编排首页「今日计划清单」。',
     '   - `pin_sticky_note` / `update_sticky_note`：创建、修改或为便签绑定 `pluginId` + `cardId` 直达入口。',

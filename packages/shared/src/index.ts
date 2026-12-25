@@ -279,7 +279,7 @@ export interface LearningSkillDefinition {
   category: 'create' | 'drill' | 'analyze' | 'session';
   preferredMode?: AgentChatRequest['mode'];
   promptTemplate: string;
-  localAction?: 'clear_chat';
+  localAction?: 'clear_chat' | 'compact_chat';
 }
 
 export interface AgentChatRequest {

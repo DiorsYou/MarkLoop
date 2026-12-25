@@ -555,6 +555,8 @@ export const osZhCN = {
   'store.errToggleTool': '更新工具启用状态失败',
   'store.errRemoveTool': '删除本地工具失败',
   'store.errClearChat': '清空对话失败',
+  'store.errRewindChat': '回退对话历史失败',
+  'store.errCompactChat': '压缩对话上下文失败',
   'store.skill.card.name': '拆成新卡片',
   'store.skill.card.desc': '把当前主题或 @资料 整理为结构化的 Markdown 卡片',
   'store.skill.card.prompt':
@@ -587,6 +589,8 @@ export const osZhCN = {
   'store.skill.review.desc': '结合互动卡片进度、复习状态与高亮生成下一步复盘建议',
   'store.skill.review.prompt':
     '请结合当前卡片的实时交互遥测进度、高亮重点和间隔复习掌握度，指出最可能的薄弱环节并给出立刻可执行的 3 步复盘方案。',
+  'store.skill.compact.name': '压缩上下文',
+  'store.skill.compact.desc': '把早期多轮对话浓缩为简洁摘要，释放上下文窗口',
   'store.skill.clear.name': '清空本卡对话',
   'store.skill.clear.desc': '立即清空当前卡片的对话历史，开启全新一轮讨论',
 } as const;

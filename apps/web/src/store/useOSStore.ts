@@ -31,7 +31,7 @@ import {
   normalizeLocale,
   setStoredLocale,
   tOs,
-} from '../lib/i18n';
+} from '../lib/i18nCore';
 
 type ThemeMode = 'sketch-light' | 'chalk-dark';
 type SettingsTab = 'api' | 'mobile' | 'tools';
@@ -41,6 +41,36 @@ export interface FocusTimerState {
   remainingSec: number;
   totalSec: number;
   running: boolean;
+}
+
+export interface SendAgentMessageOpts {
+  message: string;
+  mode: AgentChatRequest['mode'];
+  compareCardId?: string;
+  frameDataUrl?: string;
+  videoTimestampSec?: number;
+  skillCommand?: string;
+  mentionedRefNames?: string[];
+  mentionedStickyIds?: string[];
+  enabledRefNames?: string[];
+  strictGrounding?: boolean;
+  reasoningEffort?: 'low' | 'medium' | 'high';
+}
+
+export interface AbortAgentStreamResult {
+  partialText: string;
+  restoredPrompt: string | null;
+}
+
+export interface QueuedAgentMessage {
+  cardId: string;
+  opts: SendAgentMessageOpts;
+}
+
+export interface CompactChatResult {
+  beforeTokens: number;
+  afterTokens: number;
+  compactedCount: number;
 }
 
 export const DEFAULT_UI_PREFERENCES: UIPreferences = {
@@ -239,6 +269,15 @@ function getDefaultSkills(locale: AppLocale): LearningSkillDefinition[] {
       description: tOs(locale, 'store.skill.review.desc'),
       category: 'analyze',
       promptTemplate: tOs(locale, 'store.skill.review.prompt'),
+    },
+    {
+      id: 'builtin-compact',
+      command: '/compact',
+      name: tOs(locale, 'store.skill.compact.name'),
+      description: tOs(locale, 'store.skill.compact.desc'),
+      category: 'session',
+      promptTemplate: '',
+      localAction: 'compact_chat',
     },
     {
       id: 'builtin-clear',
@@ -527,6 +566,7 @@ export interface OSStoreState {
   chatsByCard: Record<string, ChatMessage[]>;
   streamingCardId: string | null;
   streamingText: string;
+  queuedAgentMessage: QueuedAgentMessage | null;
   activeToolActivities: ToolActivityItem[];
   osCommandState: OSCommandState;
   skills: LearningSkillDefinition[];
@@ -554,23 +594,15 @@ export interface OSStoreState {
   selectCard: (cardId: string) => Promise<void>;
   setCompareCard: (cardId: string | null) => void;
   setWidgetTelemetry: (cardId: string, payload: Record<string, unknown>) => void;
-  abortAgentStream: (mode?: 'stop' | 'steer') => string;
+  abortAgentStream: (mode?: 'stop' | 'steer') => AbortAgentStreamResult;
+  enqueueAgentMessage: (opts: SendAgentMessageOpts, cardId?: string) => void;
+  clearQueuedAgentMessage: () => void;
+  rewindChat: (cardId: string, keepCount: number) => Promise<void>;
+  compactChat: (pluginId: string, cardId: string) => Promise<CompactChatResult | null>;
   runOSCommand: (req: OSCommandRequest) => Promise<void>;
   abortOSCommand: (mode?: 'stop' | 'steer') => string;
   clearOSCommand: () => void;
-  sendAgentMessage: (opts: {
-    message: string;
-    mode: AgentChatRequest['mode'];
-    compareCardId?: string;
-    frameDataUrl?: string;
-    videoTimestampSec?: number;
-    skillCommand?: string;
-    mentionedRefNames?: string[];
-    mentionedStickyIds?: string[];
-    enabledRefNames?: string[];
-    strictGrounding?: boolean;
-    reasoningEffort?: 'low' | 'medium' | 'high';
-  }) => Promise<void>;
+  sendAgentMessage: (opts: SendAgentMessageOpts) => Promise<void>;
   addCard: (
     pluginId: string,
     input: {
@@ -661,6 +693,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   chatsByCard: {},
   streamingCardId: null,
   streamingText: '',
+  queuedAgentMessage: null,
   activeToolActivities: [],
   osCommandState: INITIAL_OS_COMMAND_STATE,
   skills: getDefaultSkills(INITIAL_LOCALE),
@@ -1082,68 +1115,220 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
 
   abortAgentStream: (mode = 'stop') => {
     const state = get();
-    const partial = state.streamingText;
+    const partialText = state.streamingText;
     const targetCardId = state.streamingCardId;
     const locale = state.locale;
 
     activeStreamGeneration += 1;
+    const abortGen = activeStreamGeneration;
     if (activeStreamController) {
       activeStreamController.abort();
       activeStreamController = null;
     }
 
-    if (targetCardId) {
-      const trimmed = partial.trim();
-      set((s) => {
-        const nextActivities =
-          mode === 'steer'
-            ? []
-            : s.activeToolActivities.map((item) =>
-                item.status === 'running'
-                  ? {
-                      ...item,
-                      status: 'error' as const,
-                      summary: `${item.summary}${tOs(locale, 'store.stoppedSuffix')}`,
-                    }
-                  : item,
-              );
+    let restoredPrompt: string | null = null;
 
-        if (!trimmed) {
+    if (targetCardId) {
+      const trimmed = partialText.trim();
+      if (!trimmed) {
+        const currentMessages = state.chatsByCard[targetCardId] ?? [];
+        const lastMsg = currentMessages[currentMessages.length - 1];
+        const shouldPopUser = mode === 'stop' && lastMsg?.role === 'user';
+        const keepCount = shouldPopUser ? currentMessages.length - 1 : currentMessages.length;
+        if (shouldPopUser && lastMsg) {
+          restoredPrompt = lastMsg.content;
+        }
+
+        set((s) => {
+          const nextActivities =
+            mode === 'steer'
+              ? []
+              : s.activeToolActivities.map((item) =>
+                  item.status === 'running'
+                    ? {
+                        ...item,
+                        status: 'error' as const,
+                        summary: `${item.summary}${tOs(locale, 'store.stoppedSuffix')}`,
+                      }
+                    : item,
+                );
           return {
             streamingCardId: null,
             streamingText: '',
             activeToolActivities: nextActivities,
+            ...(shouldPopUser
+              ? {
+                  chatsByCard: {
+                    ...s.chatsByCard,
+                    [targetCardId]: (s.chatsByCard[targetCardId] ?? []).slice(0, keepCount),
+                  },
+                }
+              : {}),
           };
-        }
+        });
 
+        if (shouldPopUser) {
+          void api
+            .rewindCardChat(targetCardId, keepCount)
+            .then((persisted) => {
+              if (abortGen !== activeStreamGeneration) return;
+              set((s) => ({
+                chatsByCard: {
+                  ...s.chatsByCard,
+                  [targetCardId]: persisted,
+                },
+              }));
+            })
+            .catch(() => undefined);
+        }
+      } else {
         const interruptedMsg: ChatMessage = {
           id: `local-interrupted-${Date.now()}`,
           role: 'assistant',
-          content: `${partial}\n\n> *[${tOs(locale, 'store.interruptedByYou')}]*`,
+          content: `${partialText}\n\n> *[${tOs(locale, 'store.interruptedByYou')}]*`,
           timestamp: new Date().toISOString(),
         };
 
-        return {
-          streamingCardId: null,
-          streamingText: '',
-          activeToolActivities: nextActivities,
-          chatsByCard: {
-            ...s.chatsByCard,
-            [targetCardId]: [...(s.chatsByCard[targetCardId] ?? []), interruptedMsg],
-          },
-        };
+        set((s) => {
+          const nextActivities =
+            mode === 'steer'
+              ? []
+              : s.activeToolActivities.map((item) =>
+                  item.status === 'running'
+                    ? {
+                        ...item,
+                        status: 'error' as const,
+                        summary: `${item.summary}${tOs(locale, 'store.stoppedSuffix')}`,
+                      }
+                    : item,
+                );
+
+          return {
+            streamingCardId: null,
+            streamingText: '',
+            activeToolActivities: nextActivities,
+            chatsByCard: {
+              ...s.chatsByCard,
+              [targetCardId]: [...(s.chatsByCard[targetCardId] ?? []), interruptedMsg],
+            },
+          };
+        });
+      }
+    }
+
+    return { partialText, restoredPrompt };
+  },
+
+  enqueueAgentMessage: (opts, cardIdOverride) => {
+    const state = get();
+    const targetCardId = cardIdOverride ?? state.activeCardId;
+    if (!targetCardId) return;
+    if (state.streamingCardId === null) {
+      void state.sendAgentMessage(opts);
+      return;
+    }
+    set({
+      queuedAgentMessage: {
+        cardId: targetCardId,
+        opts,
+      },
+    });
+  },
+
+  clearQueuedAgentMessage: () => {
+    set({ queuedAgentMessage: null });
+  },
+
+  rewindChat: async (cardId, keepCount) => {
+    const safeKeep = Math.max(0, Math.floor(keepCount));
+    activeStreamGeneration += 1;
+    const myGen = activeStreamGeneration;
+    if (get().streamingCardId === cardId) {
+      if (activeStreamController) {
+        activeStreamController.abort();
+        activeStreamController = null;
+      }
+      set({
+        streamingCardId: null,
+        streamingText: '',
+        activeToolActivities: [],
       });
     }
 
-    return partial;
+    set((s) => ({
+      error: null,
+      queuedAgentMessage:
+        s.queuedAgentMessage?.cardId === cardId ? null : s.queuedAgentMessage,
+      chatsByCard: {
+        ...s.chatsByCard,
+        [cardId]: (s.chatsByCard[cardId] ?? []).slice(0, safeKeep),
+      },
+    }));
+
+    try {
+      const persisted = await api.rewindCardChat(cardId, safeKeep);
+      if (myGen === activeStreamGeneration) {
+        set((s) => ({
+          chatsByCard: {
+            ...s.chatsByCard,
+            [cardId]: persisted,
+          },
+        }));
+      }
+    } catch (err) {
+      set({
+        error:
+          err instanceof Error ? err.message : tOs(get().locale, 'store.errRewindChat'),
+      });
+      try {
+        const history = await api.fetchChatHistory(cardId);
+        if (myGen === activeStreamGeneration) {
+          set((s) => ({
+            chatsByCard: {
+              ...s.chatsByCard,
+              [cardId]: history,
+            },
+          }));
+        }
+      } catch {
+        // Keep optimistic state if resync also fails
+      }
+    }
+  },
+
+  compactChat: async (pluginId, cardId) => {
+    if (get().streamingCardId === cardId) {
+      get().abortAgentStream('stop');
+    }
+    set({ error: null });
+    try {
+      const res = await api.compactCardChat(pluginId, cardId, get().locale);
+      set((s) => ({
+        chatsByCard: {
+          ...s.chatsByCard,
+          [cardId]: res.messages,
+        },
+      }));
+      return {
+        beforeTokens: res.beforeTokens,
+        afterTokens: res.afterTokens,
+        compactedCount: res.compactedCount,
+      };
+    } catch (err) {
+      set({
+        error:
+          err instanceof Error ? err.message : tOs(get().locale, 'store.errCompactChat'),
+      });
+      return null;
+    }
   },
 
   sendAgentMessage: async (opts) => {
     let interruptedPreviousText: string | undefined;
     if (get().streamingCardId !== null) {
-      const partial = get().abortAgentStream('steer');
-      if (partial.trim()) {
-        interruptedPreviousText = partial;
+      const { partialText } = get().abortAgentStream('steer');
+      if (partialText.trim()) {
+        interruptedPreviousText = partialText;
       }
     }
 
@@ -1185,6 +1370,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
 
     let accumulated = '';
     let gotDone = false;
+    let streamErrored = false;
     let shouldRefreshVault = false;
 
     try {
@@ -1320,6 +1506,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           },
           onError: (err) => {
             if (myGen !== activeStreamGeneration) return;
+            streamErrored = true;
             set((s) => ({
               streamingCardId: null,
               streamingText: '',
@@ -1383,6 +1570,30 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
 
       if (shouldRefreshVault && myGen === activeStreamGeneration) {
         await get().refreshVault();
+      }
+
+      if (
+        gotDone &&
+        !streamErrored &&
+        myGen === activeStreamGeneration &&
+        !controller.signal.aborted
+      ) {
+        const queued = get().queuedAgentMessage;
+        if (queued && queued.cardId === cardId && get().activeCardId === cardId) {
+          set({ queuedAgentMessage: null });
+          if (activeStreamController === controller) {
+            activeStreamController = null;
+          }
+          queueMicrotask(() => {
+            if (
+              myGen === activeStreamGeneration &&
+              get().streamingCardId === null &&
+              get().activeCardId === queued.cardId
+            ) {
+              void get().sendAgentMessage(queued.opts);
+            }
+          });
+        }
       }
     } catch (err) {
       if (myGen !== activeStreamGeneration || controller.signal.aborted) {
@@ -2091,7 +2302,21 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   },
 
   clearCardChat: async (cardId) => {
+    if (get().streamingCardId === cardId) {
+      activeStreamGeneration += 1;
+      if (activeStreamController) {
+        activeStreamController.abort();
+        activeStreamController = null;
+      }
+      set({
+        streamingCardId: null,
+        streamingText: '',
+        activeToolActivities: [],
+      });
+    }
     set((s) => ({
+      queuedAgentMessage:
+        s.queuedAgentMessage?.cardId === cardId ? null : s.queuedAgentMessage,
       chatsByCard: {
         ...s.chatsByCard,
         [cardId]: [],

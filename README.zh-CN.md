@@ -33,7 +33,7 @@
 
 - **本地多媒体与在线参考资料库**
   - 本地文件或整套资料目录直接挂载，无需重复复制（支持 `PDF`、`EPUB`、`DOCX`、`XLSX`、`CSV`、`HTML`、`Markdown`、`SRT`、`PNG`、`JPG`、`GIF`、`WEBP`、`MP3`、`WAV`、`M4A`、`MP4`、`AVI`、`MKV`、`MOV`、`WEBM` 等格式），按目录、关键词与片段逐步读取大文档。
-  - 支持导入网页、`llms.txt` 文档索引与 GitHub 仓库保存为离线 Markdown 资料（自动拦截私网/本机地址）。
+  - 支持导入网页、`llms.txt` 文档索引与 GitHub 仓库保存为离线 Markdown 资料（自动拦截私网/本机地址），并支持 AI 通过通用 `save_reference_note` 工具把整理好的外部检索或笔记存入资料库并自动建立索引。
   - 内置混合 SQLite FTS5 / BM25 跨资料全文检索，支持按资料逐个勾选启用/停用，并可开启「仅据资料库作答」附带 `[n: 来源 · 位置]` 引用标注。
 
 - **网课伴看与窗口画面捕获**
@@ -41,10 +41,10 @@
   - 可开启画面变化自动记笔记（检测幻灯片切换稳定后自动截帧记录重点），并可选配置 Whisper 接口或本地命令行进行音频切片语音转写。
 
 - **透明可控的 AI 助教、MCP 外部工具与可审批本地工具**
-  - 生成过程中可随时按 `Esc` 停止并保留已输出内容，或直接输入补充说明按 `Enter` 中途打断改向（`Shift+Enter` 换行），并可在输入框随时切换单轮思考强度（轻 / 中 / 深）。
-  - 内置 `/` 快捷学习命令（`/card`、`/plan`、`/sticky`、`/quiz`、`/feynman`、`/compare`、`/deep`、`/review`、`/clear`），支持在 `vault/skills/*.md` 放入 Markdown 文件自定义命令。
+  - 生成过程中可随时按 `Esc` 停止（若尚未输出则自动还原回输入框）、直接输入补充按 `Enter` 中途打断改向，或按 `Ctrl+Enter` 排队等待本轮完成后自动发送（`Shift+Enter` 换行）；支持切换单轮思考强度（轻 / 中 / 深），并对每条对话支持编辑重发、重新生成、回退到此轮以及一键存为卡片或便签。
+  - 内置 `/` 快捷学习命令（`/card`、`/plan`、`/sticky`、`/quiz`、`/feynman`、`/compare`、`/deep`、`/review`、`/compact`、`/clear`），支持在 `vault/skills/*.md` 放入 Markdown 文件自定义命令。
   - 输入 `@` 可直接引用当前学科的卡片、参考资料或手账便签；AI 也可执行工作台界面操作（打开学科或卡片、切换深浅主题、收起/展开卡片网格、进入专注全屏、启动专注倒计时）。
-  - 支持接入标准 HTTP / stdio **MCP 服务器**（stdio 子进程自动剥离所有 API 密钥环境变量），将外部工具统一纳入工具列表；遇到暂不支持的文件格式时，AI 也可起草 Python 工具方案，经用户审阅源码并批准后才存入 `vault/tools/` 在剥离密钥的环境中运行。
+  - 支持接入标准 HTTP / stdio **MCP 服务器**（stdio 子进程自动剥离所有 API 密钥环境变量），将外部工具统一纳入工具列表；遇到暂不支持的文件格式或外部查询需求时，AI 也可起草 Python 自定义工具方案，经用户审阅源码并批准后存入 `vault/tools/` 在剥离密钥的环境中运行（参考 [`examples/tools/paper_search.py`](./examples/tools/paper_search.py) 的多源检索示例与 stdin/stdout JSON 协议）。
   - 工具调用、权限检查、上下文占用与脱敏运行诊断信息（异常日志与启动日志摘要）均可在 X-Ray 面板与设置中查看。
   - 自动查询 `/v1/models` 识别模型的上下文窗口长度与原生看图能力（BYOK 支持 DeepSeek、OpenAI 兼容接口、OpenAI、Claude、Gemini 与本地 Ollama）。
 
@@ -66,6 +66,7 @@ MarkLoop/
 ├── apps/web/              # React 19 + Vite + Tailwind CSS + Zustand 前端界面
 │   └── src/locales/       # 解耦的中英文语言词典（os 与 workbench 分域维护）
 ├── apps/desktop/          # Electron 独立桌面外壳（主进程内嵌服务、原生文件弹窗、窗口捕获、桌面悬浮便签）
+├── examples/tools/        # 自定义 Python 工具示例（stdin JSON -> stdout JSON 协议）
 └── docs/images/           # 中英文说明文档界面截图
 ```
 

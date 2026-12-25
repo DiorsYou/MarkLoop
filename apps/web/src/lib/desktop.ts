@@ -4,7 +4,7 @@ import type {
   DesktopBridge,
   DesktopCaptureSource,
 } from '@learning-os/shared';
-import { getStoredLocale, tOs } from './i18n';
+import { getStoredLocale, tOs } from './i18nCore';
 
 interface DocumentPictureInPictureApi {
   requestWindow: (options?: { width?: number; height?: number }) => Promise<Window>;

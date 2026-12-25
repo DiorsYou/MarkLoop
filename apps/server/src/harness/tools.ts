@@ -1152,7 +1152,7 @@ export function createDefaultToolRegistry(): ToolRegistry {
     tier: 0,
     source: 'builtin',
     description:
-      '当遇到暂不支持解析的特殊文件格式或专门的本地数据处理任务时，起草一个精简的 Python 3 工具提议卡片供用户审查。注意：调用本工具不会自动执行代码，必须等待用户在界面查看代码与安全提示并明确点击「批准」后才会保存与运行！脚本应从 sys.stdin 读取 JSON 参数并向 sys.stdout 输出 JSON 结果。',
+      '当遇到内置工具未覆盖的外部查询、特殊文件格式解析或可复用的数据处理需求时，起草一个精简的 Python 3 工具提议卡片供用户审查。注意：调用本工具不会自动执行代码，必须等待用户在界面查看代码与安全提示并明确点击「批准」后才会保存与运行！脚本优先仅使用 Python 3 标准库（零第三方依赖），从 sys.stdin 读取 JSON 参数，向 sys.stdout 输出结构化 JSON 结果，对长文本字段（如摘要建议截断至 <= 1,200 字符）做好上限控制以保持 JSON 紧凑，并做好超时与异常处理。',
     parameters: z.object({
       name: z
         .string()
@@ -1460,6 +1460,72 @@ export function createDefaultToolRegistry(): ToolRegistry {
       return {
         ok: true,
         bundle,
+      };
+    },
+  });
+
+  // Generic Reference Library Persistence Tool (works for any custom tool output, digest, or note)
+  registry.registerTool({
+    name: 'save_reference_note',
+    tier: 1,
+    source: 'builtin',
+    description:
+      '将结构化 Markdown 摘要、外部自定义工具查询结果、文献笔记或提炼内容保存到指定或当前插件的参考资料库，并自动重建 LibraryIndex 索引供后续 search_library 检索引用（Tier 1）。',
+    parameters: z.object({
+      pluginId: z.string().optional().describe('目标插件 ID，默认当前插件'),
+      title: z.string().min(1).describe('参考笔记标题（用于生成文件名与文档标题）'),
+      content: z.string().min(1).describe('完整的 Markdown 正文内容'),
+      sourceUrl: z
+        .string()
+        .optional()
+        .describe('可选来源网址（留空则记录为本地整理笔记）'),
+    }),
+    execute: async (ctx, args) => {
+      const targetPluginId = args.pluginId || ctx.pluginId;
+      if (!targetPluginId) {
+        return { ok: false, error: '请提供目标 pluginId。' };
+      }
+      if (!ctx.store.getPlugin(targetPluginId)) {
+        return { ok: false, error: `插件不存在: ${targetPluginId}` };
+      }
+
+      const cleanTitle = args.title.trim();
+      const rawContent = args.content.trim();
+      const slug = cleanTitle
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 42);
+      const uniqueSuffix = Date.now().toString(36).slice(-5);
+      const filename = `note-${slug || uniqueSuffix}.md`;
+      const markdownBody = rawContent.startsWith('#')
+        ? rawContent
+        : `# ${cleanTitle}\n\n${rawContent}`;
+      const cleanUrl =
+        args.sourceUrl?.trim() || `markloop://reference-note/${slug || uniqueSuffix}-${uniqueSuffix}`;
+
+      const reference = ctx.store.saveWebReference(targetPluginId, {
+        filename,
+        content: markdownBody,
+        url: cleanUrl,
+        sourceKind: 'webpage',
+        pageCount: 1,
+      });
+
+      await libraryIndex.reindexPlugin(ctx.store, targetPluginId).catch(() => {});
+
+      await ctx.emitStatePatch({
+        kind: 'reference_linked',
+        pluginId: targetPluginId,
+        payload: reference,
+      });
+
+      return {
+        ok: true,
+        pluginId: targetPluginId,
+        filename: reference.name,
+        title: cleanTitle,
+        reference,
       };
     },
   });

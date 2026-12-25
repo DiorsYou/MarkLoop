@@ -11,6 +11,7 @@ import type {
   LearningSkillDefinition,
   StickyNote,
 } from '@learning-os/shared';
+import type { VaultStore } from '../vault/store.js';
 import { resolveLanguageModel } from '../llm/router.js';
 
 const CJK_CHAR_REGEX = /[\u3400-\u9FFF\uF900-\uFAFF\u3000-\u303F\uFF00-\uFFEF]/g;
@@ -79,7 +80,7 @@ export function buildStableSystemPrefix(plugin: KnowledgePluginManifest): string
     '3. 当用户拖入「对比卡片（Compare Card）」时，明确对比两张知识卡片的异同、适用边界与联结关系。',
     '4. 当涉及网课时间戳与画面解析时，紧扣当前时间点前后字幕与 Vision Bridge 提取的视觉信息。',
     '5. 当插件存在用户上传或本地零拷贝挂载的参考资料（PDF/EPUB/Word/Excel/HTML/Markdown/SRT/图片/音视频）时，先调用 `inspect_reference_file` 的 `mode="toc"` 获取目录与元数据，再按需用 `mode="search"` 定位关键词所在页/章节/偏移，最后用 `mode="chunk"`（指定 `pageStart`/`pageEnd` 或 `offset`/`maxChars`）只读取目标片段。读取完成后可自主组合 `create_card`、`update_card`、`create_plan_item`、`pin_sticky_note` 整理知识。',
-    '6. 若遇到暂不支持解析的特殊文件格式或专门的本地数据处理需求，可先用 `list_custom_tools` 检查已有自定义工具，或调用 `propose_custom_tool` 起草精简 Python 脚本提请用户审查批准（批准前不会自动执行）。',
+    '6. 当遇到内置工具未覆盖的外部查询、特殊格式解析或领域数据处理需求时，先用 `list_custom_tools` 检查已有插件，或通过 `propose_custom_tool` 起草可复用的 Python 3 插件（从 `sys.stdin` 读取 JSON、向 `sys.stdout` 输出 JSON，用户审查批准前绝不执行）；整理后的结果可调用 `save_reference_note` 存入插件参考资料库并自动建立索引。',
     '7. 你可以直接响应用户的界面与个性化需求：用 `control_workspace_ui` 切换插件/卡片、开启双卡对比、切换浅/深主题、折叠右侧卡片墙、进入大屏全屏或启动专注倒计时；用 `update_ui_preferences` 调整字号、行高、护眼纸张底色与默认思考强度；用 `patch_card_html` 对互动卡片做带历史版本快照的精确热修（用户可随时一键回退）；当用户反馈异常时可用 `inspect_app_diagnostics` 只读查看脱敏日志协助定位；若用户启用了外部 MCP 服务，可直接调用已挂载的 `mcp__*` 外部工具。',
     '',
     '## 当前学科插件设定',
@@ -303,7 +304,10 @@ function buildCompareContextBlock(compareCard: KnowledgeCard | null | undefined)
   ].join('\n');
 }
 
-function buildExtractiveCompactionSummary(olderMessages: ChatMessage[]): string {
+function buildExtractiveCompactionSummary(
+  olderMessages: ChatMessage[],
+  locale: AppLocale = 'zh-CN',
+): string {
   const userPoints: string[] = [];
   const assistantPoints: string[] = [];
 
@@ -312,10 +316,20 @@ function buildExtractiveCompactionSummary(olderMessages: ChatMessage[]): string 
     if (!clean) continue;
     const snippet = clean.length > 110 ? `${clean.slice(0, 110)}…` : clean;
     if (msg.role === 'user') {
-      userPoints.push(`- 提问：${snippet}`);
+      userPoints.push(locale === 'en' ? `- Q: ${snippet}` : `- 提问：${snippet}`);
     } else {
-      assistantPoints.push(`- 结论：${snippet}`);
+      assistantPoints.push(locale === 'en' ? `- A: ${snippet}` : `- 结论：${snippet}`);
     }
+  }
+
+  if (locale === 'en') {
+    return [
+      `[Context Handoff · Compacted ${olderMessages.length} earlier messages]`,
+      'Questions covered:',
+      ...(userPoints.slice(-5).length > 0 ? userPoints.slice(-5) : ['- (none)']),
+      'Key takeaways:',
+      ...(assistantPoints.slice(-5).length > 0 ? assistantPoints.slice(-5) : ['- (none)']),
+    ].join('\n');
   }
 
   return [
@@ -331,18 +345,21 @@ async function compactHistoryMessages(
   settings: AppSettings,
   olderMessages: ChatMessage[],
   allowRemoteLlm: boolean,
+  locale: AppLocale = 'zh-CN',
 ): Promise<{ summary: string; strategy: 'llm' | 'extractive' }> {
   if (allowRemoteLlm) {
     const resolved = resolveLanguageModel(settings, 'primary');
     if (resolved) {
       try {
         const transcript = olderMessages
-          .map((m) => `${m.role === 'user' ? '学习者' : '导师'}: ${truncateText(m.content, 500)}`)
+          .map((m) => `${m.role === 'user' ? (locale === 'en' ? 'Learner' : '学习者') : (locale === 'en' ? 'Tutor' : '导师')}: ${truncateText(m.content, 500)}`)
           .join('\n');
         const res = await generateText({
           model: resolved.model,
           system:
-            '你是上下文压缩器（Context Compactor）。请将以下较早的学习对话折叠成简洁的状态交接摘要（保留已掌握概念、关键公式/参数、未决问题和对比过的卡片），不超过 280 字。',
+            locale === 'en'
+              ? 'You are a context compactor. Fold the earlier study turns into a concise handoff summary preserving mastered concepts, key formulas/parameters, open questions, and compared cards in under 200 words.'
+              : '你是上下文压缩器（Context Compactor）。请将以下较早的学习对话折叠成简洁的状态交接摘要（保留已掌握概念、关键公式/参数、未决问题和对比过的卡片），不超过 280 字。',
           prompt: transcript,
           maxTokens: 380,
           abortSignal: AbortSignal.timeout(12_000),
@@ -350,7 +367,10 @@ async function compactHistoryMessages(
         const text = res.text.trim();
         if (text) {
           return {
-            summary: `[上下文交接摘要 · LLM 压缩 ${olderMessages.length} 条对话]\n${text}`,
+            summary:
+              locale === 'en'
+                ? `[Context Handoff · Compacted ${olderMessages.length} earlier messages]\n${text}`
+                : `[上下文交接摘要 · LLM 压缩 ${olderMessages.length} 条对话]\n${text}`,
             strategy: 'llm',
           };
         }
@@ -361,8 +381,81 @@ async function compactHistoryMessages(
   }
 
   return {
-    summary: buildExtractiveCompactionSummary(olderMessages),
+    summary: buildExtractiveCompactionSummary(olderMessages, locale),
     strategy: 'extractive',
+  };
+}
+
+export interface ManualCompactChatResult {
+  ok: boolean;
+  messages: ChatMessage[];
+  beforeTokens: number;
+  afterTokens: number;
+  compactedCount: number;
+  strategy: 'llm' | 'extractive' | 'none';
+}
+
+/**
+ * Manually compacts earlier turns of a card's persisted chat history (`/compact` command).
+ * Summarizes older turns via LLM (falling back cleanly to deterministic extractive compaction offline)
+ * and persists the shortened history via `store.replaceChatHistory`.
+ */
+export async function compactCardChatHistory(
+  store: VaultStore,
+  cardId: string,
+  options: { locale?: AppLocale; keepRecent?: number; allowRemoteLlm?: boolean } = {},
+): Promise<ManualCompactChatResult> {
+  const history = store.getChatHistory(cardId);
+  const countTokens = (msgs: ChatMessage[]): number =>
+    msgs.reduce((sum, m) => sum + estimateTokens(m.content) + 4, 0);
+
+  const beforeTokens = countTokens(history);
+  if (history.length <= 2) {
+    return {
+      ok: true,
+      messages: history,
+      beforeTokens,
+      afterTokens: beforeTokens,
+      compactedCount: 0,
+      strategy: 'none',
+    };
+  }
+
+  const locale: AppLocale = options.locale ?? store.getPreferences().locale ?? 'zh-CN';
+  const keepRecent = Math.max(
+    1,
+    Math.min(history.length - 1, options.keepRecent ?? (history.length <= 4 ? 1 : 2)),
+  );
+  const splitIdx = history.length - keepRecent;
+  const olderMessages = history.slice(0, splitIdx);
+  const recentMessages = history.slice(splitIdx);
+
+  const { summary, strategy } = await compactHistoryMessages(
+    store.getSettings(),
+    olderMessages,
+    options.allowRemoteLlm !== false,
+    locale,
+  );
+
+  const summaryMsg: ChatMessage = {
+    id: `msg-compact-${Date.now().toString(36)}`,
+    role: 'assistant',
+    content: summary,
+    timestamp: new Date().toISOString(),
+    modelUsed: strategy === 'llm' ? 'context-compactor-llm' : 'context-compactor',
+  };
+
+  const nextMessages = [summaryMsg, ...recentMessages];
+  const saved = store.replaceChatHistory(cardId, nextMessages);
+  const afterTokens = countTokens(saved);
+
+  return {
+    ok: true,
+    messages: saved,
+    beforeTokens,
+    afterTokens,
+    compactedCount: olderMessages.length,
+    strategy,
   };
 }
 

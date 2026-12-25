@@ -55,6 +55,7 @@ import {
   defaultMcpClientManager,
   type McpClientManager,
 } from './harness/mcp-client.js';
+import { compactCardChatHistory } from './harness/context-engine.js';
 import { transcribeMedia } from './harness/media-transcriber.js';
 import { defaultSkillRegistry } from './harness/skills.js';
 import { ingestWebSource } from './harness/web-ingestor.js';
@@ -976,6 +977,37 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
   app.delete('/api/chats/:cardId', (c) => {
     store.clearChatHistory(c.req.param('cardId'));
     return c.json({ ok: true });
+  });
+
+  app.post('/api/chats/:cardId/rewind', async (c) => {
+    const cardId = c.req.param('cardId');
+    let body: { keepCount?: unknown };
+    try {
+      body = (await c.req.json()) as { keepCount?: unknown };
+    } catch {
+      return c.json({ error: 'Invalid JSON body; keepCount is required' }, 400);
+    }
+    const keepCount = Number(body.keepCount);
+    if (!Number.isInteger(keepCount) || keepCount < 0) {
+      return c.json({ error: 'keepCount must be a non-negative integer' }, 400);
+    }
+    const messages = store.rewindChatHistory(cardId, keepCount);
+    return c.json({ ok: true, messages });
+  });
+
+  app.post('/api/chats/:cardId/compact', async (c) => {
+    const cardId = c.req.param('cardId');
+    let locale: AppLocale | undefined;
+    try {
+      const body = (await c.req.json()) as { pluginId?: string; locale?: unknown };
+      if (body?.locale === 'en' || body?.locale === 'zh-CN') {
+        locale = body.locale;
+      }
+    } catch {
+      // Allow empty body
+    }
+    const result = await compactCardChatHistory(store, cardId, { locale });
+    return c.json(result);
   });
 
   // Settings

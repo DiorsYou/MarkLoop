@@ -122,6 +122,14 @@ export interface ImportUrlReferenceResponse {
   links: LinkedReferenceItem[];
 }
 
+export interface CompactChatResponse {
+  ok: boolean;
+  messages: ChatMessage[];
+  beforeTokens: number;
+  afterTokens: number;
+  compactedCount: number;
+}
+
 export interface ToggleReferenceResponse {
   files: ReferenceFileItem[];
   links: LinkedReferenceItem[];
@@ -524,6 +532,45 @@ export async function fetchChatHistory(cardId: string): Promise<ChatMessage[]> {
 
 export async function clearChatHistory(cardId: string): Promise<void> {
   await requestJson<unknown>(`/chats/${encodeURIComponent(cardId)}`, { method: 'DELETE' });
+}
+
+export async function rewindCardChat(
+  cardId: string,
+  keepCount: number,
+): Promise<ChatMessage[]> {
+  const safeKeep = Math.max(0, Math.floor(keepCount));
+  const data = await requestJson<unknown>(`/chats/${encodeURIComponent(cardId)}/rewind`, {
+    method: 'POST',
+    body: JSON.stringify({ keepCount: safeKeep }),
+  });
+  return unwrapArray<ChatMessage>(data, ['messages', 'history', 'chats']);
+}
+
+export async function compactCardChat(
+  pluginId: string,
+  cardId: string,
+  locale?: AppLocale,
+): Promise<CompactChatResponse> {
+  const data = await requestJson<{
+    ok?: boolean;
+    messages?: ChatMessage[];
+    beforeTokens?: number;
+    afterTokens?: number;
+    compactedCount?: number;
+  }>(`/chats/${encodeURIComponent(cardId)}/compact`, {
+    method: 'POST',
+    body: JSON.stringify({
+      pluginId,
+      ...(locale ? { locale } : {}),
+    }),
+  });
+  return {
+    ok: data?.ok !== false,
+    messages: unwrapArray<ChatMessage>(data, ['messages', 'history', 'chats']),
+    beforeTokens: typeof data?.beforeTokens === 'number' ? data.beforeTokens : 0,
+    afterTokens: typeof data?.afterTokens === 'number' ? data.afterTokens : 0,
+    compactedCount: typeof data?.compactedCount === 'number' ? data.compactedCount : 0,
+  };
 }
 
 export async function fetchSettings(): Promise<PublicSettings> {

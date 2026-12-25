@@ -33,7 +33,7 @@ A local-first personal learning workspace and desktop app with an integrated AI 
 
 - **Local Multimedia & Online Reference Library**
   - Link local files or entire directories directly without copying (`PDF`, `EPUB`, `DOCX`, `XLSX`, `CSV`, `HTML`, `Markdown`, `SRT`, `PNG`, `JPG`, `GIF`, `WEBP`, `MP3`, `WAV`, `M4A`, `MP4`, `AVI`, `MKV`, `MOV`, `WEBM`, etc.). Large documents are inspected incrementally via table of contents, keyword search, and targeted chunks.
-  - Import webpages, `llms.txt` documentation indexes, and GitHub repositories as offline Markdown snapshots (with SSRF protection against private network targets).
+  - Import webpages, `llms.txt` documentation indexes, and GitHub repositories as offline Markdown snapshots (with SSRF protection against private network targets), or let the assistant save structured research notes into any library via `save_reference_note`.
   - Search across enabled references using a hybrid SQLite FTS5 / BM25 index, toggle individual sources on or off per question, and optionally restrict answers to the reference library with inline `[n: source · location]` citations.
 
 - **Video & Window Capture Study Companion**
@@ -41,10 +41,10 @@ A local-first personal learning workspace and desktop app with an integrated AI 
   - Optional frame-change detection automatically captures slides when the screen settles and asks the assistant to record timestamped highlight notes; optional Whisper speech-to-text transcribes audio slices into searchable notes.
 
 - **Controllable AI Study Assistant, MCP Client & Custom Tools**
-  - Stop generation at any time (`Esc`), send a follow-up message mid-stream (`Enter`) to redirect the response without losing already-generated text (`Shift+Enter` for a new line), and adjust per-turn thinking effort (`low` / `medium` / `high`).
-  - Built-in `/` slash commands (`/card`, `/plan`, `/sticky`, `/quiz`, `/feynman`, `/compare`, `/deep`, `/review`, `/clear`), plus custom user commands loaded automatically from `vault/skills/*.md`.
+  - Stop generation at any time (`Esc`, restoring unsent prompts back to the input box), send a follow-up mid-stream (`Enter`) to redirect, or queue the next message (`Ctrl+Enter`) to send automatically when the current reply finishes (`Shift+Enter` for a new line). Adjust per-turn thinking effort (`low` / `medium` / `high`), edit and resend, regenerate, rewind to an earlier turn, or save any reply directly as a card or sticky note.
+  - Built-in `/` slash commands (`/card`, `/plan`, `/sticky`, `/quiz`, `/feynman`, `/compare`, `/deep`, `/review`, `/compact`, `/clear`), plus custom user commands loaded automatically from `vault/skills/*.md`.
   - Use `@` to explicitly reference cards, source files, or sticky notes. The assistant can also perform safe workspace UI actions (open a workspace/card, toggle theme, collapse the card grid, enter fullscreen focus, or start a focus timer).
-  - Connect external HTTP or stdio **MCP servers** (with API keys stripped from stdio subprocesses) so their tools appear alongside built-in tools; when encountering an unsupported local format, the assistant can also draft an approval-gated Python tool persisted in `vault/tools/` and run in an env-stripped subprocess.
+  - Connect external HTTP or stdio **MCP servers** (with API keys stripped from stdio subprocesses) so their tools appear alongside built-in tools; when encountering an unsupported local format or external API query, the assistant can draft an approval-gated Python tool persisted in `vault/tools/` (see [`examples/tools/paper_search.py`](./examples/tools/paper_search.py) for a multi-source stdin/stdout JSON example) and save curated outputs via `save_reference_note`.
   - Tool calls, permission checks, token usage, and sanitized runtime diagnostics (recent error ring buffer and boot log tail) are inspectable from the X-Ray drawer and Settings.
   - Automatically queries `/v1/models` to detect model context limits and native image input support (BYOK: DeepSeek, OpenAI-compatible endpoints, OpenAI, Anthropic Claude, Google Gemini, and local Ollama).
 
@@ -66,6 +66,7 @@ MarkLoop/
 ├── apps/web/              # React 19 + Vite + Tailwind CSS + Zustand frontend
 │   └── src/locales/       # Decoupled Chinese / English i18n dictionaries (os & workbench)
 ├── apps/desktop/          # Electron desktop shell (in-process server, native dialogs, window capture, floating stickies)
+├── examples/tools/        # Standalone example scripts showing the custom Python tool contract
 └── docs/images/           # Bilingual documentation screenshots (EN & zh-CN)
 ```
 

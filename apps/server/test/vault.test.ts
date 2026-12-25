@@ -997,4 +997,33 @@ describe('VaultStore', () => {
       fs.rmSync(enDir, { recursive: true, force: true });
     }
   });
+
+  it('supports atomic replaceChatHistory and bounded rewindChatHistory', () => {
+    const cardId = 'card-chat-rewind-test';
+    const m1 = store.appendChatMessage(cardId, { role: 'user', content: 'Turn 1 Q' });
+    const m2 = store.appendChatMessage(cardId, { role: 'assistant', content: 'Turn 1 A' });
+    store.appendChatMessage(cardId, { role: 'user', content: 'Turn 2 Q' });
+    store.appendChatMessage(cardId, { role: 'assistant', content: 'Turn 2 A' });
+    expect(store.getChatHistory(cardId).length).toBe(4);
+
+    // Overflow keepCount clamps cleanly to length
+    expect(store.rewindChatHistory(cardId, 99).length).toBe(4);
+
+    // Rewind to keep first 2 messages
+    const rewound = store.rewindChatHistory(cardId, 2);
+    expect(rewound.map((m) => m.id)).toEqual([m1.id, m2.id]);
+    expect(store.getChatHistory(cardId).length).toBe(2);
+
+    // replaceChatHistory overwrites atomically (used by /compact)
+    const compacted = store.replaceChatHistory(cardId, [
+      { id: 'msg-summary', role: 'assistant', content: 'Compacted summary', timestamp: new Date().toISOString() },
+      { id: 'msg-last', role: 'user', content: 'Latest follow-up', timestamp: new Date().toISOString() },
+    ]);
+    expect(compacted.length).toBe(2);
+    expect(store.getChatHistory(cardId)[0].content).toBe('Compacted summary');
+
+    // Negative keepCount clamps to 0
+    expect(store.rewindChatHistory(cardId, -5)).toEqual([]);
+    expect(store.getChatHistory(cardId)).toEqual([]);
+  });
 });

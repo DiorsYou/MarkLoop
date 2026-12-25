@@ -576,6 +576,8 @@ export const osEn: OsMessages = {
   'store.errToggleTool': 'Failed to toggle custom tool',
   'store.errRemoveTool': 'Failed to delete local tool',
   'store.errClearChat': 'Failed to clear chat history',
+  'store.errRewindChat': 'Failed to rewind chat history',
+  'store.errCompactChat': 'Failed to compact chat context',
   'store.skill.card.name': 'Create Study Card',
   'store.skill.card.desc': 'Turn the current topic or @sources into a structured Markdown card',
   'store.skill.card.prompt':
@@ -608,6 +610,9 @@ export const osEn: OsMessages = {
   'store.skill.review.desc': 'Combine widget state, highlights, and review history into next steps',
   'store.skill.review.prompt':
     'Use the current card’s interactive telemetry, highlights, and review state to identify weak spots and propose 3 concrete next steps.',
+  'store.skill.compact.name': 'Compact Context',
+  'store.skill.compact.desc':
+    'Summarize earlier turns into a concise recap to free context budget',
   'store.skill.clear.name': 'Clear Chat',
   'store.skill.clear.desc': 'Clear the current card’s chat history and start fresh',
 };

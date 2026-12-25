@@ -11,14 +11,20 @@ import {
   AlertCircle,
   AtSign,
   BookOpen,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Code2,
+  Copy,
   CornerDownLeft,
+  FilePlus2,
   FileText,
   Link2,
+  ListEnd,
   Loader2,
+  Pencil,
+  RotateCcw,
   Send,
   ShieldAlert,
   ShieldCheck,
@@ -27,11 +33,12 @@ import {
   Square,
   StickyNote as StickyNoteIcon,
   Trash2,
+  Undo2,
   Wrench,
   X,
 } from 'lucide-react';
 import { listPluginReferences, type ReferenceFileItem } from '../../lib/api';
-import { useOSStore } from '../../store/useOSStore';
+import { useOSStore, type SendAgentMessageOpts } from '../../store/useOSStore';
 import { SketchMarkdown } from '../common/SketchMarkdown';
 import {
   tWorkbench,
@@ -126,6 +133,7 @@ const TOOL_LABEL_KEY_MAP: Record<string, WorkbenchMessageKey> = {
   list_plugin_cards: 'agent.tool.list_plugin_cards',
   append_video_note: 'agent.tool.append_video_note',
   vision_bridge: 'agent.tool.vision_bridge',
+  save_reference_note: 'agent.tool.save_reference_note',
 };
 
 function formatToolLabel(name: string, locale: AppLocale): string {
@@ -228,15 +236,24 @@ export function AgentPane({
   const [proposalResults, setProposalResults] = useState<
     Array<{ id: string; name: string; status: 'approved' | 'rejected'; output: string }>
   >([]);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [savedCardMsgId, setSavedCardMsgId] = useState<string | null>(null);
+  const [pinnedStickyMsgId, setPinnedStickyMsgId] = useState<string | null>(null);
+  const [rewinding, setRewinding] = useState(false);
+  const [compacting, setCompacting] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   const feedScrollRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const lastDraftSeqRef = useRef<number>(0);
+  const statusTimerRef = useRef<number | null>(null);
+  const actionTimerRef = useRef<number | null>(null);
 
   const chatsByCard = useOSStore((s) => s.chatsByCard);
   const streamingCardId = useOSStore((s) => s.streamingCardId);
   const streamingText = useOSStore((s) => s.streamingText);
+  const queuedAgentMessage = useOSStore((s) => s.queuedAgentMessage);
   const widgetTelemetry = useOSStore((s) => s.widgetTelemetry);
   const settings = useOSStore((s) => s.settings);
   const stickies = useOSStore((s) => s.stickies);
@@ -247,6 +264,12 @@ export function AgentPane({
   const setPendingAgentDraft = useOSStore((s) => s.setPendingAgentDraft);
   const sendAgentMessage = useOSStore((s) => s.sendAgentMessage);
   const abortAgentStream = useOSStore((s) => s.abortAgentStream);
+  const enqueueAgentMessage = useOSStore((s) => s.enqueueAgentMessage);
+  const clearQueuedAgentMessage = useOSStore((s) => s.clearQueuedAgentMessage);
+  const rewindChat = useOSStore((s) => s.rewindChat);
+  const compactChat = useOSStore((s) => s.compactChat);
+  const addCard = useOSStore((s) => s.addCard);
+  const addSticky = useOSStore((s) => s.addSticky);
   const approveToolProposal = useOSStore((s) => s.approveToolProposal);
   const rejectToolProposal = useOSStore((s) => s.rejectToolProposal);
   const setCompareCard = useOSStore((s) => s.setCompareCard);
@@ -256,6 +279,79 @@ export function AgentPane({
   const messages = chatsByCard[activeCard.id] ?? [];
   const isStreamingHere = streamingCardId === activeCard.id;
   const hasTelemetry = Boolean(widgetTelemetry[activeCard.id]);
+  const queuedForThisCard =
+    queuedAgentMessage && queuedAgentMessage.cardId === activeCard.id
+      ? queuedAgentMessage
+      : null;
+
+  const showStatusNotice = (text: string, durationMs = 3600) => {
+    setStatusNotice(text);
+    if (statusTimerRef.current !== null) {
+      window.clearTimeout(statusTimerRef.current);
+    }
+    if (durationMs > 0) {
+      statusTimerRef.current = window.setTimeout(() => {
+        setStatusNotice((curr) => (curr === text ? null : curr));
+      }, durationMs);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (statusTimerRef.current !== null) {
+        window.clearTimeout(statusTimerRef.current);
+      }
+      if (actionTimerRef.current !== null) {
+        window.clearTimeout(actionTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleStopStream = () => {
+    const result = abortAgentStream('stop');
+    if (result.restoredPrompt) {
+      const restored = result.restoredPrompt;
+      setInput((curr) => (curr.trim() ? curr : restored));
+      setCaretPos(restored.length);
+      showStatusNotice(t('agent.abortedRestoredNotice'));
+      window.requestAnimationFrame(() => {
+        const ta = textareaRef.current;
+        if (ta) {
+          ta.focus();
+          ta.setSelectionRange(ta.value.length, ta.value.length);
+        }
+      });
+    }
+  };
+
+  const handleRunCompact = async () => {
+    if (compacting || isStreamingHere) return;
+    setCompacting(true);
+    showStatusNotice(t('agent.compactingNotice'), 0);
+    try {
+      const res = await compactChat(plugin.id, activeCard.id);
+      if (!res) {
+        showStatusNotice(t('agent.compactFailedNotice'));
+        return;
+      }
+      if (res.compactedCount === 0) {
+        showStatusNotice(t('agent.compactNothingNotice'));
+        return;
+      }
+      showStatusNotice(
+        t('agent.compactedNotice', {
+          before: res.beforeTokens,
+          after: res.afterTokens,
+          count: res.compactedCount,
+        }),
+        4800
+      );
+    } catch {
+      showStatusNotice(t('agent.compactFailedNotice'));
+    } finally {
+      setCompacting(false);
+    }
+  };
 
   useEffect(() => {
     if (streamingCardId) {
@@ -420,10 +516,11 @@ export function AgentPane({
       if (e.key !== 'Escape') return;
       if (activePaletteKind) return; // Let textarea close popover first
       e.preventDefault();
-      abortAgentStream('stop');
+      handleStopStream();
     };
     window.addEventListener('keydown', onGlobalKeyDown);
     return () => window.removeEventListener('keydown', onGlobalKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isStreamingHere, activePaletteKind, abortAgentStream]);
 
   // Filtered Slash Skills
@@ -532,6 +629,13 @@ export function AgentPane({
       return;
     }
 
+    if (skill.localAction === 'compact_chat') {
+      setActiveSkill(null);
+      void handleRunCompact();
+      textareaRef.current?.focus();
+      return;
+    }
+
     setActiveSkill(skill);
     if (
       skill.preferredMode === 'explain' ||
@@ -562,10 +666,10 @@ export function AgentPane({
     textareaRef.current?.focus();
   };
 
-  const handleSend = (
+  const prepareOutgoingPayload = (
     overrideMessage?: string,
     overrideMode?: AgentChatRequest['mode']
-  ) => {
+  ): SendAgentMessageOpts | null => {
     const rawText = (overrideMessage ?? input).trim();
 
     // Direct typed `/clear` shortcut
@@ -576,7 +680,16 @@ export function AgentPane({
       setMentionedStickyIds([]);
       setManualMenu(null);
       void clearCardChat(activeCard.id);
-      return;
+      return null;
+    }
+
+    // Direct typed `/compact` shortcut
+    if (!overrideMessage && rawText === '/compact') {
+      setInput('');
+      setActiveSkill(null);
+      setManualMenu(null);
+      void handleRunCompact();
+      return null;
     }
 
     // Auto-recognize inline typed `/cmd rest` if no skill chip is pinned yet
@@ -592,7 +705,12 @@ export function AgentPane({
           if (matched.localAction === 'clear_chat') {
             setInput('');
             void clearCardChat(activeCard.id);
-            return;
+            return null;
+          }
+          if (matched.localAction === 'compact_chat') {
+            setInput('');
+            void handleRunCompact();
+            return null;
           }
           resolvedSkill = matched;
           effectiveMessage = (cmdMatch[2] ?? '').trim();
@@ -607,7 +725,7 @@ export function AgentPane({
       });
     }
 
-    if (!effectiveMessage) return;
+    if (!effectiveMessage) return null;
 
     const effectiveMode =
       overrideMode ?? resolvedSkill?.preferredMode ?? mode;
@@ -636,14 +754,154 @@ export function AgentPane({
       setDismissedTriggerKey(null);
     }
 
-    isNearBottomRef.current = true;
-    void sendAgentMessage({
+    return {
       message: effectiveMessage,
       mode: effectiveMode,
       compareCardId: compareCard?.id,
       skillCommand: skillCmd,
       mentionedRefNames: refsToSend,
       mentionedStickyIds: stickiesToSend,
+      enabledRefNames: pluginReferences.length > 0 ? enabledRefNames : undefined,
+      strictGrounding: strictGrounding || undefined,
+      reasoningEffort,
+    };
+  };
+
+  const handleSend = (
+    overrideMessage?: string,
+    overrideMode?: AgentChatRequest['mode']
+  ) => {
+    const payload = prepareOutgoingPayload(overrideMessage, overrideMode);
+    if (!payload) return;
+    isNearBottomRef.current = true;
+    void sendAgentMessage(payload);
+  };
+
+  const handleQueueMessage = () => {
+    const payload = prepareOutgoingPayload();
+    if (!payload) return;
+    enqueueAgentMessage(payload, activeCard.id);
+    textareaRef.current?.focus();
+  };
+
+  const handleEditUserMessage = async (idx: number, content: string) => {
+    if (rewinding || isStreamingHere) return;
+    setRewinding(true);
+    try {
+      await rewindChat(activeCard.id, idx);
+      setInput(content);
+      setCaretPos(content.length);
+      setManualMenu(null);
+      setDismissedTriggerKey(null);
+      window.requestAnimationFrame(() => {
+        const ta = textareaRef.current;
+        if (ta) {
+          ta.focus();
+          ta.setSelectionRange(content.length, content.length);
+        }
+      });
+    } finally {
+      setRewinding(false);
+    }
+  };
+
+  const handleRewindToTurn = async (keepCount: number) => {
+    if (rewinding || isStreamingHere) return;
+    setRewinding(true);
+    try {
+      await rewindChat(activeCard.id, keepCount);
+    } finally {
+      setRewinding(false);
+    }
+  };
+
+  const handleCopyMessage = async (msgId: string, content: string) => {
+    try {
+      await navigator.clipboard.writeText(content);
+    } catch {
+      const temp = document.createElement('textarea');
+      temp.value = content;
+      temp.style.position = 'fixed';
+      temp.style.opacity = '0';
+      document.body.appendChild(temp);
+      temp.select();
+      try {
+        document.execCommand('copy');
+      } finally {
+        document.body.removeChild(temp);
+      }
+    }
+    setCopiedMsgId(msgId);
+    if (actionTimerRef.current !== null) window.clearTimeout(actionTimerRef.current);
+    actionTimerRef.current = window.setTimeout(() => {
+      setCopiedMsgId((curr) => (curr === msgId ? null : curr));
+    }, 1800);
+  };
+
+  const handleSaveReplyAsCard = async (msgId: string, content: string) => {
+    const headingMatch = /^#{1,3}\s+(.+)$/m.exec(content);
+    const derivedTitle = (
+      headingMatch?.[1]?.replace(/[*_`[\]]/g, '').trim() ||
+      t('agent.msg.saveCardTitlePrefix', { card: activeCard.title })
+    ).slice(0, 64);
+
+    const firstPlainLine =
+      content
+        .split(/\r?\n/)
+        .map((line) => line.replace(/^#+\s*|[-*>\d.]+\s*|[*_`]/g, '').trim())
+        .find((line) => line.length >= 6) || derivedTitle;
+
+    const created = await addCard(plugin.id, {
+      title: derivedTitle,
+      tag: t('agent.msg.saveCardTag'),
+      summary: firstPlainLine.slice(0, 110),
+      renderKind: 'markdown',
+      content,
+      accent: activeCard.accent || 'cream',
+      bentoSpan: 'square',
+      estimatedMinutes: 5,
+    });
+    if (created) {
+      setSavedCardMsgId(msgId);
+      if (actionTimerRef.current !== null) window.clearTimeout(actionTimerRef.current);
+      actionTimerRef.current = window.setTimeout(() => {
+        setSavedCardMsgId((curr) => (curr === msgId ? null : curr));
+      }, 2200);
+    }
+  };
+
+  const handlePinReplySticky = async (msgId: string, content: string) => {
+    const body = content.replace(/\s+/g, ' ').trim().slice(0, 260);
+    await addSticky(activeCard.title, body, activeCard.accent, plugin.id, activeCard.id);
+    setPinnedStickyMsgId(msgId);
+    if (actionTimerRef.current !== null) window.clearTimeout(actionTimerRef.current);
+    actionTimerRef.current = window.setTimeout(() => {
+      setPinnedStickyMsgId((curr) => (curr === msgId ? null : curr));
+    }, 2000);
+  };
+
+  const handleRegenerateAssistant = async (assistantIdx: number) => {
+    if (rewinding || isStreamingHere) return;
+    let prevUserIdx = -1;
+    for (let j = assistantIdx - 1; j >= 0; j -= 1) {
+      if (messages[j].role === 'user') {
+        prevUserIdx = j;
+        break;
+      }
+    }
+    if (prevUserIdx < 0) return;
+    const promptText = messages[prevUserIdx].content;
+    setRewinding(true);
+    try {
+      await rewindChat(activeCard.id, prevUserIdx);
+    } finally {
+      setRewinding(false);
+    }
+    isNearBottomRef.current = true;
+    void sendAgentMessage({
+      message: promptText,
+      mode,
+      compareCardId: compareCard?.id,
       enabledRefNames: pluginReferences.length > 0 ? enabledRefNames : undefined,
       strictGrounding: strictGrounding || undefined,
       reasoningEffort,
@@ -691,7 +949,13 @@ export function AgentPane({
 
     if (e.key === 'Escape' && isStreamingHere) {
       e.preventDefault();
-      abortAgentStream('stop');
+      handleStopStream();
+      return;
+    }
+
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && isStreamingHere) {
+      e.preventDefault();
+      handleQueueMessage();
       return;
     }
 
@@ -978,8 +1242,10 @@ export function AgentPane({
           messages.map((msg, idx) => {
             const isUser = msg.role === 'user';
             const isLastMessage = idx === messages.length - 1;
+            const hasPrecedingUser =
+              !isUser && messages.slice(0, idx).some((m) => m.role === 'user');
             return (
-              <div key={msg.id} className="space-y-1.5 w-full min-w-0">
+              <div key={msg.id} className="space-y-1.5 w-full min-w-0 group/msg">
                 <div
                   className={`flex flex-col w-full min-w-0 ${
                     isUser ? 'items-end' : 'items-start'
@@ -1006,10 +1272,145 @@ export function AgentPane({
                       <SketchMarkdown content={msg.content} compact />
                     )}
                   </div>
-                  {!isUser && msg.modelUsed && (
-                    <span className="mt-0.5 px-1 text-[9px] font-bold opacity-55">
-                      {msg.modelUsed}
-                    </span>
+
+                  {/* Per-Message Action Bar (User: Edit & Rewind | Assistant: Copy / Save Card / Sticky / Regenerate / Rewind) */}
+                  {!isStreamingHere && (
+                    <div
+                      className={`mt-1 flex flex-wrap items-center gap-1 text-[10px] font-bold transition-opacity ${
+                        isUser
+                          ? 'justify-end opacity-65 group-hover/msg:opacity-100 focus-within:opacity-100'
+                          : 'justify-start opacity-75 group-hover/msg:opacity-100 focus-within:opacity-100'
+                      }`}
+                    >
+                      {isUser ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={rewinding}
+                            onClick={() => void handleEditUserMessage(idx, msg.content)}
+                            title={t('agent.msg.editResendTitle')}
+                            className="px-1.5 py-0.5 rounded border border-current/35 fill-paper hover:bg-[var(--fill-cream)] inline-flex items-center gap-0.5 cursor-pointer disabled:opacity-45"
+                          >
+                            <Pencil className="w-2.5 h-2.5" />
+                            {t('agent.msg.editResend')}
+                          </button>
+                          {!isLastMessage && (
+                            <button
+                              type="button"
+                              disabled={rewinding}
+                              onClick={() => void handleRewindToTurn(idx + 1)}
+                              title={t('agent.msg.rewindHereTitle')}
+                              className="px-1.5 py-0.5 rounded border border-current/35 fill-paper hover:bg-[var(--fill-coral)] inline-flex items-center gap-0.5 cursor-pointer disabled:opacity-45"
+                            >
+                              <Undo2 className="w-2.5 h-2.5" />
+                              {t('agent.msg.rewindHere')}
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyMessage(msg.id, msg.content)}
+                            className={`px-1.5 py-0.5 rounded border border-current/35 inline-flex items-center gap-0.5 cursor-pointer ${
+                              copiedMsgId === msg.id
+                                ? 'fill-mint font-black'
+                                : 'fill-paper hover:bg-[var(--fill-cream)]'
+                            }`}
+                          >
+                            {copiedMsgId === msg.id ? (
+                              <>
+                                <Check className="w-2.5 h-2.5" />
+                                {t('agent.msg.copied')}
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-2.5 h-2.5" />
+                                {t('agent.msg.copy')}
+                              </>
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveReplyAsCard(msg.id, msg.content)}
+                            title={t('agent.msg.saveAsCardTitle')}
+                            className={`px-1.5 py-0.5 rounded border border-current/35 inline-flex items-center gap-0.5 cursor-pointer ${
+                              savedCardMsgId === msg.id
+                                ? 'fill-mint font-black'
+                                : 'fill-paper hover:bg-[var(--fill-sky)]'
+                            }`}
+                          >
+                            {savedCardMsgId === msg.id ? (
+                              <>
+                                <Check className="w-2.5 h-2.5" />
+                                {t('agent.msg.savedAsCard')}
+                              </>
+                            ) : (
+                              <>
+                                <FilePlus2 className="w-2.5 h-2.5" />
+                                {t('agent.msg.saveAsCard')}
+                              </>
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => void handlePinReplySticky(msg.id, msg.content)}
+                            title={t('agent.msg.pinStickyTitle')}
+                            className={`px-1.5 py-0.5 rounded border border-current/35 inline-flex items-center gap-0.5 cursor-pointer ${
+                              pinnedStickyMsgId === msg.id
+                                ? 'fill-mint font-black'
+                                : 'fill-paper hover:bg-[var(--fill-cream)]'
+                            }`}
+                          >
+                            {pinnedStickyMsgId === msg.id ? (
+                              <>
+                                <Check className="w-2.5 h-2.5" />
+                                {t('agent.msg.pinnedSticky')}
+                              </>
+                            ) : (
+                              <>
+                                <StickyNoteIcon className="w-2.5 h-2.5" />
+                                {t('agent.msg.pinSticky')}
+                              </>
+                            )}
+                          </button>
+
+                          {hasPrecedingUser && (
+                            <button
+                              type="button"
+                              disabled={rewinding}
+                              onClick={() => void handleRegenerateAssistant(idx)}
+                              title={t('agent.msg.regenerateTitle')}
+                              className="px-1.5 py-0.5 rounded border border-current/35 fill-paper hover:bg-[var(--fill-lilac)] inline-flex items-center gap-0.5 cursor-pointer disabled:opacity-45"
+                            >
+                              <RotateCcw className="w-2.5 h-2.5" />
+                              {t('agent.msg.regenerate')}
+                            </button>
+                          )}
+
+                          {!isLastMessage && (
+                            <button
+                              type="button"
+                              disabled={rewinding}
+                              onClick={() => void handleRewindToTurn(idx + 1)}
+                              title={t('agent.msg.rewindHereTitle')}
+                              className="px-1.5 py-0.5 rounded border border-current/35 fill-paper hover:bg-[var(--fill-coral)] inline-flex items-center gap-0.5 cursor-pointer disabled:opacity-45"
+                            >
+                              <Undo2 className="w-2.5 h-2.5" />
+                              {t('agent.msg.rewindHere')}
+                            </button>
+                          )}
+
+                          {msg.modelUsed && (
+                            <span className="px-1 text-[9px] font-bold opacity-55">
+                              {msg.modelUsed}
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </div>
                   )}
                 </div>
 
@@ -1411,6 +1812,50 @@ export function AgentPane({
           </div>
         )}
 
+        {/* Status Notice Banner (Compact / Abort-Restore feedback) */}
+        {statusNotice && (
+          <div className="mb-1.5 rounded-xl border-[1.5px] border-current fill-mint px-2 py-1 flex items-center justify-between gap-1.5 text-[10.5px] font-black">
+            <span className="inline-flex items-center gap-1 min-w-0 truncate">
+              {compacting && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
+              <span className="truncate">{statusNotice}</span>
+            </span>
+            {!compacting && (
+              <button
+                type="button"
+                onClick={() => setStatusNotice(null)}
+                aria-label={t('agent.proposalDismissAria')}
+                className="p-0.5 rounded hover:bg-black/10 cursor-pointer shrink-0"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Queued Next Message Banner (auto-sends when current stream finishes) */}
+        {queuedForThisCard && (
+          <div
+            title={queuedForThisCard.opts.message}
+            className="mb-1.5 rounded-xl border-[1.5px] border-current fill-cream px-2 py-1 flex items-center justify-between gap-1.5 text-[10.5px] font-black shadow-[1.5px_1.5px_0_var(--shadow-ink)]"
+          >
+            <span className="inline-flex items-center gap-1 min-w-0">
+              <ListEnd className="w-3 h-3 shrink-0" />
+              <span className="shrink-0">{t('agent.queuedBanner')}</span>
+              <span className="truncate opacity-85 font-bold">
+                {queuedForThisCard.opts.message}
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={clearQueuedAgentMessage}
+              aria-label={t('agent.queuedClearAria')}
+              className="p-0.5 rounded hover:bg-black/10 cursor-pointer shrink-0"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        )}
+
         {/* Active Context Chips Bar (Skill + @Card + @Refs + @Stickies) */}
         {hasContextChips && (
           <div className="flex flex-wrap items-center gap-1 mb-1.5">
@@ -1500,7 +1945,7 @@ export function AgentPane({
             </span>
             <span className="text-[10px] font-bold opacity-65 truncate">
               {isStreamingHere
-                ? t('agent.dockHintStreaming')
+                ? t('agent.dockHintStreamingQueue')
                 : t('agent.dockHintIdle')}
             </span>
           </div>
@@ -1582,7 +2027,7 @@ export function AgentPane({
                 <>
                   <button
                     type="button"
-                    onClick={() => abortAgentStream('stop')}
+                    onClick={handleStopStream}
                     title={t('agent.stopTitle')}
                     className="px-2 py-1 rounded-lg border-2 border-[#1E1D1B] bg-[#C82829] text-white text-[11px] font-black inline-flex items-center gap-1 shadow-[2px_2px_0_var(--shadow-ink)] hover:brightness-110 cursor-pointer"
                   >
@@ -1590,15 +2035,26 @@ export function AgentPane({
                     {t('agent.stopBtn')}
                   </button>
                   {hasDraftToSend && (
-                    <button
-                      type="button"
-                      onClick={() => handleSend()}
-                      title={t('agent.steerTitle')}
-                      className="ink-btn fill-coral px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <CornerDownLeft className="w-3 h-3" />
-                      {t('agent.steerBtn')}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleQueueMessage}
+                        title={t('agent.queueBtnTitle')}
+                        className="ink-btn fill-cream px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <ListEnd className="w-3 h-3" />
+                        {t('agent.queueBtn')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSend()}
+                        title={t('agent.steerTitle')}
+                        className="ink-btn fill-coral px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <CornerDownLeft className="w-3 h-3" />
+                        {t('agent.steerBtn')}
+                      </button>
+                    </>
                   )}
                 </>
               ) : (

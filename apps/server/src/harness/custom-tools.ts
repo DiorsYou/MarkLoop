@@ -16,7 +16,7 @@ export interface CustomToolExecutionResult {
 }
 
 const CUSTOM_TOOL_TIMEOUT_MS = 15_000;
-const CUSTOM_TOOL_MAX_OUTPUT_BYTES = 32 * 1024;
+const CUSTOM_TOOL_MAX_OUTPUT_BYTES = 96 * 1024;
 
 const SAFETY_RULES: Array<{ pattern: RegExp; warning: string }> = [
   {
@@ -24,7 +24,7 @@ const SAFETY_RULES: Array<{ pattern: RegExp; warning: string }> = [
     warning: '包含系统命令调用（subprocess / os.system），请确认脚本来源与命令内容安全',
   },
   {
-    pattern: /\b(?:eval|exec|__import__|compile)\s*\(/,
+    pattern: /(?<!\.)\b(?:eval|exec|__import__|compile)\s*\(/,
     warning: '包含动态代码执行（eval / exec / __import__），请仔细审查代码逻辑',
   },
   {
@@ -181,8 +181,8 @@ function spawnPythonWithCap(
       clearTimeout(timer);
       let stdout = Buffer.concat(stdoutChunks, stdoutBytes).toString('utf8');
       let stderr = Buffer.concat(stderrChunks, stderrBytes).toString('utf8');
-      if (stdoutTruncated) stdout += '\n...[stdout truncated at 32KB]';
-      if (stderrTruncated) stderr += '\n...[stderr truncated at 32KB]';
+      if (stdoutTruncated) stdout += '\n...[stdout truncated at 96KB]';
+      if (stderrTruncated) stderr += '\n...[stderr truncated at 96KB]';
 
       let parsed: unknown;
       const trimmedOut = stdout.trim();
@@ -222,7 +222,7 @@ function spawnPythonWithCap(
 
 /**
  * Executes an approved custom Python tool inside an isolated env-stripped subprocess
- * with JSON args on stdin, 15s hard timeout, and 32 KB stdout/stderr cap.
+ * with JSON args on stdin, 15s hard timeout, and 96 KB stdout/stderr cap.
  */
 export async function executeCustomTool(
   store: VaultStore,

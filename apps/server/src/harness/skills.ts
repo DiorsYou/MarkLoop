@@ -99,6 +99,15 @@ export const BUILTIN_LEARNING_SKILLS: LearningSkillDefinition[] = [
       '请综合审视当前卡片的 FSRS 复习进度、用户荧光笔划重点、互动卡片实时状态数据（如有）以及用户 `@` 引用的便签/资料，精准诊断目前最值得投入时间的 1–2 个薄弱环节，并给出具体可落地的「接下来 3 步复盘动作」（必要时可主动建议用 `/plan` 排入清单）。',
   },
   {
+    id: 'skill-compact',
+    command: '/compact',
+    name: '压缩上下文',
+    description: '将较早的对话轮次压缩为交接摘要，释放对话容量',
+    category: 'session',
+    localAction: 'compact_chat',
+    promptTemplate: '',
+  },
+  {
     id: 'skill-clear',
     command: '/clear',
     name: '清空本卡对话',
@@ -160,6 +169,11 @@ const EN_BUILTIN_SKILL_COPY: Record<
     description: 'Use FSRS status, highlights, and interactive card state to plan next 3 steps',
     promptTemplate:
       'Review the card’s FSRS progress, user highlights, interactive card state (if any), and @-mentioned notes/sources. Pinpoint the 1–2 highest-leverage weak spots and outline 3 concrete next steps (offering `/plan` if helpful).',
+  },
+  'skill-compact': {
+    name: 'Compact Context',
+    description: 'Summarize earlier turns into a compact handoff to free context space',
+    promptTemplate: '',
   },
   'skill-clear': {
     name: 'Clear Card Chat',

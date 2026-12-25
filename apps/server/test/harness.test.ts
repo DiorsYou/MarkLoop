@@ -2023,7 +2023,7 @@ describe('AgentLoop, ToolRegistry, Forger, Chunk Notes & Hono API Integration', 
   });
 
   it('enforces Tier-2 custom tool proposal -> approval -> env-stripped sandbox execution & dynamic ToolRegistry binding', async () => {
-    // 1. Static safety scanner flags risky constructs
+    // 1. Static safety scanner flags risky constructs without false-positiving on re.compile(...)
     const riskyWarnings = scanCustomToolCode(`
 import os, subprocess, shutil, requests
 eval("1+1")
@@ -2031,6 +2031,18 @@ shutil.rmtree("/tmp/demo")
 token = os.environ.get("oc_api")
 `);
     expect(riskyWarnings.length).toBeGreaterThanOrEqual(4);
+
+    const safeRegexWarnings = scanCustomToolCode(`
+import json, re, sys
+PAT = re.compile(r"\\s+")
+print(json.dumps({"ok": True}))
+`);
+    expect(safeRegexWarnings).toEqual([]);
+
+    const bareCompileWarnings = scanCustomToolCode(`
+code = compile("1 + 1", "<str>", "eval")
+`);
+    expect(bareCompileWarnings.some((w) => w.includes('动态代码执行'))).toBe(true);
 
     const plugin = store.listPlugins()[0];
     const card = plugin.cards[0];
@@ -2977,5 +2989,110 @@ token = os.environ.get("oc_api")
       emptyStore.close();
       fs.rmSync(emptyDir, { recursive: true, force: true });
     }
+  });
+
+  it('supports generic save_reference_note (with LibraryIndex indexing), /compact skill, chat rewind, and manual /compact', async () => {
+    const plugin = store.listPlugins()[0];
+    const card = plugin.cards[0];
+    const patches: Array<{ kind: string; pluginId?: string }> = [];
+    const registry = createDefaultToolRegistry();
+    const tools = createHarnessTools(
+      {
+        store,
+        settings: store.getSettings(),
+        pluginId: plugin.id,
+        cardId: card.id,
+        emitTrace: () => {},
+        emitStatePatch: (p) => {
+          patches.push(p);
+        },
+      },
+      registry,
+    );
+
+    // 1. Generic save_reference_note persists Markdown into Reference Library and indexes into LibraryIndex
+    expect(tools.save_reference_note).toBeDefined();
+    const saveRes = (await tools.save_reference_note.execute!(
+      {
+        title: 'Attention Scaling Digest',
+        content: 'Dividing query-key dot products by sqrt(d_k) prevents softmax saturation during training.',
+        sourceUrl: 'https://example.org/notes/attention-scaling',
+      },
+      { toolCallId: 'ref-note-1', messages: [] },
+    )) as { ok: boolean; filename: string; title: string };
+    expect(saveRes.ok).toBe(true);
+    expect(saveRes.filename).toContain('attention-scaling-digest');
+    expect(store.listReferences(plugin.id).some((r) => r.name === saveRes.filename)).toBe(true);
+    expect(patches.some((p) => p.kind === 'reference_linked' && p.pluginId === plugin.id)).toBe(true);
+
+    const libIdx = new LibraryIndex();
+    const cited = await libIdx.searchLibrary(store, plugin.id, 'softmax saturation');
+    expect(cited.citations.some((c) => c.sourceName === saveRes.filename)).toBe(true);
+
+    // 2. `/compact` exposed in GET /api/skills (both zh-CN and en)
+    const app = createApp(store);
+    const zhSkills = (await (await app.request('/api/skills')).json()) as Array<{
+      command: string;
+      name: string;
+      localAction?: string;
+    }>;
+    const enSkills = (await (await app.request('/api/skills?locale=en')).json()) as Array<{
+      command: string;
+      name: string;
+      localAction?: string;
+    }>;
+    expect(zhSkills.find((s) => s.command === '/compact')).toMatchObject({
+      name: '压缩上下文',
+      localAction: 'compact_chat',
+    });
+    expect(enSkills.find((s) => s.command === '/compact')).toMatchObject({
+      name: 'Compact Context',
+      localAction: 'compact_chat',
+    });
+
+    // 3. POST /api/chats/:cardId/rewind and POST /api/chats/:cardId/compact
+    store.clearChatHistory(card.id);
+    for (let i = 1; i <= 4; i++) {
+      store.appendChatMessage(card.id, {
+        role: 'user',
+        content: `Question turn ${i}: explain attention scaling factor sqrt(d_k) in detail ${'x'.repeat(80)}`,
+      });
+      store.appendChatMessage(card.id, {
+        role: 'assistant',
+        content: `Answer turn ${i}: dividing dot products by sqrt(d_k) keeps softmax gradients healthy ${'y'.repeat(120)}`,
+      });
+    }
+    expect(store.getChatHistory(card.id)).toHaveLength(8);
+
+    const rewindRes = await app.request(`/api/chats/${card.id}/rewind`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keepCount: 6 }),
+    });
+    expect(rewindRes.status).toBe(200);
+    const rewindJson = (await rewindRes.json()) as { ok: boolean; messages: ChatMessage[] };
+    expect(rewindJson.ok).toBe(true);
+    expect(rewindJson.messages).toHaveLength(6);
+    expect(store.getChatHistory(card.id)).toHaveLength(6);
+
+    const compactRes = await app.request(`/api/chats/${card.id}/compact`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pluginId: plugin.id, locale: 'en' }),
+    });
+    expect(compactRes.status).toBe(200);
+    const compactJson = (await compactRes.json()) as {
+      ok: boolean;
+      messages: ChatMessage[];
+      beforeTokens: number;
+      afterTokens: number;
+      compactedCount: number;
+    };
+    expect(compactJson.ok).toBe(true);
+    expect(compactJson.compactedCount).toBe(4);
+    expect(compactJson.messages).toHaveLength(3);
+    expect(compactJson.messages[0].content).toContain('Context Handoff');
+    expect(compactJson.afterTokens).toBeLessThan(compactJson.beforeTokens);
+    expect(store.getChatHistory(card.id)).toHaveLength(3);
   });
 });

@@ -1424,6 +1424,34 @@ export class VaultStore {
     }
   }
 
+  replaceChatHistory(cardId: string, messages: ChatMessage[]): ChatMessage[] {
+    this.ensureDirs();
+    const safeCardId = assertSafeId(cardId, 'cardId');
+    const now = new Date().toISOString();
+    const normalized: ChatMessage[] = (Array.isArray(messages) ? messages : [])
+      .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+      .map((m) => ({
+        id: typeof m.id === 'string' && m.id.trim() ? m.id.trim() : generateId('msg'),
+        role: m.role,
+        content: m.content,
+        timestamp: typeof m.timestamp === 'string' && m.timestamp.trim() ? m.timestamp : now,
+        ...(m.comparedCardTitle !== undefined ? { comparedCardTitle: m.comparedCardTitle } : {}),
+        ...(m.modelUsed !== undefined ? { modelUsed: m.modelUsed } : {}),
+      }));
+    writeJsonFile(this.chatFilePath(safeCardId), normalized);
+    return normalized;
+  }
+
+  rewindChatHistory(cardId: string, keepCount: number): ChatMessage[] {
+    this.ensureDirs();
+    const safeCardId = assertSafeId(cardId, 'cardId');
+    const current = this.getChatHistory(safeCardId);
+    const bounded = Number.isFinite(keepCount)
+      ? Math.max(0, Math.min(current.length, Math.floor(keepCount)))
+      : current.length;
+    return this.replaceChatHistory(safeCardId, current.slice(0, bounded));
+  }
+
   // -------------------- Reference Files --------------------
 
   private pluginReferencesDir(pluginId: string): string {
