@@ -89,13 +89,10 @@ export function OSHarnessBar() {
   const desktopMode = isDesktopApp();
   const isRunning = osCommandState.running;
 
-  // Global Ctrl+K / Cmd+K shortcut to focus OS Harness Command Bar, Esc to abort running command
+  // Global Esc shortcut to abort running OS command
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        textareaRef.current?.focus();
-      } else if (e.key === 'Escape' && useOSStore.getState().osCommandState.running) {
+      if (e.key === 'Escape' && useOSStore.getState().osCommandState.running) {
         e.preventDefault();
         useOSStore.getState().abortOSCommand('stop');
       }
@@ -189,14 +186,8 @@ export function OSHarnessBar() {
                   ? 'AI 正在执行中… 直接输入并按 Enter 可中途补充或调整方向（Esc 停止）'
                   : '告诉 AI 你想做什么：新建知识库、整理卡片、把便签做成小工具、安排今日计划…'
               }
-              className="ink-input w-full resize-none px-3 py-1.5 pr-14 text-sm leading-snug max-h-24 ink-scroll"
+              className="ink-input w-full resize-none px-3 py-1.5 text-sm leading-snug max-h-24 ink-scroll"
             />
-            <span
-              aria-hidden="true"
-              className="pointer-events-none hidden sm:inline-flex items-center rounded border border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5 text-[10px] font-black text-[var(--ink-soft)] absolute right-2 top-1/2 -translate-y-1/2"
-            >
-              Ctrl+K
-            </span>
           </div>
 
           {/* Controls: Effort Pill + Desktop Attach + Execute / Stop / Steer */}

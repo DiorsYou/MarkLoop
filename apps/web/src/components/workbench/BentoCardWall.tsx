@@ -319,108 +319,182 @@ function BentoCardTile({
                 : ''
       }`}
     >
-      {/* Top Row: Kind Badge + Minutes + Card Grid Controls */}
-      <div className="flex items-center justify-between gap-1 min-w-0">
-        <div className="flex items-center gap-1 min-w-0">
-          <span
-            className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border-[1.5px] border-current text-[10px] font-black leading-none shrink-0 ${badgeFill}`}
-          >
-            <KindIcon className="w-2.5 h-2.5 shrink-0" />
-            {kindLabel}
-          </span>
-          <span className="inline-flex items-center gap-0.5 text-[10px] font-extrabold opacity-75 shrink-0">
-            <Clock className="w-2.5 h-2.5" />
-            {card.estimatedMinutes}m
-          </span>
-        </div>
-
-        {/* Card Grid Controls: Pin, Size Pill, Rotate, Accent Dot, Lock/Delete */}
-        <div
-          onPointerDown={stopDrag}
-          onClick={stopDrag}
-          className="flex items-center gap-0.5 shrink-0"
-        >
-          <button
-            type="button"
-            onClick={onTogglePin}
-            title={isPinned ? '取消钉住（解锁）' : '钉住此格（自动整理不动 · 防误删）'}
-            aria-label={isPinned ? '取消钉住此卡片' : '钉住此卡片'}
-            className={`p-0.5 rounded border transition-all cursor-pointer ${
-              isPinned
-                ? 'border-current bg-[var(--ink)] text-[var(--bg-surface)] opacity-100 shadow-[1px_1px_0_var(--shadow-ink)]'
-                : `border-current/55 fill-paper hover:bg-[var(--fill-cream)] ${
-                    mobileLayout
-                      ? 'opacity-90'
-                      : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
-                  }`
-            }`}
-          >
-            <Pin className="w-2.5 h-2.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onCycleSpan}
-            title={`切换格子尺寸（当前 ${footprint.label}，点击循环 1×1 / 2×1 / 1×2 / 2×2）`}
-            className="px-1 py-0.5 rounded border border-current/60 fill-paper hover:bg-[var(--fill-cream)] font-mono text-[9px] font-black leading-none cursor-pointer"
-          >
-            {footprint.label}
-          </button>
-
-          <button
-            type="button"
-            onClick={onRotateSpan}
-            title="旋转横竖 (拖拽时按 R 键)"
-            aria-label="旋转横竖"
-            className={`p-0.5 rounded border border-current/55 fill-paper hover:bg-[var(--fill-sky)] transition-opacity cursor-pointer ${
-              mobileLayout ? 'opacity-90' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
-            }`}
-          >
-            <RotateCw className="w-2.5 h-2.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onCycleAccent}
-            title="切换卡片色卡"
-            aria-label="切换卡片色卡"
-            className={`w-3.5 h-3.5 rounded-full border-[1.5px] border-current fill-${card.accent} transition-opacity cursor-pointer ${
-              mobileLayout ? 'opacity-90' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
-            }`}
-          />
-
-          {isPinned ? (
-            <span
-              title="卡片已钉住，取消钉住后可删除"
-              aria-label="已锁定不可删除"
-              className="p-0.5 rounded border border-current/45 fill-paper opacity-75 inline-flex items-center justify-center"
+      {/* Top Row: Non-Overlapping Meta <-> Action Swap Slot (zero shift even on 1×1 / 1×2 cards) */}
+      <div className="min-h-[24px] flex items-center min-w-0">
+        {mobileLayout ? (
+          <div className="flex items-center justify-between gap-1 w-full min-w-0">
+            {!confirmDelete && (
+              <span
+                className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border-[1.5px] border-current text-[10px] font-black leading-none shrink-0 ${badgeFill}`}
+              >
+                <KindIcon className="w-2.5 h-2.5 shrink-0" />
+                {kindLabel}
+              </span>
+            )}
+            <div
+              onPointerDown={stopDrag}
+              onClick={stopDrag}
+              className="flex items-center justify-end gap-1 ml-auto shrink-0"
             >
-              <Lock className="w-2.5 h-2.5" />
-            </span>
-          ) : (
-            <button
-              type="button"
-              onClick={onDeleteClick}
-              title={confirmDelete ? '再次点击确认删除该卡片' : '删除卡片'}
-              aria-label={confirmDelete ? '确认删除卡片' : '删除卡片'}
-              className={`rounded border border-current font-black leading-none inline-flex items-center gap-0.5 transition-all cursor-pointer ${
-                confirmDelete
-                  ? 'px-1.5 py-0.5 bg-[#C82829] text-white border-[#1E1D1B] text-[9px] opacity-100'
-                  : `p-0.5 fill-paper hover:bg-[var(--fill-coral)] ${
-                      mobileLayout
-                        ? 'opacity-85'
-                        : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
-                    }`
-              }`}
-            >
-              {confirmDelete ? (
-                <span>确认删?</span>
+              <button
+                type="button"
+                onClick={onTogglePin}
+                title={isPinned ? '取消钉住（解锁）' : '钉住此格（自动整理不动 · 防误删）'}
+                aria-label={isPinned ? '取消钉住此卡片' : '钉住此卡片'}
+                className={`p-0.5 rounded border cursor-pointer ${
+                  isPinned
+                    ? 'border-current bg-[var(--ink)] text-[var(--bg-surface)]'
+                    : 'border-current/55 fill-paper'
+                }`}
+              >
+                <Pin className="w-2.5 h-2.5" />
+              </button>
+              <button
+                type="button"
+                onClick={onCycleSpan}
+                title={`切换格子尺寸（当前 ${footprint.label}）`}
+                className="px-1 py-0.5 rounded border border-current/60 fill-paper font-mono text-[9px] font-black leading-none cursor-pointer"
+              >
+                {footprint.label}
+              </button>
+              {isPinned ? (
+                <span
+                  title="卡片已钉住，取消钉住后可删除"
+                  aria-label="已锁定不可删除"
+                  className="p-0.5 rounded border border-current/45 fill-paper opacity-75 inline-flex items-center justify-center"
+                >
+                  <Lock className="w-2.5 h-2.5" />
+                </span>
               ) : (
-                <Trash2 className="w-2.5 h-2.5" />
+                <button
+                  type="button"
+                  onClick={onDeleteClick}
+                  title={confirmDelete ? '再次点击确认删除该卡片' : '删除卡片'}
+                  aria-label={confirmDelete ? '确认删除卡片' : '删除卡片'}
+                  className={`rounded border border-current font-black leading-none inline-flex items-center gap-0.5 cursor-pointer ${
+                    confirmDelete
+                      ? 'px-1.5 py-0.5 bg-[#C82829] text-white border-[#1E1D1B] text-[9px]'
+                      : 'p-0.5 fill-paper hover:bg-[var(--fill-coral)]'
+                  }`}
+                >
+                  {confirmDelete ? <span>确认删?</span> : <Trash2 className="w-2.5 h-2.5" />}
+                </button>
               )}
-            </button>
-          )}
-        </div>
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* Idle Meta View (swaps cleanly out on hover / confirmDelete) */}
+            <div
+              className={`${
+                confirmDelete ? 'hidden' : 'flex group-hover:hidden group-focus-within:hidden'
+              } items-center justify-between gap-1 w-full min-w-0`}
+            >
+              <div className="flex items-center gap-1 min-w-0 overflow-hidden">
+                <span
+                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border-[1.5px] border-current text-[10px] font-black leading-none shrink-0 ${badgeFill}`}
+                >
+                  <KindIcon className="w-2.5 h-2.5 shrink-0" />
+                  {kindLabel}
+                </span>
+                <span className="inline-flex items-center gap-0.5 text-[10px] font-extrabold opacity-75 truncate">
+                  <Clock className="w-2.5 h-2.5 shrink-0" />
+                  {card.estimatedMinutes}m
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                {isPinned && (
+                  <span
+                    title="已钉住"
+                    className="p-0.5 rounded border border-current bg-[var(--ink)] text-[var(--bg-surface)] inline-flex items-center justify-center"
+                  >
+                    <Pin className="w-2.5 h-2.5" />
+                  </span>
+                )}
+                <span className="px-1 py-0.5 rounded border border-current/55 fill-paper font-mono text-[9px] font-black leading-none opacity-85">
+                  {footprint.label}
+                </span>
+              </div>
+            </div>
+
+            {/* Hover / Focus / Confirm-Delete Control Strip (occupies the exact same 24px header slot) */}
+            <div
+              onPointerDown={stopDrag}
+              onClick={stopDrag}
+              className={`${
+                confirmDelete ? 'flex' : 'hidden group-hover:flex group-focus-within:flex'
+              } items-center justify-between gap-1 w-full min-w-0`}
+            >
+              <div className="flex items-center gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={onTogglePin}
+                  title={isPinned ? '取消钉住（解锁）' : '钉住此格（自动整理不动 · 防误删）'}
+                  aria-label={isPinned ? '取消钉住此卡片' : '钉住此卡片'}
+                  className={`p-0.5 rounded border cursor-pointer ${
+                    isPinned
+                      ? 'border-current bg-[var(--ink)] text-[var(--bg-surface)] shadow-[1px_1px_0_var(--shadow-ink)]'
+                      : 'border-current/55 fill-paper hover:bg-[var(--fill-cream)]'
+                  }`}
+                >
+                  <Pin className="w-2.5 h-2.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onCycleSpan}
+                  title={`切换格子尺寸（当前 ${footprint.label}，点击循环 1×1 / 2×1 / 1×2 / 2×2）`}
+                  className="px-1 py-0.5 rounded border border-current/60 fill-paper hover:bg-[var(--fill-cream)] font-mono text-[9px] font-black leading-none cursor-pointer"
+                >
+                  {footprint.label}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onRotateSpan}
+                  title="旋转横竖 (拖拽时按 R 键)"
+                  aria-label="旋转横竖"
+                  className="p-0.5 rounded border border-current/55 fill-paper hover:bg-[var(--fill-sky)] cursor-pointer"
+                >
+                  <RotateCw className="w-2.5 h-2.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onCycleAccent}
+                  title="切换卡片色卡"
+                  aria-label="切换卡片色卡"
+                  className={`w-3.5 h-3.5 rounded-full border-[1.5px] border-current fill-${card.accent} cursor-pointer`}
+                />
+              </div>
+
+              {isPinned ? (
+                <span
+                  title="卡片已钉住，取消钉住后可删除"
+                  aria-label="已锁定不可删除"
+                  className="p-0.5 rounded border border-current/45 fill-paper opacity-75 inline-flex items-center justify-center shrink-0"
+                >
+                  <Lock className="w-2.5 h-2.5" />
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onDeleteClick}
+                  title={confirmDelete ? '再次点击确认删除该卡片' : '删除卡片'}
+                  aria-label={confirmDelete ? '确认删除卡片' : '删除卡片'}
+                  className={`rounded border border-current font-black leading-none inline-flex items-center gap-0.5 cursor-pointer shrink-0 ${
+                    confirmDelete
+                      ? 'px-1.5 py-0.5 bg-[#C82829] text-white border-[#1E1D1B] text-[9px]'
+                      : 'p-0.5 fill-paper hover:bg-[var(--fill-coral)]'
+                  }`}
+                >
+                  {confirmDelete ? <span>确认删?</span> : <Trash2 className="w-2.5 h-2.5" />}
+                </button>
+              )}
+            </div>
+          </>
+        )}
       </div>
 
       {/* Middle: Heavy Bold Title + Summary (scales nicely for 1×1, 2×1, 1×2, 2×2) */}

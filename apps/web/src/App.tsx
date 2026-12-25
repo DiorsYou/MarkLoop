@@ -5,6 +5,8 @@ import {
   AlertTriangle,
   ArrowUpRight,
   ChevronRight,
+  HelpCircle,
+  Keyboard,
   Link2,
   Loader2,
   Lock,
@@ -12,6 +14,7 @@ import {
   PictureInPicture2,
   Pin,
   Plus,
+  Search,
   Settings,
   Sparkles,
   Sun,
@@ -30,8 +33,18 @@ import { PluginIcon } from './components/icons/PluginIcons';
 import { OSHome } from './components/home/OSHome';
 import { StudyWorkbench } from './components/workbench/StudyWorkbench';
 import { ForgePluginModal } from './components/modals/ForgePluginModal';
+import { GlobalCommandPalette } from './components/modals/GlobalCommandPalette';
 import { SettingsModal } from './components/modals/SettingsModal';
 import { XRayDrawer } from './components/xray/XRayDrawer';
+
+const SHORTCUT_ITEMS: Array<{ keys: string; desc: string }> = [
+  { keys: 'Ctrl + K', desc: '打开全局搜索与 AI 指令面板（首页与工作台通用）' },
+  { keys: 'Enter / Shift + Enter', desc: '发送提问（AI 生成中直接插话改向）/ 换行' },
+  { keys: 'Esc', desc: '中断 AI 生成 / 关闭弹窗或退出专注大屏' },
+  { keys: '/ 与 @', desc: '对话中呼出学习技能命令 / 引用卡片、资料与便签' },
+  { keys: '卡片拖拽 + R', desc: '拖到左页精读、中栏对比、卡片间换位；拖拽时按 R 旋转横竖' },
+  { keys: '双击分割线', desc: '恢复三栏默认宽度比例' },
+];
 
 function stickyFillClass(accent: AccentToken): string {
   switch (accent) {
@@ -314,6 +327,8 @@ export function App() {
 
   const [stickyPopoverOpen, setStickyPopoverOpen] = useState(false);
   const [stickyFilter, setStickyFilter] = useState<'pinned' | 'all'>('pinned');
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [authGateOpen, setAuthGateOpen] = useState(false);
   const [authGateMessage, setAuthGateMessage] = useState('请输入电脑端设置的访问密码以继续使用');
   const [authTokenInput, setAuthTokenInput] = useState('');
@@ -363,6 +378,41 @@ export function App() {
       setStickyPopoverOpen(false);
     }
   }, [level]);
+
+  // Global keyboard shortcuts: Ctrl/Cmd+K for Command Palette, Shift+? for Shortcuts Guide
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShortcutsOpen(false);
+        setCommandPaletteOpen((v) => !v);
+        return;
+      }
+
+      if (e.key === 'Escape' && shortcutsOpen) {
+        e.preventDefault();
+        setShortcutsOpen(false);
+        return;
+      }
+
+      if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const active = document.activeElement as HTMLElement | null;
+        const tag = active?.tagName?.toLowerCase();
+        const isEditable =
+          tag === 'input' ||
+          tag === 'textarea' ||
+          tag === 'select' ||
+          Boolean(active?.isContentEditable);
+        if (!isEditable) {
+          e.preventDefault();
+          setCommandPaletteOpen(false);
+          setShortcutsOpen((v) => !v);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [shortcutsOpen]);
 
   const floatLabel = getFloatStickyLabel();
   const pluginMap = useMemo(
@@ -459,6 +509,22 @@ export function App() {
 
         {/* Right: Quick OS Action Buttons */}
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setShortcutsOpen(false);
+              setCommandPaletteOpen(true);
+            }}
+            title="全局搜索学科、卡片、便签或直接给 AI 发指令 (Ctrl+K)"
+            className="ink-btn bg-[var(--bg-surface)] px-2.5 py-1 text-xs"
+          >
+            <Search className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">搜索 / 指令</span>
+            <kbd className="hidden sm:inline-flex items-center rounded border border-[var(--ink)] bg-[var(--bg-muted)] px-1 py-0 text-[10px] font-black text-[var(--ink-soft)] leading-tight">
+              Ctrl+K
+            </kbd>
+          </button>
+
           {level === 'plugin' && (
             <button
               type="button"
@@ -518,6 +584,19 @@ export function App() {
 
           <button
             type="button"
+            onClick={() => {
+              setCommandPaletteOpen(false);
+              setShortcutsOpen((v) => !v);
+            }}
+            aria-label="快捷键与操作指引"
+            title="快捷键与操作指引 (按 ? 切换)"
+            className={`ink-btn px-2 py-1 text-xs ${shortcutsOpen ? 'fill-cream' : ''}`}
+          >
+            <HelpCircle className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
             onClick={() => setSettingsOpen(true, 'api')}
             className="ink-btn fill-mint px-2.5 py-1 text-xs"
           >
@@ -532,6 +611,53 @@ export function App() {
           </button>
         </div>
       </header>
+
+      {/* Non-blocking Shortcuts & Usage Guide Popover (?) */}
+      <AnimatePresence>
+        {shortcutsOpen && (
+          <motion.aside
+            key="shortcuts-guide-popover"
+            initial={{ opacity: 0, y: -10, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -8, scale: 0.97 }}
+            transition={{ type: 'spring', stiffness: 440, damping: 32 }}
+            className="fixed top-[62px] right-3 z-40 w-[368px] max-w-[calc(100vw-24px)] ink-box overflow-hidden"
+          >
+            <div className="flex items-center justify-between gap-2 border-b-2 border-[var(--ink)] bg-[var(--bg-muted)] px-3 py-2">
+              <div className="flex items-center gap-1.5">
+                <Keyboard className="w-4 h-4 stroke-[2.5]" />
+                <span className="text-xs font-black">快捷键与操作指引</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShortcutsOpen(false)}
+                aria-label="关闭操作指引"
+                className="ink-btn p-1"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="p-3 space-y-2 bg-[var(--bg-surface)]">
+              {SHORTCUT_ITEMS.map((item) => (
+                <div
+                  key={item.keys}
+                  className="flex items-start justify-between gap-2.5 rounded-xl border-[1.5px] border-[var(--ink)] bg-[var(--bg-paper)] px-2.5 py-1.5"
+                >
+                  <kbd className="shrink-0 rounded-md border-[1.5px] border-[var(--ink)] fill-cream px-1.5 py-0.5 text-[11px] font-black leading-tight whitespace-nowrap">
+                    {item.keys}
+                  </kbd>
+                  <span className="text-[11.5px] font-bold leading-snug text-right text-[var(--ink)]">
+                    {item.desc}
+                  </span>
+                </div>
+              ))}
+              <p className="pt-0.5 text-[10.5px] font-bold text-[var(--ink-muted)] text-center">
+                在非输入状态下按 <kbd className="rounded border border-[var(--ink)] px-1">?</kbd> 可随时打开或收起本指引
+              </p>
+            </div>
+          </motion.aside>
+        )}
+      </AnimatePresence>
 
       {/* Level 2: Non-blocking Floating Pinned Stickies Popover inside Study Workbench */}
       <AnimatePresence>
@@ -699,6 +825,10 @@ export function App() {
       </main>
 
       {/* Modals & Right Slide-Over X-Ray Drawer */}
+      <GlobalCommandPalette
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+      />
       <ForgePluginModal />
       <SettingsModal />
       <XRayDrawer />
