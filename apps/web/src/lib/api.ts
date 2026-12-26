@@ -42,6 +42,12 @@ import {
   loadOfflineAnnotation,
   saveOfflineAnnotation,
 } from './offlineDb';
+import { getStoredLocale, tOs } from './i18nCore';
+import type { OsMessageKey } from '../locales/os.zh-CN';
+
+function tApi(key: OsMessageKey, vars?: Record<string, string | number>): string {
+  return tOs(getStoredLocale(), key, vars);
+}
 
 export interface CreateCardInput {
   title: string;
@@ -422,7 +428,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     const errMsg =
       typeof parsed === 'object' && parsed !== null && 'error' in parsed
         ? String((parsed as { error: unknown }).error)
-        : '需要远程访问口令';
+        : tApi('api.authRequiredDefault');
     if (authFlag || path !== '/auth/verify') {
       notifyAuthRequired(errMsg);
     }
@@ -435,7 +441,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
         ? String((parsed as { error: unknown }).error)
         : typeof parsed === 'object' && parsed !== null && 'message' in parsed
           ? String((parsed as { message: unknown }).message)
-          : `请求失败 (${res.status})`;
+          : tApi('api.requestFailed', { status: res.status });
     throw new Error(errMsg);
   }
 
@@ -447,9 +453,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
       trimmedLower.startsWith('<html') ||
       contentType.includes('text/html');
     throw new Error(
-      looksHtml
-        ? 'Server returned HTML instead of API JSON — check server URL'
-        : 'Server returned invalid JSON response',
+      looksHtml ? tApi('api.htmlFallbackError') : tApi('api.invalidJsonError'),
     );
   }
 
@@ -812,7 +816,7 @@ export async function fetchSettings(): Promise<PublicSettings> {
     !resolved.primary ||
     typeof resolved.primary !== 'object'
   ) {
-    throw new Error('Server returned invalid settings payload — check server URL');
+    throw new Error(tApi('api.invalidSettingsError'));
   }
   return resolved;
 }
@@ -1202,7 +1206,7 @@ export async function uploadReferenceFile(
     const errMsg =
       typeof parsed === 'object' && parsed !== null && 'error' in parsed
         ? String((parsed as { error: unknown }).error)
-        : '需要远程访问口令';
+        : tApi('api.authRequiredDefault');
     notifyAuthRequired(errMsg);
     throw new Error(errMsg);
   }
@@ -1213,7 +1217,7 @@ export async function uploadReferenceFile(
         ? String((parsed as { error: unknown }).error)
         : typeof parsed === 'object' && parsed !== null && 'message' in parsed
           ? String((parsed as { message: unknown }).message)
-          : `上传参考资料失败 (${res.status})`;
+          : tApi('api.uploadReferenceFailed', { status: res.status });
     throw new Error(errMsg);
   }
 
@@ -1499,12 +1503,12 @@ export async function verifyRemoteToken(token: string): Promise<VerifyRemoteToke
       error:
         typeof parsed.error === 'string'
           ? parsed.error
-          : `口令校验失败 (${res.status})`,
+          : tApi('api.authVerifyFailed', { status: res.status }),
     };
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : '无法连接到服务端校验口令',
+      error: err instanceof Error ? err.message : tApi('api.authVerifyNetworkError'),
     };
   }
 }
@@ -1639,7 +1643,7 @@ function dispatchSseBlock(rawBlock: string, handlers: AgentStreamHandlers): void
             ? String((parsed as { message: unknown }).message)
             : parsed && typeof parsed === 'object' && 'error' in parsed
               ? String((parsed as { error: unknown }).error)
-              : 'Agent 对话发生错误';
+              : tApi('api.agentErrorDefault');
       handlers.onError?.({ message, raw: parsed });
       break;
     }
@@ -1688,7 +1692,7 @@ async function streamSseEndpoint(
 
   if (res.status === 401) {
     const errText = await res.text().catch(() => '');
-    let message = '需要远程访问口令';
+    let message = tApi('api.authRequiredDefault');
     if (errText) {
       try {
         const parsed = JSON.parse(errText) as { error?: string; message?: string };
@@ -1704,7 +1708,7 @@ async function streamSseEndpoint(
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    let message = `Agent 请求失败 (${res.status})`;
+    let message = tApi('api.agentRequestFailed', { status: res.status });
     if (errText) {
       try {
         const parsed = JSON.parse(errText) as { error?: string; message?: string };
@@ -1718,7 +1722,7 @@ async function streamSseEndpoint(
   }
 
   if (!res.body) {
-    handlers.onError?.({ message: '流式响应体为空' });
+    handlers.onError?.({ message: tApi('api.streamBodyEmpty') });
     return;
   }
 

@@ -212,11 +212,16 @@ export const osEn: OsMessages = {
   'home.connectPc.title': 'Connect to Your PC',
   'home.connectPc.desc':
     'Enter the LAN Wi-Fi address or remote HTTPS URL shown in MarkLoop on your PC to sync your libraries, cards, and annotations.',
-  'home.connectPc.urlPlaceholder': 'e.g. http://192.168.1.8:3456 or https://study.example.com',
+  'home.connectPc.urlPlaceholder': 'Enter PC LAN or remote URL',
+  'home.connectPc.examplesHint':
+    'Examples: LAN http://192.168.1.8:3456 · Remote https://study.example.com',
   'home.connectPc.connectBtn': 'Connect & Sync',
   'home.connectPc.connectingBtn': 'Connecting...',
   'home.connectPc.openSettingsBtn': 'Sync Settings',
   'home.connectPc.invalidUrl': 'Please enter a valid URL starting with http:// or https://',
+  'home.unconnectedApkTitle': 'Not Connected to PC Yet',
+  'home.unconnectedApkDesc':
+    'Enter your PC LAN or remote URL above and tap "Connect & Sync". Your libraries and cards will sync here automatically.',
   'home.mobileTab.libraries': 'Libraries',
   'home.mobileTab.ai': 'AI',
   'home.mobileTab.plans': 'Plan',
@@ -721,4 +726,21 @@ export const osEn: OsMessages = {
   // Desktop right-click context menu actions
   'contextMenu.askAiFollowup': 'Please explain this excerpt in context.',
   'contextMenu.stickyFallbackTitle': 'Excerpt Note',
+
+  // API & network errors
+  'api.htmlFallbackError':
+    'Could not reach your PC server (got a webpage instead of data). Please check the address.',
+  'api.invalidJsonError':
+    'Received invalid data from the server. Check your server address and retry.',
+  'api.invalidSettingsError':
+    'Received invalid settings from the server. Check your server address and retry.',
+  'api.authRequiredDefault': 'Remote access password required',
+  'api.requestFailed':
+    'Request failed (HTTP {status}). Make sure MarkLoop is running on your PC.',
+  'api.uploadReferenceFailed': 'Failed to upload reference file (HTTP {status})',
+  'api.authVerifyFailed': 'Password verification failed (HTTP {status})',
+  'api.authVerifyNetworkError': 'Could not reach server to verify access password',
+  'api.agentErrorDefault': 'AI conversation encountered an error',
+  'api.agentRequestFailed': 'AI request failed (HTTP {status})',
+  'api.streamBodyEmpty': 'Empty streaming response body',
 };

@@ -207,11 +207,16 @@ export const osZhCN = {
   'home.connectPc.title': '连接你的电脑',
   'home.connectPc.desc':
     '填写电脑端「圈圈划划」的局域网地址（同一 Wi-Fi）或远程 HTTPS 地址，即可同步你的知识库、卡片与圈画记录。',
-  'home.connectPc.urlPlaceholder': '例如：http://192.168.1.8:3456 或 https://study.example.com',
+  'home.connectPc.urlPlaceholder': '输入电脑局域网或外网地址',
+  'home.connectPc.examplesHint':
+    '示例：同 Wi-Fi 填 http://192.168.1.8:3456 · 外网填 https://study.example.com',
   'home.connectPc.connectBtn': '连接并同步',
   'home.connectPc.connectingBtn': '连接中...',
   'home.connectPc.openSettingsBtn': '打开连接设置',
   'home.connectPc.invalidUrl': '请输入以 http:// 或 https:// 开头的完整地址',
+  'home.unconnectedApkTitle': '尚未连接电脑端',
+  'home.unconnectedApkDesc':
+    '请先在上方填写电脑局域网地址或外网地址并点击「连接并同步」，连上后你的知识库和卡片会自动同步到这里。',
   'home.mobileTab.libraries': '书架',
   'home.mobileTab.ai': 'AI 助手',
   'home.mobileTab.plans': '计划',
@@ -695,6 +700,19 @@ export const osZhCN = {
   // Desktop right-click context menu actions
   'contextMenu.askAiFollowup': '请结合当前内容帮我解释这段内容。',
   'contextMenu.stickyFallbackTitle': '摘录便签',
+
+  // API & network errors
+  'api.htmlFallbackError': '未连接到电脑端服务（返回了网页而非数据），请检查连接地址是否正确',
+  'api.invalidJsonError': '电脑端返回的数据格式异常，请检查连接地址并重试',
+  'api.invalidSettingsError': '电脑端返回的配置数据异常，请检查连接地址并重试',
+  'api.authRequiredDefault': '需要输入外出访问密码',
+  'api.requestFailed': '连接失败（状态码 {status}），请确认电脑端正在运行',
+  'api.uploadReferenceFailed': '上传参考资料失败（状态码 {status}）',
+  'api.authVerifyFailed': '访问密码校验失败（状态码 {status}）',
+  'api.authVerifyNetworkError': '无法连接到电脑端校验访问密码',
+  'api.agentErrorDefault': 'AI 对话发生错误',
+  'api.agentRequestFailed': 'AI 请求失败（状态码 {status}）',
+  'api.streamBodyEmpty': '流式响应体为空',
 } as const;
 
 export type OsMessages = { [K in keyof typeof osZhCN]: string };

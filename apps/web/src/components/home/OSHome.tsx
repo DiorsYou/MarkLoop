@@ -440,11 +440,12 @@ export function OSHome() {
   const [connectError, setConnectError] = useState<string | null>(null);
   const [connectingPc, setConnectingPc] = useState(false);
 
+  const isUnconnectedApk = isCapacitorNativeApp() && !api.getStoredServerBaseUrl();
+
   const showConnectPcCard =
     !isDesktopApp() &&
     plugins.length === 0 &&
-    ((isCapacitorNativeApp() && !api.getStoredServerBaseUrl()) ||
-      syncState.status === 'offline');
+    (isUnconnectedApk || syncState.status === 'offline');
 
   const handleConnectPc = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -617,6 +618,11 @@ export function OSHome() {
                 : 'ink-input flex-1 min-w-[220px] px-3 py-2 text-xs sm:text-sm'
             }
           />
+          {compactMobile && (
+            <p className="text-[11px] font-bold leading-relaxed text-[var(--ink-soft)] break-words">
+              {t('home.connectPc.examplesHint')}
+            </p>
+          )}
           <div className={compactMobile ? 'flex items-center gap-2 w-full' : 'contents'}>
             <button
               type="submit"
@@ -649,6 +655,11 @@ export function OSHome() {
             )}
           </div>
         </div>
+        {!compactMobile && (
+          <p className="text-[11px] font-bold leading-relaxed text-[var(--ink-soft)] break-words">
+            {t('home.connectPc.examplesHint')}
+          </p>
+        )}
         {connectError && (
           <p className="text-xs font-black text-[var(--em-red)]">{connectError}</p>
         )}
@@ -681,55 +692,71 @@ export function OSHome() {
                         </span>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setForgeOpen(true)}
-                      className="ink-btn fill-cream px-2.5 py-1.5 text-xs shrink-0"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>{t('common.add')}</span>
-                    </button>
+                    {!isUnconnectedApk && (
+                      <button
+                        type="button"
+                        onClick={() => setForgeOpen(true)}
+                        className="ink-btn fill-cream px-2.5 py-1.5 text-xs shrink-0"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>{t('common.add')}</span>
+                      </button>
+                    )}
                   </div>
 
                   {plugins.length === 0 ? (
-                    <div className="flex-1 min-h-[220px] flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[var(--ink)] bg-[var(--bg-muted)]/45 p-5 text-center gap-3">
-                      <PluginIcon kind="spark" className="w-12 h-12" />
-                      <div className="space-y-1">
-                        <h3 className="text-base font-black tracking-tight">
-                          {t('home.emptyShelfTitle')}
-                        </h3>
-                        <p className="text-xs font-bold leading-relaxed text-[var(--ink-soft)]">
-                          {t('home.emptyShelfPrefix')}
-                          <span className="hl-yellow">{t('home.emptyShelfHighlight')}</span>
-                          {t('home.emptyShelfSuffix')}
-                        </p>
+                    isUnconnectedApk ? (
+                      <div className="flex-1 min-h-[180px] flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[var(--ink)] bg-[var(--bg-muted)]/45 p-5 text-center gap-2.5">
+                        <PluginIcon kind="book" className="w-12 h-12" />
+                        <div className="space-y-1 max-w-xs">
+                          <h3 className="text-base font-black tracking-tight">
+                            {t('home.unconnectedApkTitle')}
+                          </h3>
+                          <p className="text-xs font-bold leading-relaxed text-[var(--ink-soft)]">
+                            {t('home.unconnectedApkDesc')}
+                          </p>
+                        </div>
                       </div>
-                      <div className="flex flex-col w-full gap-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => setForgeOpen(true)}
-                          className="ink-btn fill-cream w-full min-h-[44px] px-4 py-2 text-xs"
-                        >
-                          <Sparkles className="w-4 h-4" />
-                          <span>{t('home.newLibraryCta')}</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={loadingDemo}
-                          onClick={() => void handleLoadDemo()}
-                          className="ink-btn bg-[var(--bg-surface)] w-full min-h-[42px] px-3 py-2 text-xs"
-                        >
-                          {loadingDemo ? (
-                            <>
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              <span>{t('home.loadingDemo')}</span>
-                            </>
-                          ) : (
-                            <span>{t('home.loadDemo')}</span>
-                          )}
-                        </button>
+                    ) : (
+                      <div className="flex-1 min-h-[220px] flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[var(--ink)] bg-[var(--bg-muted)]/45 p-5 text-center gap-3">
+                        <PluginIcon kind="spark" className="w-12 h-12" />
+                        <div className="space-y-1">
+                          <h3 className="text-base font-black tracking-tight">
+                            {t('home.emptyShelfTitle')}
+                          </h3>
+                          <p className="text-xs font-bold leading-relaxed text-[var(--ink-soft)]">
+                            {t('home.emptyShelfPrefix')}
+                            <span className="hl-yellow">{t('home.emptyShelfHighlight')}</span>
+                            {t('home.emptyShelfSuffix')}
+                          </p>
+                        </div>
+                        <div className="flex flex-col w-full gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setForgeOpen(true)}
+                            className="ink-btn fill-cream w-full min-h-[44px] px-4 py-2 text-xs"
+                          >
+                            <Sparkles className="w-4 h-4" />
+                            <span>{t('home.newLibraryCta')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={loadingDemo}
+                            onClick={() => void handleLoadDemo()}
+                            className="ink-btn bg-[var(--bg-surface)] w-full min-h-[42px] px-3 py-2 text-xs"
+                          >
+                            {loadingDemo ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>{t('home.loadingDemo')}</span>
+                              </>
+                            ) : (
+                              <span>{t('home.loadDemo')}</span>
+                            )}
+                          </button>
+                        </div>
                       </div>
-                    </div>
+                    )
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       {plugins.map((plugin) => {
@@ -1351,44 +1378,58 @@ export function OSHome() {
 
             <div className="flex-1 min-h-0 overflow-y-auto ink-scroll pt-3 pl-2.5 pr-3 pb-3">
               {plugins.length === 0 ? (
-                <div className="h-full min-h-[260px] flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[var(--ink)] bg-[var(--bg-muted)]/45 p-5 text-center gap-3">
-                  <PluginIcon kind="spark" className="w-14 h-14" />
-                  <div className="space-y-1 max-w-sm">
-                    <h3 className="text-base font-black tracking-tight">
-                      {t('home.emptyShelfTitle')}
-                    </h3>
-                    <p className="text-xs font-bold leading-relaxed text-[var(--ink-soft)]">
-                      {t('home.emptyShelfPrefix')}
-                      <span className="hl-yellow">{t('home.emptyShelfHighlight')}</span>
-                      {t('home.emptyShelfSuffix')}
-                    </p>
+                isUnconnectedApk ? (
+                  <div className="h-full min-h-[220px] flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[var(--ink)] bg-[var(--bg-muted)]/45 p-5 text-center gap-2.5">
+                    <PluginIcon kind="book" className="w-14 h-14" />
+                    <div className="space-y-1 max-w-sm">
+                      <h3 className="text-base font-black tracking-tight">
+                        {t('home.unconnectedApkTitle')}
+                      </h3>
+                      <p className="text-xs font-bold leading-relaxed text-[var(--ink-soft)]">
+                        {t('home.unconnectedApkDesc')}
+                      </p>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => setForgeOpen(true)}
-                      className="ink-btn fill-cream px-4 py-2 text-xs sm:text-sm"
-                    >
-                      <Sparkles className="w-4 h-4" />
-                      <span>{t('home.newLibraryCta')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={loadingDemo}
-                      onClick={() => void handleLoadDemo()}
-                      className="ink-btn bg-[var(--bg-surface)] px-3 py-2 text-xs"
-                    >
-                      {loadingDemo ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>{t('home.loadingDemo')}</span>
-                        </>
-                      ) : (
-                        <span>{t('home.loadDemo')}</span>
-                      )}
-                    </button>
+                ) : (
+                  <div className="h-full min-h-[260px] flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[var(--ink)] bg-[var(--bg-muted)]/45 p-5 text-center gap-3">
+                    <PluginIcon kind="spark" className="w-14 h-14" />
+                    <div className="space-y-1 max-w-sm">
+                      <h3 className="text-base font-black tracking-tight">
+                        {t('home.emptyShelfTitle')}
+                      </h3>
+                      <p className="text-xs font-bold leading-relaxed text-[var(--ink-soft)]">
+                        {t('home.emptyShelfPrefix')}
+                        <span className="hl-yellow">{t('home.emptyShelfHighlight')}</span>
+                        {t('home.emptyShelfSuffix')}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setForgeOpen(true)}
+                        className="ink-btn fill-cream px-4 py-2 text-xs sm:text-sm"
+                      >
+                        <Sparkles className="w-4 h-4" />
+                        <span>{t('home.newLibraryCta')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loadingDemo}
+                        onClick={() => void handleLoadDemo()}
+                        className="ink-btn bg-[var(--bg-surface)] px-3 py-2 text-xs"
+                      >
+                        {loadingDemo ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>{t('home.loadingDemo')}</span>
+                          </>
+                        ) : (
+                          <span>{t('home.loadDemo')}</span>
+                        )}
+                      </button>
+                    </div>
                   </div>
-                </div>
+                )
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pb-1">
                   {plugins.map((plugin) => {
