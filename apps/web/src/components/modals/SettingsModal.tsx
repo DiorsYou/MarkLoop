@@ -854,26 +854,6 @@ export function SettingsModal() {
     }
   };
 
-  const applyQuickPreset = (preset: 'deepseek' | 'opencode-go') => {
-    if (preset === 'deepseek') {
-      setPrimary((p) => ({
-        ...p,
-        provider: 'deepseek',
-        baseUrl: 'https://api.deepseek.com/v1',
-        model: 'deepseek-chat',
-      }));
-      setSaveNotice(t('settings.presetDeepSeekNotice'));
-    } else {
-      setPrimary((p) => ({
-        ...p,
-        provider: 'openai-compatible',
-        baseUrl: 'https://opencode.ai/zen/go/v1',
-        model: 'deepseek-v4.1-flash',
-      }));
-      setSaveNotice(t('settings.presetOpenCodeNotice'));
-    }
-  };
-
   const handleCopy = async (text: string): Promise<boolean> => {
     let ok = false;
     try {
@@ -960,6 +940,14 @@ export function SettingsModal() {
     return map;
   }, [availableModels.primary]);
 
+  const visionDetailById = useMemo(() => {
+    const map = new Map<string, ModelCapabilityInfo>();
+    for (const item of availableModels.vision?.modelDetails ?? []) {
+      map.set(item.id.toLowerCase(), item);
+    }
+    return map;
+  }, [availableModels.vision]);
+
   const activePort = networkInfo?.port ?? 3456;
 
   return (
@@ -1031,93 +1019,6 @@ export function SettingsModal() {
             <div className="flex-1 overflow-y-auto ink-scroll p-4">
               {settingsTab === 'api' && (
                 <form onSubmit={handleSave} className="space-y-3.5">
-                  {/* 1-Click Engine Presets */}
-                  <div className="rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-muted)] p-2.5 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-black">{t('settings.presetsLabel')}</span>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => applyQuickPreset('deepseek')}
-                        className="ink-btn fill-cream px-2.5 py-1 text-xs"
-                      >
-                        <span>{t('settings.presetDeepSeek')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => applyQuickPreset('opencode-go')}
-                        className="ink-btn fill-sky px-2.5 py-1 text-xs"
-                      >
-                        <span>OpenCode Go</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleFetchModels('primary')}
-                        disabled={fetchingModelsRole !== null}
-                        className="ink-btn fill-mint px-2.5 py-1 text-xs"
-                      >
-                        {fetchingModelsRole === 'primary' ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <RefreshCw className="w-3.5 h-3.5" />
-                        )}
-                        <span>{t('settings.fetchModels')}</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Discovered Live Models Picker */}
-                  {availableModels.primary && (
-                    <div className="rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-surface)] p-2.5 space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-black">
-                          {t('settings.discoveredTitle')}
-                        </span>
-                        <span className="text-[11px] font-bold text-[var(--ink-muted)]">
-                          {t('settings.discoveredCount', {
-                            count: availableModels.primary.models.length,
-                          })}
-                        </span>
-                      </div>
-                      {availableModels.primary.error ? (
-                        <p className="text-xs font-bold text-[var(--em-red)]">
-                          {availableModels.primary.error}
-                        </p>
-                      ) : availableModels.primary.models.length > 0 ? (
-                        <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto ink-scroll">
-                          {availableModels.primary.models.map((m) => {
-                            const cap = detailById.get(m.toLowerCase());
-                            return (
-                              <button
-                                key={m}
-                                type="button"
-                                onClick={() => handleSelectModelChip(m)}
-                                className={`inline-flex items-center gap-1 rounded-md border-[1.5px] border-[var(--ink)] px-2 py-0.5 text-[11px] font-extrabold transition-colors ${
-                                  primary.model === m
-                                    ? 'fill-cream'
-                                    : 'bg-[var(--bg-muted)] hover:bg-[var(--fill-sky)]'
-                                }`}
-                              >
-                                <span>{m}</span>
-                                {cap?.contextWindow && (
-                                  <span className="text-[9.5px] font-black opacity-75">
-                                    {formatTokenCompact(cap.contextWindow)}
-                                  </span>
-                                )}
-                                {cap?.supportsVision && (
-                                  <Eye className="w-2.5 h-2.5 shrink-0" />
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <p className="text-xs font-bold text-[var(--ink-soft)]">
-                          {t('settings.noModelsReturned')}
-                        </p>
-                      )}
-                    </div>
-                  )}
-
                   {/* Primary Slot */}
                   <div className="rounded-xl border-2 border-[var(--ink)] fill-cream p-3 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1127,19 +1028,34 @@ export function SettingsModal() {
                           {t('settings.primaryDesc')}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleTest('primary')}
-                        disabled={testingRole !== null}
-                        className="ink-btn fill-sky px-2.5 py-1 text-xs"
-                      >
-                        {testingRole === 'primary' ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Zap className="w-3.5 h-3.5" />
-                        )}
-                        <span>{t('settings.testConnection')}</span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleFetchModels('primary')}
+                          disabled={fetchingModelsRole !== null}
+                          className="ink-btn fill-mint px-2.5 py-1 text-xs"
+                        >
+                          {fetchingModelsRole === 'primary' ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <RefreshCw className="w-3.5 h-3.5" />
+                          )}
+                          <span>{t('settings.fetchModels')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleTest('primary')}
+                          disabled={testingRole !== null}
+                          className="ink-btn fill-sky px-2.5 py-1 text-xs"
+                        >
+                          {testingRole === 'primary' ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Zap className="w-3.5 h-3.5" />
+                          )}
+                          <span>{t('settings.testConnection')}</span>
+                        </button>
+                      </div>
                     </div>
 
                     {(detectedContextLimit || detectedSupportsVision) && (
@@ -1219,15 +1135,65 @@ export function SettingsModal() {
                         onChange={(e) => setPrimary({ ...primary, apiKey: e.target.value })}
                         placeholder={
                           settings?.primary.hasApiKey
-                            ? t('settings.apiKeyConfigured', {
-                                masked: settings.primary.apiKeyMasked,
-                              })
+                            ? t('settings.apiKeyConfigured')
                             : t('settings.apiKeyPlaceholder')
                         }
                         className="ink-input flex-1 min-w-[200px] px-2.5 py-1.5 text-xs"
                       />
                       {renderTestBadge('primary')}
                     </div>
+
+                    {availableModels.primary && (
+                      <div className="rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] p-2 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-black">
+                            {t('settings.discoveredTitle')}
+                          </span>
+                          <span className="text-[11px] font-bold text-[var(--ink-muted)]">
+                            {t('settings.discoveredCount', {
+                              count: availableModels.primary.models.length,
+                            })}
+                          </span>
+                        </div>
+                        {availableModels.primary.error ? (
+                          <p className="text-xs font-bold text-[var(--em-red)]">
+                            {availableModels.primary.error}
+                          </p>
+                        ) : availableModels.primary.models.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto ink-scroll">
+                            {availableModels.primary.models.map((m) => {
+                              const cap = detailById.get(m.toLowerCase());
+                              return (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  onClick={() => handleSelectModelChip(m)}
+                                  className={`inline-flex items-center gap-1 rounded-md border-[1.5px] border-[var(--ink)] px-2 py-0.5 text-[11px] font-extrabold transition-colors ${
+                                    primary.model === m
+                                      ? 'fill-cream'
+                                      : 'bg-[var(--bg-muted)] hover:bg-[var(--fill-sky)]'
+                                  }`}
+                                >
+                                  <span>{m}</span>
+                                  {cap?.contextWindow && (
+                                    <span className="text-[9.5px] font-black opacity-75">
+                                      {formatTokenCompact(cap.contextWindow)}
+                                    </span>
+                                  )}
+                                  {cap?.supportsVision && (
+                                    <Eye className="w-2.5 h-2.5 shrink-0" />
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <p className="text-xs font-bold text-[var(--ink-soft)]">
+                            {t('settings.noModelsReturned')}
+                          </p>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* Compact Reading Appearance & Language Preferences Panel */}
@@ -1593,19 +1559,34 @@ export function SettingsModal() {
                         </span>
                       </label>
                       {vision.enabled && (
-                        <button
-                          type="button"
-                          onClick={() => void handleTest('vision')}
-                          disabled={testingRole !== null}
-                          className="ink-btn fill-sky px-2.5 py-1 text-xs"
-                        >
-                          {testingRole === 'vision' ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Zap className="w-3.5 h-3.5" />
-                          )}
-                          <span>{t('settings.vision.testBtn')}</span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleFetchModels('vision')}
+                            disabled={fetchingModelsRole !== null}
+                            className="ink-btn fill-cream px-2.5 py-1 text-xs"
+                          >
+                            {fetchingModelsRole === 'vision' ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <RefreshCw className="w-3.5 h-3.5" />
+                            )}
+                            <span>{t('settings.fetchModels')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleTest('vision')}
+                            disabled={testingRole !== null}
+                            className="ink-btn fill-sky px-2.5 py-1 text-xs"
+                          >
+                            {testingRole === 'vision' ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Zap className="w-3.5 h-3.5" />
+                            )}
+                            <span>{t('settings.vision.testBtn')}</span>
+                          </button>
+                        </div>
                       )}
                     </div>
                     <p className="text-[11px] font-bold text-[var(--ink-soft)]">
@@ -1666,15 +1647,65 @@ export function SettingsModal() {
                             onChange={(e) => setVision({ ...vision, apiKey: e.target.value })}
                             placeholder={
                               settings?.vision.hasApiKey
-                                ? t('settings.apiKeyConfigured', {
-                                    masked: settings.vision.apiKeyMasked,
-                                  })
+                                ? t('settings.apiKeyConfigured')
                                 : t('settings.vision.apiKeyPlaceholder')
                             }
                             className="ink-input flex-1 min-w-[200px] px-2.5 py-1.5 text-xs"
                           />
                           {renderTestBadge('vision')}
                         </div>
+
+                        {availableModels.vision && (
+                          <div className="rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] p-2 space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-black">
+                                {t('settings.discoveredVisionTitle')}
+                              </span>
+                              <span className="text-[11px] font-bold text-[var(--ink-muted)]">
+                                {t('settings.discoveredCount', {
+                                  count: availableModels.vision.models.length,
+                                })}
+                              </span>
+                            </div>
+                            {availableModels.vision.error ? (
+                              <p className="text-xs font-bold text-[var(--em-red)]">
+                                {availableModels.vision.error}
+                              </p>
+                            ) : availableModels.vision.models.length > 0 ? (
+                              <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto ink-scroll">
+                                {availableModels.vision.models.map((m) => {
+                                  const cap = visionDetailById.get(m.toLowerCase());
+                                  return (
+                                    <button
+                                      key={m}
+                                      type="button"
+                                      onClick={() => setVision((prev) => ({ ...prev, model: m }))}
+                                      className={`inline-flex items-center gap-1 rounded-md border-[1.5px] border-[var(--ink)] px-2 py-0.5 text-[11px] font-extrabold transition-colors ${
+                                        vision.model === m
+                                          ? 'fill-cream'
+                                          : 'bg-[var(--bg-muted)] hover:bg-[var(--fill-sky)]'
+                                      }`}
+                                    >
+                                      <span>{m}</span>
+                                      {cap?.contextWindow && (
+                                        <span className="text-[9.5px] font-black opacity-75">
+                                          {formatTokenCompact(cap.contextWindow)}
+                                        </span>
+                                      )}
+                                      {cap?.supportsVision && (
+                                        <Eye className="w-2.5 h-2.5 shrink-0" />
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <p className="text-xs font-bold text-[var(--ink-soft)]">
+                                {t('settings.noModelsReturned')}
+                              </p>
+                            )}
+                          </div>
+                        )}
                       </>
                     )}
                   </div>
@@ -1765,9 +1796,7 @@ export function SettingsModal() {
                             }
                             placeholder={
                               settings?.transcription?.hasApiKey
-                                ? t('settings.apiKeyConfigured', {
-                                    masked: settings.transcription.apiKeyMasked,
-                                  })
+                                ? t('settings.apiKeyConfigured')
                                 : t('settings.transcription.apiKeyPlaceholder')
                             }
                             className="ink-input w-full px-2.5 py-1.5 text-xs"

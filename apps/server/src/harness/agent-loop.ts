@@ -326,7 +326,7 @@ function buildOfflineSimulationReply(params: {
     lines.push(
       visionDescription
         ? `👁 **Vision Bridge 画面转述**：${visionDescription}`
-        : '📸 **已捕获单帧视频截图**：当前 Vision Slot 尚未配置密钥；在设置中填入任意视觉模型（如 Qwen-VL / Gemini Flash / 本地 Ollama LLaVA）后，将自动转述公式与图表再交由 DeepSeek 深度精讲。',
+        : '📸 **已捕获单帧视频截图**：当前 Vision Slot 尚未配置密钥；在设置中填入任意视觉模型（或本地 Ollama 视觉模型）后，将自动转述公式与图表再交由主模型深度精讲。',
     );
   }
 
@@ -345,7 +345,7 @@ function buildOfflineSimulationReply(params: {
   lines.push('');
   lines.push('---');
   lines.push(
-    '💡 **开启真 AI 导师只需 10 秒**：点击右上角 **`⚙ API & 手机扫码`**，填入 **DeepSeek API Key** 或 **OpenCode Go (`oc_api`)**（也支持本地 **Ollama**），即可解锁实时流式精讲、深度推理与高自治多工具编排！',
+    '💡 点击右上角 **`⚙ API & 手机扫码`**，配置任意兼容模型的 API Key（或本地 **Ollama**）即可开启实时对话与工具编排。',
   );
 
   return lines.join('\n');
@@ -919,7 +919,7 @@ function buildOfflineOSCommandReply(params: {
   }
   lines.push('');
   lines.push(
-    '💡 在右上角 **`⚙ API & 手机扫码`** 填入 **DeepSeek / OpenCode Go (`oc_api`)** 密钥（或本地 **Ollama**），即可解锁全自主 10 步 OS Harness 编排！',
+    '💡 点击右上角 **`⚙ API & 手机扫码`**，配置任意兼容模型的 API Key（或本地 **Ollama**）即可开启实时对话与工具编排。',
   );
   return lines.join('\n');
 }

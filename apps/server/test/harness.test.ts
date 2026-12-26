@@ -766,7 +766,8 @@ describe('AgentLoop, ToolRegistry, Forger, Chunk Notes & Hono API Integration', 
     expect(streamedChunks.length).toBeGreaterThan(1);
     const fullText = streamedChunks.join('');
     expect(fullText).toBe(result.message.content);
-    expect(fullText).toContain('DeepSeek API Key');
+    expect(fullText).toContain('API Key');
+    expect(fullText).not.toMatch(/OpenCode|oc_api/i);
     expect(fullText).toContain('sliderValue=82');
     if (compareCard) {
       expect(fullText).toContain(compareCard.title);
@@ -4094,5 +4095,153 @@ code = compile("1 + 1", "<str>", "eval")
     expect(patchHtmlShape.newHtml.description).toContain('#FAF6EC');
     expect(patchHtmlShape.newHtml.description).toContain('#1E1D1B');
     expect(patchHtmlShape.newHtml.description).toContain('LearningBridge');
+  });
+
+  it('supports live model discovery for Anthropic & Google (with fallbacks) and emits vendor-neutral offline replies without OpenCode/oc_api copy', async () => {
+    // 1. Live Anthropic GET <baseUrl>/models with x-api-key + anthropic-version headers
+    const anthCalls: Array<{ url: string; headers: Record<string, string> }> = [];
+    const mockAnthropicFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      anthCalls.push({
+        url,
+        headers: (init?.headers ?? {}) as Record<string, string>,
+      });
+      return new Response(
+        JSON.stringify({
+          data: [
+            { id: 'claude-sonnet-4-20250514', display_name: 'Claude Sonnet 4' },
+            { id: 'claude-3-7-sonnet-20250219', display_name: 'Claude 3.7 Sonnet' },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const anthLive = await fetchAvailableModels(
+      makeBaseSettings({
+        primary: {
+          provider: 'anthropic',
+          apiKey: 'anth-test-token',
+          baseUrl: 'https://api.anthropic.com',
+          model: 'claude-sonnet-4-20250514',
+        },
+      }),
+      'primary',
+      mockAnthropicFetch,
+    );
+    expect(anthLive.ok).toBe(true);
+    expect(anthCalls[0].url).toBe('https://api.anthropic.com/v1/models');
+    expect(anthCalls[0].headers['x-api-key']).toBe('anth-test-token');
+    expect(anthCalls[0].headers['anthropic-version']).toBe('2023-06-01');
+    expect(anthLive.models).toEqual(['claude-3-7-sonnet-20250219', 'claude-sonnet-4-20250514']);
+
+    // Anthropic error / missing key falls back gracefully to known Claude models
+    const anthFailFetch = (async () => new Response('unauthorized', { status: 401 })) as typeof fetch;
+    const anthFallback = await fetchAvailableModels(
+      makeBaseSettings({
+        primary: {
+          provider: 'anthropic',
+          apiKey: 'bad-key',
+          baseUrl: 'https://api.anthropic.com/v1',
+          model: 'claude-3-7-sonnet-latest',
+        },
+      }),
+      'primary',
+      anthFailFetch,
+    );
+    expect(anthFallback.ok).toBe(true);
+    expect(anthFallback.models).toContain('claude-3-7-sonnet-latest');
+
+    // 2. Live Google GET <baseUrl>/models?key=... strips models/ prefix and filters generateContent
+    const googleUrls: string[] = [];
+    const mockGoogleFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      googleUrls.push(url);
+      return new Response(
+        JSON.stringify({
+          models: [
+            {
+              name: 'models/gemini-2.5-pro',
+              displayName: 'Gemini 2.5 Pro',
+              inputTokenLimit: 1_048_576,
+              outputTokenLimit: 65_536,
+              supportedGenerationMethods: ['generateContent', 'countTokens'],
+            },
+            {
+              name: 'models/gemini-2.5-flash',
+              displayName: 'Gemini 2.5 Flash',
+              inputTokenLimit: 1_048_576,
+              outputTokenLimit: 65_536,
+              supportedGenerationMethods: ['generateContent'],
+            },
+            {
+              name: 'models/text-embedding-004',
+              displayName: 'Text Embedding 004',
+              supportedGenerationMethods: ['embedContent'],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const googleLive = await fetchAvailableModels(
+      makeBaseSettings({
+        vision: {
+          enabled: true,
+          provider: 'google',
+          apiKey: 'g-test-token',
+          baseUrl: 'https://generativelanguage.googleapis.com',
+          model: 'gemini-2.5-flash',
+        },
+      }),
+      'vision',
+      mockGoogleFetch,
+    );
+    expect(googleLive.ok).toBe(true);
+    expect(googleUrls[0]).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/models?key=g-test-token',
+    );
+    expect(googleLive.models).toEqual(['gemini-2.5-flash', 'gemini-2.5-pro']);
+    expect(googleLive.models).not.toContain('text-embedding-004');
+    expect(googleLive.modelDetails.find((m) => m.id === 'gemini-2.5-pro')?.contextWindow).toBe(
+      1_048_576,
+    );
+
+    // Google network failure / missing key falls back gracefully to known Gemini models
+    const googleFallback = await fetchAvailableModels(
+      makeBaseSettings({
+        primary: {
+          provider: 'google',
+          apiKey: '',
+          baseUrl: '',
+          model: 'gemini-2.0-flash',
+        },
+      }),
+      'primary',
+    );
+    expect(googleFallback.ok).toBe(true);
+    expect(googleFallback.models).toContain('gemini-2.0-flash');
+
+    // 3. Offline card chat & Home OS command replies contain zero OpenCode / oc_api copy
+    const plugin = store.listPlugins()[0];
+    const card = plugin.cards[0];
+    const offlineCard = await runAgentLoop(store, {
+      pluginId: plugin.id,
+      cardId: card.id,
+      message: '请概括核心机制',
+      mode: 'explain',
+    });
+    expect(offlineCard.offlineMode).toBe(true);
+    expect(offlineCard.message.content).not.toMatch(/OpenCode|oc_api/i);
+    expect(offlineCard.message.content).toContain('API & 手机扫码');
+
+    const offlineOs = await runOSHarnessLoop(store, {
+      message: '帮我安排今天学习计划',
+      mode: 'auto',
+    });
+    expect(offlineOs.offlineMode).toBe(true);
+    expect(offlineOs.message.content).not.toMatch(/OpenCode|oc_api/i);
+    expect(offlineOs.message.content).toContain('API & 手机扫码');
   });
 });

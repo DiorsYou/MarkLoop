@@ -369,12 +369,18 @@ export function parseModelsWithCapabilities(payload: unknown): ModelCapabilityIn
       apiReasoning !== undefined;
 
     const fallback = lookupFallbackModelCapability(rawId);
+    const displayName =
+      typeof m.name === 'string' && m.name.trim() && m.name.trim() !== rawId
+        ? m.name.trim()
+        : typeof m.display_name === 'string' && m.display_name.trim() && m.display_name.trim() !== rawId
+          ? m.display_name.trim()
+          : typeof m.displayName === 'string' && m.displayName.trim() && m.displayName.trim() !== rawId
+            ? m.displayName.trim()
+            : undefined;
 
     byId.set(rawId, {
       id: rawId,
-      ...(typeof m.name === 'string' && m.name.trim() && m.name.trim() !== rawId
-        ? { name: m.name.trim() }
-        : {}),
+      ...(displayName ? { name: displayName } : {}),
       contextWindow: apiContext ?? fallback.contextWindow,
       maxOutputTokens: apiOutput ?? fallback.maxOutputTokens,
       supportsVision: apiVision ?? fallback.supportsVision,
@@ -609,10 +615,13 @@ export function resolveLanguageModel(
 /**
  * Fetches live available models + capabilities (`contextWindow`, `maxOutputTokens`,
  * `supportsVision`, `supportsReasoning`) from `<baseUrl>/models` using stored credentials.
+ * Supports live discovery across all 6 providers (deepseek, openai, openai-compatible, ollama,
+ * anthropic, and google) with graceful fallback catalogs for Anthropic and Google.
  */
 export async function fetchAvailableModels(
   settings: AppSettings,
   role: ModelRole = 'primary',
+  fetchImpl: typeof fetch = fetch,
 ): Promise<AvailableModelsResult> {
   const cfg =
     role === 'vision'
@@ -639,32 +648,148 @@ export async function fetchAvailableModels(
   const activeModelId = cfg.model?.trim() || DEFAULT_MODELS[provider][role];
 
   if (provider === 'anthropic') {
-    const ids = ['claude-3-7-sonnet-latest', 'claude-3-5-sonnet-latest', 'claude-3-5-haiku-latest'];
-    const modelDetails = ids.map((id) => lookupFallbackModelCapability(id));
+    const fallbackIds = [
+      'claude-3-7-sonnet-latest',
+      'claude-3-5-sonnet-latest',
+      'claude-3-5-haiku-latest',
+    ];
+    const effectiveBase = baseUrl
+      ? baseUrl === 'https://api.anthropic.com'
+        ? 'https://api.anthropic.com/v1'
+        : baseUrl
+      : 'https://api.anthropic.com/v1';
+
+    if (apiKey) {
+      try {
+        const res = await fetchImpl(`${effectiveBase}/models`, {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+            'x-api-key': apiKey,
+            'anthropic-version': '2023-06-01',
+            ...(buildProviderHeaders(effectiveBase, 'default') ?? {}),
+          },
+          signal: AbortSignal.timeout(12_000),
+        });
+        if (res.ok) {
+          const json = (await res.json()) as unknown;
+          const modelDetails = parseModelsWithCapabilities(json);
+          if (modelDetails.length > 0) {
+            const models = modelDetails.map((d) => d.id);
+            const activeCapability =
+              modelDetails.find((d) => d.id === activeModelId) ??
+              (activeModelId ? lookupFallbackModelCapability(activeModelId) : undefined);
+            return {
+              ok: true,
+              models,
+              modelDetails,
+              ...(activeCapability ? { activeCapability } : {}),
+              baseUrl: effectiveBase,
+            };
+          }
+        }
+      } catch {
+        // Fall back to known Claude models below
+      }
+    }
+
+    const modelDetails = fallbackIds.map((id) => lookupFallbackModelCapability(id));
     const activeCapability =
       modelDetails.find((m) => m.id === activeModelId) ??
       lookupFallbackModelCapability(activeModelId);
     return {
       ok: true,
-      models: ids,
+      models: fallbackIds,
       modelDetails,
       activeCapability,
-      baseUrl: baseUrl || 'https://api.anthropic.com',
+      baseUrl: effectiveBase,
     };
   }
 
   if (provider === 'google') {
-    const ids = ['gemini-2.5-pro-exp-03-25', 'gemini-2.0-flash', 'gemini-1.5-pro'];
-    const modelDetails = ids.map((id) => lookupFallbackModelCapability(id));
+    const fallbackIds = ['gemini-2.5-pro-exp-03-25', 'gemini-2.0-flash', 'gemini-1.5-pro'];
+    const effectiveBase = baseUrl
+      ? baseUrl === 'https://generativelanguage.googleapis.com'
+        ? 'https://generativelanguage.googleapis.com/v1beta'
+        : baseUrl
+      : 'https://generativelanguage.googleapis.com/v1beta';
+
+    if (apiKey) {
+      try {
+        const res = await fetchImpl(
+          `${effectiveBase}/models?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'GET',
+            headers: {
+              Accept: 'application/json',
+              ...(buildProviderHeaders(effectiveBase, 'default') ?? {}),
+            },
+            signal: AbortSignal.timeout(12_000),
+          },
+        );
+        if (res.ok) {
+          const json = (await res.json()) as unknown;
+          const rawItems: unknown[] =
+            json && typeof json === 'object' && Array.isArray((json as { models?: unknown }).models)
+              ? (json as { models: unknown[] }).models
+              : json && typeof json === 'object' && Array.isArray((json as { data?: unknown }).data)
+                ? (json as { data: unknown[] }).data
+                : [];
+          const normalized = rawItems
+            .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+            .filter((item) => {
+              const methods = item.supportedGenerationMethods;
+              if (!Array.isArray(methods)) return true;
+              return methods.some((m) => String(m).toLowerCase() === 'generatecontent');
+            })
+            .map((item) => {
+              const rawId =
+                typeof item.id === 'string' && item.id.trim()
+                  ? item.id.trim()
+                  : typeof item.name === 'string' && item.name.trim()
+                    ? item.name.trim()
+                    : '';
+              const strippedId = rawId.replace(/^models\//i, '');
+              return {
+                ...item,
+                id: strippedId,
+                ...(typeof item.displayName === 'string' && item.displayName.trim()
+                  ? { name: item.displayName.trim() }
+                  : {}),
+              };
+            })
+            .filter((item) => item.id.length > 0);
+
+          const modelDetails = parseModelsWithCapabilities({ models: normalized });
+          if (modelDetails.length > 0) {
+            const models = modelDetails.map((d) => d.id);
+            const activeCapability =
+              modelDetails.find((d) => d.id === activeModelId) ??
+              (activeModelId ? lookupFallbackModelCapability(activeModelId) : undefined);
+            return {
+              ok: true,
+              models,
+              modelDetails,
+              ...(activeCapability ? { activeCapability } : {}),
+              baseUrl: effectiveBase,
+            };
+          }
+        }
+      } catch {
+        // Fall back to known Gemini models below
+      }
+    }
+
+    const modelDetails = fallbackIds.map((id) => lookupFallbackModelCapability(id));
     const activeCapability =
       modelDetails.find((m) => m.id === activeModelId) ??
       lookupFallbackModelCapability(activeModelId);
     return {
       ok: true,
-      models: ids,
+      models: fallbackIds,
       modelDetails,
       activeCapability,
-      baseUrl: baseUrl || 'https://generativelanguage.googleapis.com',
+      baseUrl: effectiveBase,
     };
   }
 
@@ -709,7 +834,7 @@ export async function fetchAvailableModels(
         headers.Authorization = `Bearer ${apiKey}`;
       }
 
-      const res = await fetch(`${candidateBase}/models`, {
+      const res = await fetchImpl(`${candidateBase}/models`, {
         method: 'GET',
         headers,
         signal: AbortSignal.timeout(12_000),
