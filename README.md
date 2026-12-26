@@ -12,6 +12,8 @@ One local desk for everything you want to learn — ask AI to organize new topic
 
 ---
 
+> 🚧 **Early WIP**: MarkLoop is a freshly built early prototype just beginning real daily use—expect rough edges while we refine it. Desktop & local web are the core focus; Android APK, multi-device sync, and video companion notes are early experiments.
+
 **MarkLoop (圈圈划划)** is an open-source, local-first learning workspace and desktop app with built-in Chinese / English (`中文` / `EN`) switching. Your libraries, cards, local file indexes, ink notes, chat histories, plans, and sticky notes stay on your own disk. Without an API key, it works cleanly offline as a personal study notebook and PDF reader; connect any model API you prefer (BYOK), and it becomes a controllable study Harness that organizes new topics into your library, answers questions when you get stuck, and grows new interactive cards and reusable tools as you need them.
 
 ## Screenshots
@@ -47,9 +49,9 @@ One local desk for everything you want to learn — ask AI to organize new topic
   - Built-in offline PDF reader with lazy high-DPI page rendering, table of contents navigation, selectable text, and zoom-locked per-page ink annotations.
   - Also includes an experimental local video / course-window frame-note companion (with paused-frame circling and per-frame deletion, still being refined).
 
-- **Windows Desktop First, Experimental Mobile Sync Preview**
-  - **Windows Desktop App (Primary)**: the core, daily-driven experience. Includes portable mode (keeps all data & cache beside the `.exe` in `MarkLoopData`, zero `AppData` writes), system tray with configurable close behavior (`Ask` / `Hide to Tray` / `Quit`), always-on-top floating sticky notes, auto-hiding one-time remote passwords, and a context-aware native right-click menu (standard cut/copy/paste in inputs; study-area selections add **Quote & Ask AI** and **Save as Sticky Note**).
-  - **Android `.apk` & Mobile Browser Sync (Early Experimental Preview)**: includes phone bottom-tab pagination (4 tabs on Home, 3 tabs in Workbench), offline caching, and incremental stroke-merging sync, but is **still an early experimental preview not yet heavily battle-tested on real daily devices** and continues to be refined. Any phone or tablet browser can also open your PC's LAN QR link or personal remote HTTPS URL directly to try it out.
+- **Desktop App & Experimental Mobile Sync**
+  - **Windows Desktop App (Core Focus)**: includes portable mode (keeps all data & cache beside the `.exe` in `MarkLoopData`, zero `AppData` writes), system tray with configurable close behavior (`Ask` / `Hide to Tray` / `Quit`), always-on-top floating sticky notes, auto-hiding one-time remote passwords, and a context-aware native right-click menu (standard cut/copy/paste in inputs; study-area selections add **Quote & Ask AI** and **Save as Sticky Note**).
+  - **Android `.apk` & Mobile Browser Sync (Early Experimental Preview)**: implements phone bottom-tab pagination (4 tabs on Home, 3 tabs in Workbench), offline caching, and incremental stroke-merging sync, currently at an early experimental stage with limited real-device testing so far. Any phone or tablet browser can also open your PC's LAN QR link or personal remote HTTPS URL directly to try it out.
 
 ## Project Structure
 
@@ -133,7 +135,7 @@ Summarize the 3 most common edge-case pitfalls from the current card and my high
 
 ## About This Project
 
-MarkLoop started from a simple everyday goal: keeping everything you want to learn in one local place instead of bouncing between readers, note apps, and chat tabs. When something new catches your interest, you can treat it as a controllable study Harness—asking AI to organize topics into your library, grow new interactive cards and reusable tools as needed, and help whenever you get stuck—or skip AI completely and just use it offline as a clean local study notebook. It is a living desk built side-by-side by a human and **Gemini Neon**, continuously evolving as we study with it—MIT open-source and ready for you to adapt to your own workflow.
+MarkLoop started from a simple everyday goal: keeping everything you want to learn in one local place instead of bouncing between readers, note apps, and chat tabs. When something new catches your interest, you can treat it as a controllable study Harness—asking AI to organize topics into your library, grow new interactive cards and reusable tools as needed, and help whenever you get stuck—or skip AI completely and just use it offline as a clean local study notebook. This first working prototype was rapidly built side-by-side by a human and **Gemini Neon**, and is now entering real daily study use to surface rough edges and iterate from there—MIT open-source and ready for you to fork and adapt.
 
 ## Notice & Disclaimer
 
