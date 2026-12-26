@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
@@ -13,18 +14,22 @@ import {
   FolderPlus,
   Gauge,
   HardDrive,
+  History,
   Loader2,
+  MessageSquarePlus,
   Sparkles,
   Square,
+  Trash2,
   X,
 } from 'lucide-react';
+import type { ChatSessionSummary } from '@learning-os/shared';
 import {
   isDesktopApp,
   pickDesktopFiles,
   pickDesktopFolder,
 } from '../../lib/desktop';
 import { useOsI18n, type OsMessageKey } from '../../lib/i18n';
-import { useOSStore } from '../../store/useOSStore';
+import { OS_HOME_CHAT_SCOPE, useOSStore } from '../../store/useOSStore';
 import { SketchMarkdown } from '../common/SketchMarkdown';
 import { PluginIcon } from '../icons/PluginIcons';
 
@@ -54,14 +59,37 @@ function getPathLeaf(p: string): string {
   return parts[parts.length - 1] || trimmed;
 }
 
+function formatSessionTime(iso: string): string {
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return '';
+  const d = new Date(ms);
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) {
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+const EMPTY_HOME_SESSIONS: ChatSessionSummary[] = [];
+
 export function OSHarnessBar() {
   const { t } = useOsI18n();
   const osCommandState = useOSStore((s) => s.osCommandState);
+  const homeSessions =
+    useOSStore((s) => s.chatSessionsByScope[OS_HOME_CHAT_SCOPE]) ?? EMPTY_HOME_SESSIONS;
   const settings = useOSStore((s) => s.settings);
   const defaultEffort = useOSStore((s) => s.preferences.defaultReasoningEffort);
   const runOSCommand = useOSStore((s) => s.runOSCommand);
   const abortOSCommand = useOSStore((s) => s.abortOSCommand);
   const clearOSCommand = useOSStore((s) => s.clearOSCommand);
+  const loadChatSessions = useOSStore((s) => s.loadChatSessions);
+  const startNewSession = useOSStore((s) => s.startNewSession);
+  const resumeSession = useOSStore((s) => s.resumeSession);
+  const deleteSession = useOSStore((s) => s.deleteSession);
   const openPlugin = useOSStore((s) => s.openPlugin);
   const setXrayOpen = useOSStore((s) => s.setXrayOpen);
 
@@ -74,6 +102,76 @@ export function OSHarnessBar() {
   const [nowTs, setNowTs] = useState(() => Date.now());
   const [thinkingExpanded, setThinkingExpanded] = useState(true);
   const [userToggledThinking, setUserToggledThinking] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [popoverCoords, setPopoverCoords] = useState<{
+    top: number;
+    left: number;
+    width: number;
+  } | null>(null);
+
+  const historyBtnRef = useRef<HTMLButtonElement | null>(null);
+  const historyPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  const updateHistoryPopoverCoords = useCallback(() => {
+    const btn = historyBtnRef.current;
+    if (!btn || typeof window === 'undefined') return;
+    const rect = btn.getBoundingClientRect();
+    const width = Math.min(360, window.innerWidth - 24);
+    const left = Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12));
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const estHeight = 320;
+    const top =
+      spaceBelow < 220 && rect.top > estHeight
+        ? Math.max(12, rect.top - estHeight - 6)
+        : Math.min(window.innerHeight - 160, rect.bottom + 6);
+    setPopoverCoords({ top, left, width });
+  }, []);
+
+  useEffect(() => {
+    if (!historyOpen) return;
+    updateHistoryPopoverCoords();
+    void loadChatSessions(OS_HOME_CHAT_SCOPE);
+
+    const onCaptureKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        e.stopPropagation();
+        setHistoryOpen(false);
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (
+        historyPopoverRef.current?.contains(target) ||
+        historyBtnRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setHistoryOpen(false);
+    };
+    window.addEventListener('keydown', onCaptureKeyDown, true);
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('resize', updateHistoryPopoverCoords);
+    window.addEventListener('scroll', updateHistoryPopoverCoords, true);
+    return () => {
+      window.removeEventListener('keydown', onCaptureKeyDown, true);
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('resize', updateHistoryPopoverCoords);
+      window.removeEventListener('scroll', updateHistoryPopoverCoords, true);
+    };
+  }, [historyOpen, loadChatSessions, updateHistoryPopoverCoords]);
+
+  const handleStartFreshSession = async () => {
+    setHistoryOpen(false);
+    await startNewSession(OS_HOME_CHAT_SCOPE);
+    textareaRef.current?.focus();
+  };
+
+  const handleResumeHomeSession = async (sessionId: string) => {
+    setHistoryOpen(false);
+    await resumeSession(OS_HOME_CHAT_SCOPE, sessionId);
+    textareaRef.current?.focus();
+  };
 
   useEffect(() => {
     setReasoningEffort(defaultEffort);
@@ -255,8 +353,36 @@ export function OSHarnessBar() {
             />
           </div>
 
-          {/* Controls: Effort Pill + Desktop Attach + Execute / Stop / Steer */}
+          {/* Controls: History + New Session + Effort Pill + Desktop Attach + Execute / Stop / Steer */}
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button
+              ref={historyBtnRef}
+              type="button"
+              onClick={() => setHistoryOpen((v) => !v)}
+              title={t('cmdBar.historyTitle')}
+              className={`ink-btn px-2 py-1.5 text-[11px] ${
+                historyOpen ? 'fill-sky' : 'bg-[var(--bg-surface)]'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{t('cmdBar.historyBtn')}</span>
+              {homeSessions.length > 0 && (
+                <span className="rounded-full border border-[var(--ink)] fill-cream px-1 text-[9.5px] font-black leading-tight">
+                  {homeSessions.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleStartFreshSession()}
+              title={t('cmdBar.newSessionTitle')}
+              className="ink-btn bg-[var(--bg-surface)] px-2 py-1.5 text-[11px]"
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">{t('cmdBar.newSessionBtn')}</span>
+            </button>
+
             <button
               type="button"
               onClick={cycleEffort}
@@ -401,6 +527,13 @@ export function OSHarnessBar() {
                       : t('cmdBar.thinkingElapsed', { sec: elapsedSec })}
                   </span>
                 )}
+                {!isRunning && osCommandState.messages.length > 2 && (
+                  <span className="shrink-0 rounded-md border-[1.5px] border-[var(--ink)] fill-cream px-1.5 py-0.5 text-[10px] font-black">
+                    {t('cmdBar.sessionTurnsCount', {
+                      count: osCommandState.messages.length,
+                    })}
+                  </span>
+                )}
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
@@ -514,14 +647,37 @@ export function OSHarnessBar() {
               </div>
             )}
 
-            {/* Error or Streamed AI Reply */}
+            {/* Error or Streamed AI Reply (plus multi-turn history when resumed/continued) */}
             {osCommandState.error ? (
               <div className="rounded-lg border-[1.5px] border-[var(--ink)] fill-coral px-2.5 py-1.5 text-xs font-black">
                 {osCommandState.error}
               </div>
             ) : (
-              <div className="flex-1 min-h-0 overflow-y-auto ink-scroll rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-paper)] px-3.5 py-2.5 shadow-[2px_2px_0_var(--shadow-ink)]">
-                {osCommandState.reply ? (
+              <div className="flex-1 min-h-0 overflow-y-auto ink-scroll rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-paper)] px-3.5 py-2.5 shadow-[2px_2px_0_var(--shadow-ink)] space-y-2.5">
+                {!isRunning && osCommandState.messages.length > 2 ? (
+                  osCommandState.messages.map((msg) => (
+                    <div
+                      key={msg.id}
+                      className={`rounded-lg border-[1.5px] border-[var(--ink)] px-2.5 py-1.5 ${
+                        msg.role === 'user' ? 'fill-cream' : 'bg-[var(--bg-surface)]'
+                      }`}
+                    >
+                      <div className="mb-1 flex items-center justify-between gap-2 text-[10px] font-black text-[var(--ink-soft)]">
+                        <span>
+                          {msg.role === 'user' ? t('cmdBar.roleYou') : t('cmdBar.roleAi')}
+                        </span>
+                        <span>{formatSessionTime(msg.timestamp)}</span>
+                      </div>
+                      {msg.role === 'user' ? (
+                        <p className="text-xs font-extrabold whitespace-pre-wrap break-words">
+                          {msg.content}
+                        </p>
+                      ) : (
+                        <SketchMarkdown content={msg.content} compact />
+                      )}
+                    </div>
+                  ))
+                ) : osCommandState.reply ? (
                   <SketchMarkdown content={osCommandState.reply} compact />
                 ) : isRunning ? (
                   <span className="text-xs font-bold text-[var(--ink-muted)]">
@@ -543,6 +699,111 @@ export function OSHarnessBar() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Viewport-Clamped Multi-Session History Popover (Portal -> never clips edges) */}
+      {historyOpen &&
+        popoverCoords &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={historyPopoverRef}
+            style={{
+              position: 'fixed',
+              top: popoverCoords.top,
+              left: popoverCoords.left,
+              width: popoverCoords.width,
+            }}
+            className="z-[80] ink-box overflow-hidden flex flex-col max-h-[340px]"
+          >
+            <div className="flex items-center justify-between gap-2 border-b-2 border-[var(--ink)] bg-[var(--bg-muted)] px-3 py-2 shrink-0">
+              <span className="text-xs font-black flex items-center gap-1.5">
+                <History className="w-3.5 h-3.5" />
+                <span>{t('cmdBar.historyPopoverTitle')}</span>
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => void handleStartFreshSession()}
+                  className="ink-btn fill-cream px-2 py-0.5 text-[10.5px]"
+                >
+                  <MessageSquarePlus className="w-3 h-3" />
+                  <span>{t('cmdBar.newSessionBtn')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHistoryOpen(false)}
+                  aria-label={t('common.close')}
+                  className="ink-btn p-1"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto ink-scroll p-2 space-y-1.5 bg-[var(--bg-paper)]">
+              {homeSessions.length === 0 ? (
+                <p className="py-6 text-center text-xs font-bold text-[var(--ink-muted)]">
+                  {t('cmdBar.historyEmpty')}
+                </p>
+              ) : (
+                homeSessions.map((sess) => (
+                  <div
+                    key={sess.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => void handleResumeHomeSession(sess.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        void handleResumeHomeSession(sess.id);
+                      }
+                    }}
+                    className={`rounded-xl border-[1.5px] border-[var(--ink)] px-2.5 py-2 transition-colors cursor-pointer ${
+                      sess.active
+                        ? 'fill-cream shadow-[2px_2px_0_var(--shadow-ink)]'
+                        : 'bg-[var(--bg-surface)] hover:bg-[var(--fill-sky)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {sess.active && (
+                          <span className="shrink-0 rounded border border-[var(--ink)] fill-mint px-1 py-0 text-[9.5px] font-black">
+                            {t('cmdBar.historyActiveBadge')}
+                          </span>
+                        )}
+                        <span className="text-xs font-black truncate">
+                          {sess.title || t('cmdBar.historyUntitled')}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void deleteSession(OS_HOME_CHAT_SCOPE, sess.id);
+                        }}
+                        title={t('cmdBar.historyDeleteTitle')}
+                        aria-label={t('cmdBar.historyDeleteTitle')}
+                        className="p-0.5 rounded text-[var(--ink-soft)] hover:text-[var(--em-red)] shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    {sess.preview && (
+                      <p className="mt-0.5 text-[11px] font-semibold text-[var(--ink-soft)] truncate">
+                        {sess.preview}
+                      </p>
+                    )}
+                    <div className="mt-1 flex items-center justify-between text-[10px] font-bold text-[var(--ink-muted)]">
+                      <span>{t('cmdBar.historyMsgCount', { count: sess.messageCount })}</span>
+                      <span>{formatSessionTime(sess.updatedAt)}</span>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>,
+          document.body,
+        )}
     </section>
   );
 }

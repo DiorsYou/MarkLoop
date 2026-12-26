@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type {
   AgentChatRequest,
   AppLocale,
+  ChatSessionSummary,
   KnowledgeCard,
   KnowledgePluginWithCards,
   LearningSkillDefinition,
@@ -21,9 +23,11 @@ import {
   CornerDownLeft,
   FilePlus2,
   FileText,
+  History,
   Link2,
   ListEnd,
   Loader2,
+  MessageSquarePlus,
   Pencil,
   RotateCcw,
   Send,
@@ -145,6 +149,23 @@ function formatAttachmentTime(sec: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+function formatSessionTime(iso: string, locale: AppLocale): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const d = new Date(ts);
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const hhmm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) {
+    return tWorkbench(locale, 'agent.session.todayTime', { time: hhmm });
+  }
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hhmm}`;
+}
+
 function formatToolLabel(name: string, locale: AppLocale): string {
   const mappedKey = TOOL_LABEL_KEY_MAP[name];
   if (mappedKey) return tWorkbench(locale, mappedKey);
@@ -253,7 +274,18 @@ export function AgentPane({
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [thinkingExpanded, setThinkingExpanded] = useState(true);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyPos, setHistoryPos] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    placeAbove: boolean;
+  } | null>(null);
+  const [actingSessionId, setActingSessionId] = useState<string | null>(null);
 
+  const paneRootRef = useRef<HTMLDivElement | null>(null);
+  const historyTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const historyPopoverRef = useRef<HTMLDivElement | null>(null);
   const feedScrollRef = useRef<HTMLDivElement | null>(null);
   const thinkingScrollRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
@@ -264,6 +296,7 @@ export function AgentPane({
   const autoCollapsedForStreamRef = useRef(false);
 
   const chatsByCard = useOSStore((s) => s.chatsByCard);
+  const chatSessionsByScope = useOSStore((s) => s.chatSessionsByScope);
   const streamingCardId = useOSStore((s) => s.streamingCardId);
   const streamingText = useOSStore((s) => s.streamingText);
   const streamingReasoning = useOSStore((s) => s.streamingReasoning);
@@ -285,15 +318,19 @@ export function AgentPane({
   const clearQueuedAgentMessage = useOSStore((s) => s.clearQueuedAgentMessage);
   const rewindChat = useOSStore((s) => s.rewindChat);
   const compactChat = useOSStore((s) => s.compactChat);
+  const loadChatSessions = useOSStore((s) => s.loadChatSessions);
+  const startNewSession = useOSStore((s) => s.startNewSession);
+  const resumeSession = useOSStore((s) => s.resumeSession);
+  const deleteSession = useOSStore((s) => s.deleteSession);
   const addCard = useOSStore((s) => s.addCard);
   const addSticky = useOSStore((s) => s.addSticky);
   const approveToolProposal = useOSStore((s) => s.approveToolProposal);
   const rejectToolProposal = useOSStore((s) => s.rejectToolProposal);
   const setCompareCard = useOSStore((s) => s.setCompareCard);
-  const clearCardChat = useOSStore((s) => s.clearCardChat);
   const setXrayOpen = useOSStore((s) => s.setXrayOpen);
 
   const messages = chatsByCard[activeCard.id] ?? [];
+  const sessions: ChatSessionSummary[] = chatSessionsByScope[activeCard.id] ?? [];
   const isStreamingHere = streamingCardId === activeCard.id;
   const hasTelemetry = Boolean(widgetTelemetry[activeCard.id]);
   const queuedForThisCard =
@@ -367,6 +404,123 @@ export function AgentPane({
       showStatusNotice(t('agent.compactFailedNotice'));
     } finally {
       setCompacting(false);
+    }
+  };
+
+  const updateHistoryPopoverPosition = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const width = Math.min(320, window.innerWidth - 24);
+    const trigger = historyTriggerRef.current;
+    if (trigger && trigger.getClientRects().length > 0) {
+      const rect = trigger.getBoundingClientRect();
+      const left = Math.max(
+        12,
+        Math.min(rect.right - width, window.innerWidth - width - 12)
+      );
+      const spaceBelow = window.innerHeight - rect.bottom;
+      const placeAbove = spaceBelow < 220 && rect.top > spaceBelow;
+      const top = placeAbove
+        ? Math.max(12, rect.top - 6)
+        : Math.min(window.innerHeight - 12, rect.bottom + 6);
+      setHistoryPos({ top, left, width, placeAbove });
+      return;
+    }
+    const paneRect = paneRootRef.current?.getBoundingClientRect();
+    const left = paneRect
+      ? Math.max(12, Math.min(paneRect.left + 8, window.innerWidth - width - 12))
+      : Math.max(12, Math.round((window.innerWidth - width) / 2));
+    const top = paneRect ? Math.max(16, paneRect.top + 48) : 72;
+    setHistoryPos({ top, left, width, placeAbove: false });
+  }, []);
+
+  const openHistoryPopover = useCallback(() => {
+    updateHistoryPopoverPosition();
+    setHistoryOpen(true);
+    void loadChatSessions(activeCard.id);
+  }, [activeCard.id, loadChatSessions, updateHistoryPopoverPosition]);
+
+  // Load card chat sessions cleanly on card switch
+  useEffect(() => {
+    setHistoryOpen(false);
+    void loadChatSessions(activeCard.id);
+  }, [activeCard.id, loadChatSessions]);
+
+  // Keep viewport-clamped History popover anchored & dismiss on Escape / outside-click
+  useEffect(() => {
+    if (!historyOpen) return;
+    updateHistoryPopoverPosition();
+
+    const handleMouseDown = (e: MouseEvent) => {
+      const target = e.target;
+      if (!(target instanceof Node)) return;
+      if (historyTriggerRef.current?.contains(target)) return;
+      if (historyPopoverRef.current?.contains(target)) return;
+      setHistoryOpen(false);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setHistoryOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleMouseDown);
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
+    window.addEventListener('resize', updateHistoryPopoverPosition);
+    window.addEventListener('scroll', updateHistoryPopoverPosition, true);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      window.removeEventListener('keydown', handleKeyDown, { capture: true });
+      window.removeEventListener('resize', updateHistoryPopoverPosition);
+      window.removeEventListener('scroll', updateHistoryPopoverPosition, true);
+    };
+  }, [historyOpen, updateHistoryPopoverPosition]);
+
+  const handleStartNewSession = async (fromClearCommand = false) => {
+    if (isStreamingHere) return;
+    const hadMessages = messages.length > 0;
+    setActiveSkill(null);
+    setMentionedRefNames([]);
+    setMentionedStickyIds([]);
+    setManualMenu(null);
+    setHistoryOpen(false);
+    await startNewSession(activeCard.id);
+    if (hadMessages || fromClearCommand) {
+      showStatusNotice(t('agent.session.archivedNotice'), 4500);
+    } else {
+      showStatusNotice(t('agent.session.startedNewNotice'), 2200);
+    }
+    textareaRef.current?.focus();
+  };
+
+  const handleResumeSession = async (session: ChatSessionSummary) => {
+    if (isStreamingHere || actingSessionId) return;
+    if (session.active) {
+      setHistoryOpen(false);
+      return;
+    }
+    setActingSessionId(session.id);
+    try {
+      await resumeSession(activeCard.id, session.id);
+      setHistoryOpen(false);
+      showStatusNotice(
+        t('agent.session.resumedNotice', {
+          title: session.title || t('agent.session.untitled'),
+        }),
+        3200
+      );
+    } finally {
+      setActingSessionId(null);
+    }
+  };
+
+  const handleDeleteSession = async (sessionId: string) => {
+    if (actingSessionId) return;
+    setActingSessionId(sessionId);
+    try {
+      await deleteSession(activeCard.id, sessionId);
+    } finally {
+      setActingSessionId(null);
     }
   };
 
@@ -695,11 +849,13 @@ export function AgentPane({
     setDismissedTriggerKey(null);
 
     if (skill.localAction === 'clear_chat') {
+      void handleStartNewSession(true);
+      return;
+    }
+
+    if (skill.localAction === 'resume_chat') {
       setActiveSkill(null);
-      setMentionedRefNames([]);
-      setMentionedStickyIds([]);
-      void clearCardChat(activeCard.id);
-      textareaRef.current?.focus();
+      openHistoryPopover();
       return;
     }
 
@@ -746,14 +902,19 @@ export function AgentPane({
   ): SendAgentMessageOpts | null => {
     const rawText = (overrideMessage ?? input).trim();
 
-    // Direct typed `/clear` shortcut
+    // Direct typed `/clear` shortcut — archives previous session cleanly
     if (!overrideMessage && rawText === '/clear') {
       setInput('');
+      void handleStartNewSession(true);
+      return null;
+    }
+
+    // Direct typed `/resume` shortcut — opens chat history popover cleanly
+    if (!overrideMessage && rawText === '/resume') {
+      setInput('');
       setActiveSkill(null);
-      setMentionedRefNames([]);
-      setMentionedStickyIds([]);
       setManualMenu(null);
-      void clearCardChat(activeCard.id);
+      openHistoryPopover();
       return null;
     }
 
@@ -778,7 +939,12 @@ export function AgentPane({
         if (matched) {
           if (matched.localAction === 'clear_chat') {
             setInput('');
-            void clearCardChat(activeCard.id);
+            void handleStartNewSession(true);
+            return null;
+          }
+          if (matched.localAction === 'resume_chat') {
+            setInput('');
+            openHistoryPopover();
             return null;
           }
           if (matched.localAction === 'compact_chat') {
@@ -1199,7 +1365,10 @@ export function AgentPane({
   };
 
   return (
-    <div className="flex flex-col h-full min-h-0 min-w-0 relative fill-paper">
+    <div
+      ref={paneRootRef}
+      className="flex flex-col h-full min-h-0 min-w-0 relative fill-paper"
+    >
       {/* Compact Persona & Live Connection Header */}
       {!compactHeader && (
         <div className="px-2.5 py-2 border-b-2 border-current flex items-center justify-between gap-1.5 bg-[var(--bg-muted)] shrink-0">
@@ -1223,22 +1392,46 @@ export function AgentPane({
                 {t('agent.telemetryBadge')}
               </span>
             )}
-            {messages.length > 0 && !isStreamingHere && (
-              <button
-                type="button"
-                onClick={() => void clearCardChat(activeCard.id)}
-                title={t('agent.clearChatTitle')}
-                aria-label={t('agent.clearChatAria')}
-                className="p-1 rounded-md border border-current/40 fill-paper hover:bg-[var(--fill-coral)] transition-colors cursor-pointer"
-              >
-                <Trash2 className="w-3 h-3" />
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={isStreamingHere}
+              onClick={() => void handleStartNewSession(false)}
+              title={t('agent.session.newTitle')}
+              className="px-1.5 py-1 rounded-lg border border-current/55 fill-paper hover:bg-[var(--fill-mint)] text-[10px] font-black inline-flex items-center gap-0.5 transition-colors cursor-pointer disabled:opacity-45 shrink-0"
+            >
+              <MessageSquarePlus className="w-3 h-3 shrink-0" />
+              <span>{t('agent.session.newBtn')}</span>
+            </button>
+            <button
+              ref={historyTriggerRef}
+              type="button"
+              onClick={() => {
+                if (historyOpen) {
+                  setHistoryOpen(false);
+                } else {
+                  openHistoryPopover();
+                }
+              }}
+              title={t('agent.session.historyTitle')}
+              className={`px-1.5 py-1 rounded-lg border text-[10px] font-black inline-flex items-center gap-0.5 transition-colors cursor-pointer shrink-0 ${
+                historyOpen
+                  ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                  : 'border-current/55 fill-paper hover:bg-[var(--fill-cream)]'
+              }`}
+            >
+              <History className="w-3 h-3 shrink-0" />
+              <span>{t('agent.session.historyBtn')}</span>
+              {sessions.length > 0 && (
+                <span className="px-1 rounded border border-current/45 fill-cream text-[9px] font-mono leading-tight">
+                  {sessions.length}
+                </span>
+              )}
+            </button>
           </div>
         </div>
       )}
 
-      {/* 3-Mode Compact Teaching Switcher */}
+      {/* 3-Mode Compact Teaching Switcher (+ Compact Mobile Session Controls) */}
       <div className="px-2 py-1.5 border-b-[1.5px] border-current/25 flex items-center gap-1 shrink-0">
         {MODE_OPTIONS.map((opt) => {
           const active = mode === opt.id;
@@ -1258,7 +1451,165 @@ export function AgentPane({
             </button>
           );
         })}
+        {compactHeader && (
+          <>
+            <button
+              type="button"
+              disabled={isStreamingHere}
+              onClick={() => void handleStartNewSession(false)}
+              title={t('agent.session.newTitle')}
+              aria-label={t('agent.session.newBtn')}
+              className="p-1.5 rounded-lg border border-current/55 fill-paper hover:bg-[var(--fill-mint)] cursor-pointer disabled:opacity-45 shrink-0"
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5" />
+            </button>
+            <button
+              ref={historyTriggerRef}
+              type="button"
+              onClick={() => {
+                if (historyOpen) {
+                  setHistoryOpen(false);
+                } else {
+                  openHistoryPopover();
+                }
+              }}
+              title={t('agent.session.historyTitle')}
+              aria-label={t('agent.session.historyBtn')}
+              className={`p-1.5 rounded-lg border cursor-pointer shrink-0 ${
+                historyOpen
+                  ? 'border-current fill-cream'
+                  : 'border-current/55 fill-paper hover:bg-[var(--fill-cream)]'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+            </button>
+          </>
+        )}
       </div>
+
+      {/* Viewport-Clamped Multi-Session History / Resume Popover (Zero Edge Clipping) */}
+      {historyOpen &&
+        historyPos &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={historyPopoverRef}
+            role="dialog"
+            aria-label={t('agent.session.popoverTitle')}
+            style={{
+              position: 'fixed',
+              top: historyPos.top,
+              left: historyPos.left,
+              width: historyPos.width,
+              transform: historyPos.placeAbove ? 'translateY(-100%)' : undefined,
+            }}
+            className="z-[80] ink-box fill-paper overflow-hidden shadow-[4px_4px_0_var(--shadow-ink)]"
+          >
+            <div className="px-2.5 py-1.5 border-b-2 border-current fill-cream flex items-center justify-between gap-2">
+              <span className="text-[11px] font-black inline-flex items-center gap-1">
+                <History className="w-3.5 h-3.5 shrink-0" />
+                {t('agent.session.popoverTitle')}
+              </span>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  disabled={isStreamingHere}
+                  onClick={() => void handleStartNewSession(false)}
+                  className="px-1.5 py-0.5 rounded-md border border-current fill-mint text-[10px] font-black inline-flex items-center gap-0.5 cursor-pointer disabled:opacity-45"
+                >
+                  <MessageSquarePlus className="w-2.5 h-2.5 shrink-0" />
+                  {t('agent.session.newBtn')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHistoryOpen(false)}
+                  aria-label={t('agent.session.closeAria')}
+                  className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-2 space-y-1.5 max-h-[290px] overflow-y-auto ink-scroll">
+              {sessions.length === 0 ? (
+                <div className="py-5 px-2 text-center text-[11px] font-bold opacity-75 leading-relaxed">
+                  {t('agent.session.empty')}
+                </div>
+              ) : (
+                sessions.map((sess) => {
+                  const busy = actingSessionId === sess.id;
+                  return (
+                    <div
+                      key={sess.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => void handleResumeSession(sess)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          void handleResumeSession(sess);
+                        }
+                      }}
+                      title={t('agent.session.resumeTitle')}
+                      className={`rounded-xl border-[1.5px] p-2 transition-all cursor-pointer space-y-1 ${
+                        sess.active
+                          ? 'border-current fill-mint shadow-[2px_2px_0_var(--shadow-ink)]'
+                          : 'border-current/60 bg-[var(--bg-muted)] hover:bg-[var(--fill-cream)]'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-1.5">
+                        <div className="min-w-0 flex items-center gap-1">
+                          {sess.active && (
+                            <span className="px-1 py-[1px] rounded border border-current fill-paper text-[9px] font-black shrink-0">
+                              {t('agent.session.activeBadge')}
+                            </span>
+                          )}
+                          <span className="text-[11.5px] font-black truncate">
+                            {sess.title || t('agent.session.untitled')}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy || isStreamingHere}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDeleteSession(sess.id);
+                          }}
+                          aria-label={t('agent.session.deleteAria')}
+                          title={t('agent.session.deleteAria')}
+                          className="p-0.5 rounded border border-current/40 fill-paper hover:bg-[var(--fill-coral)] cursor-pointer disabled:opacity-45 shrink-0"
+                        >
+                          {busy ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-3 h-3" />
+                          )}
+                        </button>
+                      </div>
+
+                      {sess.preview && (
+                        <p className="m-0 text-[10.5px] font-medium opacity-80 line-clamp-2 leading-snug">
+                          {sess.preview}
+                        </p>
+                      )}
+
+                      <div className="flex items-center justify-between gap-2 text-[9.5px] font-bold opacity-70">
+                        <span>
+                          {t('agent.session.msgCount', {
+                            count: sess.messageCount,
+                          })}
+                        </span>
+                        <span>{formatSessionTime(sess.updatedAt, locale)}</span>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* Strict Source Grounding Strip */}
       <div className="px-2 py-1 border-b border-current/20 fill-paper flex items-center justify-between gap-1.5 shrink-0">

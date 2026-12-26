@@ -1380,14 +1380,81 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
     return c.json({ ok: true });
   });
 
-  // Chats
+  // Chats & Multi-Session History
   app.get('/api/chats/:cardId', (c) => {
     return c.json(store.getChatHistory(c.req.param('cardId')));
   });
 
   app.delete('/api/chats/:cardId', (c) => {
-    store.clearChatHistory(c.req.param('cardId'));
+    const cardId = c.req.param('cardId');
+    const rawArchive = (c.req.query('archive') || '').trim().toLowerCase();
+    const archive = rawArchive === '1' || rawArchive === 'true';
+    store.clearChatHistory(cardId, { archive });
+    if (archive) {
+      const { sessions } = store.listChatSessions(cardId);
+      return c.json({ ok: true, sessions });
+    }
     return c.json({ ok: true });
+  });
+
+  app.get('/api/chats/:scopeId/sessions', (c) => {
+    return c.json(store.listChatSessions(c.req.param('scopeId')));
+  });
+
+  app.post('/api/chats/:scopeId/sessions/new', async (c) => {
+    const scopeId = c.req.param('scopeId');
+    let title: string | undefined;
+    try {
+      const body = (await c.req.json()) as { title?: unknown };
+      if (typeof body?.title === 'string' && body.title.trim()) {
+        title = body.title.trim();
+      }
+    } catch {
+      // Allow empty body
+    }
+    try {
+      const result = store.startNewChatSession(scopeId, title);
+      return c.json(result, 201);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Invalid scopeId';
+      return c.json({ error: message }, 400);
+    }
+  });
+
+  app.post('/api/chats/:scopeId/sessions/:sessionId/resume', (c) => {
+    const scopeId = c.req.param('scopeId');
+    const sessionId = c.req.param('sessionId');
+    const result = store.resumeChatSession(scopeId, sessionId);
+    if (!result) {
+      return c.json({ error: 'Chat session not found' }, 404);
+    }
+    return c.json(result);
+  });
+
+  app.patch('/api/chats/:scopeId/sessions/:sessionId', async (c) => {
+    const scopeId = c.req.param('scopeId');
+    const sessionId = c.req.param('sessionId');
+    let body: { title?: unknown };
+    try {
+      body = (await c.req.json()) as { title?: unknown };
+    } catch {
+      return c.json({ error: 'Invalid JSON body; title is required' }, 400);
+    }
+    const title = typeof body?.title === 'string' ? body.title.trim() : '';
+    if (!title) {
+      return c.json({ error: 'title is required' }, 400);
+    }
+    const updated = store.renameChatSession(scopeId, sessionId, title);
+    if (!updated) {
+      return c.json({ error: 'Chat session not found' }, 404);
+    }
+    return c.json(updated);
+  });
+
+  app.delete('/api/chats/:scopeId/sessions/:sessionId', (c) => {
+    const scopeId = c.req.param('scopeId');
+    const sessionId = c.req.param('sessionId');
+    return c.json(store.deleteChatSession(scopeId, sessionId));
   });
 
   app.post('/api/chats/:cardId/rewind', async (c) => {

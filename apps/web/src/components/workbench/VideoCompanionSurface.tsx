@@ -30,6 +30,7 @@ import {
   Sparkles,
   Square,
   StickyNote,
+  Trash2,
   Upload,
   X,
   Zap,
@@ -53,8 +54,12 @@ interface VideoCompanionSurfaceProps {
 
 const DIFF_WIDTH = 64;
 const DIFF_HEIGHT = 36;
-const DIFF_CHANGE_THRESHOLD = 0.085;
-const DIFF_SETTLE_THRESHOLD = 0.03;
+const DIFF_GRID_COLS = 4;
+const DIFF_GRID_ROWS = 3;
+const DIFF_TOP_BLOCKS = 4;
+const DIFF_CHANGE_THRESHOLD = 0.055;
+const DIFF_SETTLE_THRESHOLD = 0.028;
+const DIFF_POLL_MS = 2000;
 const AUTO_CAPTURE_COOLDOWN_MS = 12_000;
 const AUDIO_SLICE_MS = 45_000;
 
@@ -69,12 +74,15 @@ function formatSeconds(sec: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-function captureVideoElementJpeg(videoEl: HTMLVideoElement): string | undefined {
+function captureVideoElementJpeg(
+  videoEl: HTMLVideoElement,
+  maxSide = 960,
+  quality = 0.72
+): string | undefined {
   if (videoEl.readyState < 2 || videoEl.videoWidth <= 0 || videoEl.videoHeight <= 0) {
     return undefined;
   }
   try {
-    const maxSide = 960;
     const scale = Math.min(1, maxSide / Math.max(videoEl.videoWidth, videoEl.videoHeight));
     const targetW = Math.max(1, Math.round(videoEl.videoWidth * scale));
     const targetH = Math.max(1, Math.round(videoEl.videoHeight * scale));
@@ -84,7 +92,7 @@ function captureVideoElementJpeg(videoEl: HTMLVideoElement): string | undefined 
     const ctx = canvas.getContext('2d');
     if (!ctx) return undefined;
     ctx.drawImage(videoEl, 0, 0, targetW, targetH);
-    return canvas.toDataURL('image/jpeg', 0.72);
+    return canvas.toDataURL('image/jpeg', quality);
   } catch {
     return undefined;
   }
@@ -112,14 +120,43 @@ function sampleGrayscaleLuma(
   }
 }
 
-function computeNormalizedFrameDelta(a: Uint8Array, b: Uint8Array): number {
-  const len = Math.min(a.length, b.length);
-  if (len === 0) return 0;
-  let sum = 0;
-  for (let i = 0; i < len; i++) {
-    sum += Math.abs(a[i] - b[i]);
+/**
+ * Region-aware block diff: splits 64x36 frame into a 4x3 grid (12 blocks of 16x12),
+ * computes mean absolute luma diff per block, and averages the top 4 most active blocks
+ * (~33% of window) so static browser sidebars/chrome never dilute video player motion.
+ */
+function computeActiveRegionFrameDelta(a: Uint8Array, b: Uint8Array): number {
+  const totalPixels = DIFF_WIDTH * DIFF_HEIGHT;
+  if (a.length < totalPixels || b.length < totalPixels) return 0;
+
+  const blockW = DIFF_WIDTH / DIFF_GRID_COLS;
+  const blockH = DIFF_HEIGHT / DIFF_GRID_ROWS;
+  const blockNorm = blockW * blockH * 255;
+  const blockDeltas: number[] = [];
+
+  for (let row = 0; row < DIFF_GRID_ROWS; row += 1) {
+    const yStart = row * blockH;
+    for (let col = 0; col < DIFF_GRID_COLS; col += 1) {
+      const xStart = col * blockW;
+      let sum = 0;
+      for (let y = yStart; y < yStart + blockH; y += 1) {
+        const rowOffset = y * DIFF_WIDTH;
+        for (let x = xStart; x < xStart + blockW; x += 1) {
+          const idx = rowOffset + x;
+          sum += Math.abs(a[idx] - b[idx]);
+        }
+      }
+      blockDeltas.push(sum / blockNorm);
+    }
   }
-  return sum / (len * 255);
+
+  blockDeltas.sort((x, y) => y - x);
+  const topCount = Math.min(DIFF_TOP_BLOCKS, blockDeltas.length);
+  let topSum = 0;
+  for (let i = 0; i < topCount; i += 1) {
+    topSum += blockDeltas[i];
+  }
+  return topCount > 0 ? topSum / topCount : 0;
 }
 
 function blobToBase64(blob: Blob, errorMsg = 'Failed to read audio slice'): Promise<string> {
@@ -209,6 +246,8 @@ export function VideoCompanionSurface({
   const diffCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const baselineLumaRef = useRef<Uint8Array | null>(null);
   const pendingLumaRef = useRef<Uint8Array | null>(null);
+  const sustainedChangeTicksRef = useRef<number>(0);
+  const autoCapturedCountRef = useRef<number>(0);
   const lastAutoCaptureAtRef = useRef<number>(0);
   const captureElapsedRef = useRef<number>(0);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -329,6 +368,8 @@ export function VideoCompanionSurface({
     }
     baselineLumaRef.current = null;
     pendingLumaRef.current = null;
+    sustainedChangeTicksRef.current = 0;
+    autoCapturedCountRef.current = 0;
     setIsCapturing(false);
     setHasCaptureAudio(false);
     setCaptureLabel('');
@@ -384,11 +425,97 @@ export function VideoCompanionSurface({
     return () => window.clearInterval(id);
   }, [isCapturing]);
 
-  // Smart Pixel-Diff Auto-Capture (64x36 grayscale sampled every 3s, 2-stage settle)
+  const readLatestVideoMeta = useCallback(() => {
+    const latestCard = useOSStore
+      .getState()
+      .plugins.find((p) => p.id === pluginId)
+      ?.cards.find((c) => c.id === card.id);
+    return latestCard?.videoMeta ?? { notes: [] };
+  }, [pluginId, card.id]);
+
+  const executeLiveKeyframeCapture = useCallback(
+    (
+      reason: 'initial' | 'settle' | 'motion' | 'manual',
+      videoEl: HTMLVideoElement,
+      sample?: Uint8Array | null
+    ): boolean => {
+      const aiFrameDataUrl = captureVideoElementJpeg(videoEl, 960, 0.72);
+      const thumbDataUrl =
+        captureVideoElementJpeg(videoEl, 640, 0.68) || aiFrameDataUrl;
+      if (!aiFrameDataUrl && !thumbDataUrl) return false;
+
+      const timeSec = captureElapsedRef.current;
+      const timeLabel = formatSeconds(timeSec);
+      const now = Date.now();
+
+      if (sample) {
+        baselineLumaRef.current = sample;
+      } else if (diffCanvasRef.current) {
+        const freshSample = sampleGrayscaleLuma(videoEl, diffCanvasRef.current);
+        if (freshSample) baselineLumaRef.current = freshSample;
+      }
+      pendingLumaRef.current = null;
+      sustainedChangeTicksRef.current = 0;
+      lastAutoCaptureAtRef.current = now;
+      autoCapturedCountRef.current += 1;
+
+      setAutoCapturedCount(autoCapturedCountRef.current);
+      setLastCapture({
+        dataUrl: thumbDataUrl,
+        timeLabel,
+        isDemo: false,
+      });
+      setCaptureFeedback(
+        reason === 'initial'
+          ? t('video.autoCapturedInitialFeedback', { time: timeLabel })
+          : reason === 'manual'
+            ? t('video.quickCapturedFeedback', { time: timeLabel })
+            : t('video.autoCapturedFeedback', { time: timeLabel })
+      );
+
+      // Persist compact thumbnail note cleanly against the latest store state
+      const newNote: VideoHighlightNote = {
+        id: `vframe-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        timestampSec: timeSec,
+        timeLabel,
+        title:
+          reason === 'manual'
+            ? t('video.manualFrameNoteTitle', { time: timeLabel })
+            : t('video.autoFrameNoteTitle', { time: timeLabel }),
+        summary:
+          reason === 'manual'
+            ? t('video.manualFrameNoteSummary', { time: timeLabel })
+            : t('video.autoFrameNoteSummary', { time: timeLabel }),
+        frameDataUrl: thumbDataUrl,
+      };
+      const latestMeta = readLatestVideoMeta();
+      void updateCard(pluginId, card.id, {
+        videoMeta: {
+          ...latestMeta,
+          notes: [...(latestMeta.notes ?? []), newNote],
+        },
+      });
+
+      if (useOSStore.getState().streamingCardId !== card.id) {
+        void sendAgentMessage({
+          message: t('video.autoCapturedPrompt', { time: timeLabel, sec: timeSec }),
+          mode: 'explain',
+          frameDataUrl: aiFrameDataUrl,
+          videoTimestampSec: timeSec,
+        });
+      }
+
+      return true;
+    },
+    [card.id, pluginId, readLatestVideoMeta, sendAgentMessage, t, updateCard]
+  );
+
+  // Region-Aware Smart Auto-Capture (4x3 block diff, 2s poll, 3-way trigger: initial + slide settle + continuous motion)
   useEffect(() => {
     if (!isCapturing || !autoCaptureEnabled) {
       baselineLumaRef.current = null;
       pendingLumaRef.current = null;
+      sustainedChangeTicksRef.current = 0;
       return;
     }
 
@@ -407,63 +534,63 @@ export function VideoCompanionSurface({
       const sample = sampleGrayscaleLuma(videoEl, canvas);
       if (!sample) return;
 
+      // Trigger 1: Immediate baseline keyframe on first valid tick after enabling Auto-Capture
       if (!baselineLumaRef.current) {
         baselineLumaRef.current = sample;
+        if (autoCapturedCountRef.current === 0) {
+          executeLiveKeyframeCapture('initial', videoEl, sample);
+        }
         return;
       }
 
-      const deltaFromBase = computeNormalizedFrameDelta(sample, baselineLumaRef.current);
+      const deltaFromBase = computeActiveRegionFrameDelta(
+        sample,
+        baselineLumaRef.current
+      );
       if (deltaFromBase < DIFF_CHANGE_THRESHOLD) {
         pendingLumaRef.current = null;
+        sustainedChangeTicksRef.current = 0;
         return;
       }
+
+      sustainedChangeTicksRef.current += 1;
+      const now = Date.now();
+      const cooldownReady =
+        now - lastAutoCaptureAtRef.current >= AUTO_CAPTURE_COOLDOWN_MS;
 
       if (!pendingLumaRef.current) {
-        // First detection of slide/whiteboard transition — wait one interval (~3s) to settle
         pendingLumaRef.current = sample;
         return;
       }
 
-      const deltaFromPending = computeNormalizedFrameDelta(sample, pendingLumaRef.current);
-      if (deltaFromPending >= DIFF_SETTLE_THRESHOLD) {
-        // Still animating/scrolling; wait until it stabilizes
-        pendingLumaRef.current = sample;
+      const deltaFromPending = computeActiveRegionFrameDelta(
+        sample,
+        pendingLumaRef.current
+      );
+
+      // Trigger 2: Slide / whiteboard settled after scene transition
+      if (deltaFromPending < DIFF_SETTLE_THRESHOLD) {
+        if (cooldownReady) {
+          executeLiveKeyframeCapture('settle', videoEl, sample);
+        }
         return;
       }
 
-      const now = Date.now();
-      if (
-        now - lastAutoCaptureAtRef.current < AUTO_CAPTURE_COOLDOWN_MS ||
-        useOSStore.getState().streamingCardId === card.id
-      ) {
-        return;
+      pendingLumaRef.current = sample;
+
+      // Trigger 3: Continuous-motion fallback (live video/demo persisting >= 2 ticks ~4s)
+      if (sustainedChangeTicksRef.current >= 2 && cooldownReady) {
+        executeLiveKeyframeCapture('motion', videoEl, sample);
       }
-
-      const frameDataUrl = captureVideoElementJpeg(videoEl);
-      if (!frameDataUrl) return;
-
-      const timeSec = captureElapsedRef.current;
-      const timeLabel = formatSeconds(timeSec);
-
-      baselineLumaRef.current = sample;
-      pendingLumaRef.current = null;
-      lastAutoCaptureAtRef.current = now;
-
-      setAutoCapturedCount((c) => c + 1);
-      setLastCapture({ dataUrl: frameDataUrl, timeLabel, isDemo: false });
-      setCaptureFeedback(t('video.autoCapturedFeedback', { time: timeLabel }));
-
-      void sendAgentMessage({
-        message: t('video.autoCapturedPrompt', { time: timeLabel, sec: timeSec }),
-        mode: 'explain',
-        frameDataUrl,
-        videoTimestampSec: timeSec,
-      });
     };
 
-    const intervalId = window.setInterval(tick, 3000);
-    return () => window.clearInterval(intervalId);
-  }, [isCapturing, autoCaptureEnabled, card.id, sendAgentMessage, t]);
+    const initialTimerId = window.setTimeout(tick, 450);
+    const intervalId = window.setInterval(tick, DIFF_POLL_MS);
+    return () => {
+      window.clearTimeout(initialTimerId);
+      window.clearInterval(intervalId);
+    };
+  }, [isCapturing, autoCaptureEnabled, executeLiveKeyframeCapture]);
 
   // Optional Live Audio Transcription (45s MediaRecorder slices -> /api/media/transcribe)
   useEffect(() => {
@@ -546,10 +673,11 @@ export function VideoCompanionSurface({
                     : [];
               if (newSegments.length > 0) {
                 setLiveTranscripts((prev) => [...prev, ...newSegments]);
-                const existingTranscript = card.videoMeta?.transcript ?? [];
-                void updateCard(card.pluginId, card.id, {
+                const latestMeta = readLatestVideoMeta();
+                const existingTranscript = latestMeta.transcript ?? [];
+                void updateCard(pluginId, card.id, {
                   videoMeta: {
-                    ...(card.videoMeta ?? { notes: [] }),
+                    ...latestMeta,
                     transcript: [...existingTranscript, ...newSegments],
                   },
                 });
@@ -606,8 +734,8 @@ export function VideoCompanionSurface({
     autoTranscribeEnabled,
     hasCaptureAudio,
     card.id,
-    card.pluginId,
-    card.videoMeta,
+    pluginId,
+    readLatestVideoMeta,
     updateCard,
     stopAudioTranscriptionLoop,
     t,
@@ -672,6 +800,8 @@ export function VideoCompanionSurface({
 
       captureStreamRef.current = stream;
       captureElapsedRef.current = 0;
+      autoCapturedCountRef.current = 0;
+      sustainedChangeTicksRef.current = 0;
       setCaptureElapsedSec(0);
       setAutoCapturedCount(0);
       setCaptureLabel(label);
@@ -816,10 +946,11 @@ export function VideoCompanionSurface({
           summary: t('video.frameDefaultNoteSummary', { time: timeLabel }),
           frameDataUrl: compositeUrl,
         };
+        const latestMeta = readLatestVideoMeta();
         await updateCard(pluginId, card.id, {
           videoMeta: {
-            ...(card.videoMeta ?? { notes: [] }),
-            notes: [...(card.videoMeta?.notes ?? []), nextNote],
+            ...latestMeta,
+            notes: [...(latestMeta.notes ?? []), nextNote],
           },
         });
       }
@@ -942,6 +1073,48 @@ export function VideoCompanionSurface({
     window.setTimeout(() => {
       setPinnedNoteId((curr) => (curr === note.id ? null : curr));
     }, 1500);
+  };
+
+  const handleDeleteNote = async (note: VideoHighlightNote) => {
+    const latestMeta = readLatestVideoMeta();
+    const nextNotes = (latestMeta.notes ?? []).filter((n) => n.id !== note.id);
+    await updateCard(pluginId, card.id, {
+      videoMeta: {
+        ...latestMeta,
+        notes: nextNotes,
+      },
+    });
+    if (note.frameDataUrl && lastCapture?.dataUrl === note.frameDataUrl) {
+      setLastCapture(null);
+    }
+    setCaptureFeedback(t('video.deletedFrameFeedback'));
+  };
+
+  const handleOpenSavedFrameEditor = (note: VideoHighlightNote) => {
+    if (!note.frameDataUrl) return;
+    setFrameStrokes([]);
+    setFrameNoteTitle(note.title || '');
+    setSaveFrameAsNote(false);
+    setFrameEditor({
+      snapshotUrl: note.frameDataUrl,
+      timeSec: note.timestampSec,
+      timeLabel: note.timeLabel || formatSeconds(note.timestampSec),
+    });
+  };
+
+  const handleQuickCaptureNow = () => {
+    const videoEl = captureVideoRef.current;
+    if (!videoEl || !isCapturing) return;
+    if (!diffCanvasRef.current) {
+      const c = document.createElement('canvas');
+      c.width = DIFF_WIDTH;
+      c.height = DIFF_HEIGHT;
+      diffCanvasRef.current = c;
+    }
+    const ok = executeLiveKeyframeCapture('manual', videoEl);
+    if (!ok) {
+      setCaptureFeedback(t('video.frameSnapshotFailed'));
+    }
   };
 
   const timelineTotal = Math.max(
@@ -1319,11 +1492,22 @@ export function VideoCompanionSurface({
                   </button>
                 </div>
 
-                {autoCaptureEnabled && (
-                  <span className="px-2 py-0.5 rounded-full border border-current fill-paper text-[10px] font-black">
-                    {t('video.watchingCount', { count: autoCapturedCount })}
-                  </span>
-                )}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {autoCaptureEnabled && (
+                    <span className="px-2 py-0.5 rounded-full border border-current fill-paper text-[10px] font-black">
+                      {t('video.watchingCount', { count: autoCapturedCount })}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleQuickCaptureNow}
+                    title={t('video.quickCaptureNowTitle')}
+                    className="px-2 py-0.5 rounded-lg border-[1.5px] border-current fill-paper hover:bg-[var(--fill-sky)] text-[10.5px] font-black inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Camera className="w-3 h-3 shrink-0" />
+                    {t('video.quickCaptureNowBtn')}
+                  </button>
+                </div>
               </div>
 
               {(liveTranscripts.length > 0 || transcribingSlice) && (
@@ -1434,19 +1618,33 @@ export function VideoCompanionSurface({
             </div>
 
             {(captureFeedback || lastCapture) && (
-              <div className="flex items-center gap-2 pt-0.5">
-                {lastCapture?.dataUrl && (
-                  <img
-                    src={lastCapture.dataUrl}
-                    alt={t('video.capturedFrameAlt', {
-                      time: lastCapture.timeLabel,
-                    })}
-                    className="w-14 h-9 object-cover rounded border-[1.5px] border-current shrink-0"
-                  />
-                )}
-                <span className="text-[11px] font-bold leading-snug opacity-90">
-                  {captureFeedback}
-                </span>
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <div className="flex items-center gap-2 min-w-0">
+                  {lastCapture?.dataUrl && (
+                    <img
+                      src={lastCapture.dataUrl}
+                      alt={t('video.capturedFrameAlt', {
+                        time: lastCapture.timeLabel,
+                      })}
+                      className="w-14 h-9 object-cover rounded border-[1.5px] border-current shrink-0"
+                    />
+                  )}
+                  <span className="text-[11px] font-bold leading-snug opacity-90 truncate">
+                    {captureFeedback}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLastCapture(null);
+                    setCaptureFeedback(null);
+                  }}
+                  title={t('video.dismissLastCaptureTitle')}
+                  aria-label={t('video.dismissLastCaptureAria')}
+                  className="p-1 rounded border border-current/45 fill-paper hover:bg-[var(--fill-coral)] cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
               </div>
             )}
           </div>
@@ -1522,12 +1720,47 @@ export function VideoCompanionSurface({
                             ? t('video.pinnedBtn')
                             : t('video.pinBtn')}
                         </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDeleteNote(note);
+                          }}
+                          className="p-0.5 rounded border border-current/55 fill-paper hover:bg-[var(--fill-coral)] cursor-pointer"
+                          title={t('video.deleteNoteTitle')}
+                          aria-label={t('video.deleteNoteAria')}
+                        >
+                          <Trash2 className="w-2.5 h-2.5" />
+                        </button>
                       </div>
                     </div>
                     <div className="text-xs font-black leading-snug mb-0.5">{note.title}</div>
                     <p className="text-[11px] font-medium leading-relaxed opacity-85">
                       {note.summary}
                     </p>
+                    {note.frameDataUrl && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenSavedFrameEditor(note);
+                        }}
+                        title={t('video.thumbOpenEditorTitle')}
+                        className="mt-1.5 w-full aspect-video rounded-lg border-[1.5px] border-current overflow-hidden bg-black relative group/thumb block cursor-pointer"
+                      >
+                        <img
+                          src={note.frameDataUrl}
+                          alt={t('video.capturedFrameAlt', {
+                            time: note.timeLabel || formatSeconds(note.timestampSec),
+                          })}
+                          className="w-full h-full object-cover block"
+                        />
+                        <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded border border-current fill-cream text-[9.5px] font-black inline-flex items-center gap-0.5 opacity-90 group-hover/thumb:opacity-100 shadow-[1px_1px_0_var(--shadow-ink)]">
+                          <Pencil className="w-2.5 h-2.5" />
+                          {t('video.thumbCircleHint')}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 );
               })

@@ -766,6 +766,27 @@ The final piece is the Permission Gate: before an Agent modifies your workspace 
   'video.frameAttachmentLabel': 'Circled Frame @ {time}',
   'video.frameSnapshotFailed':
     'Could not snapshot frame yet — ensure the video has loaded',
+  'video.quickCaptureNowBtn': 'Snap Now',
+  'video.quickCaptureNowTitle':
+    'Capture the current frame right now into timeline notes (bypasses cooldown)',
+  'video.autoCapturedInitialFeedback':
+    'Auto-capture on — captured initial frame @ {time}',
+  'video.quickCapturedFeedback':
+    'Captured frame @ {time} into timeline notes',
+  'video.autoFrameNoteTitle': 'Auto Frame @ {time}',
+  'video.manualFrameNoteTitle': 'Captured Frame @ {time}',
+  'video.autoFrameNoteSummary':
+    'Auto-captured on scene change @ {time}. Click thumbnail to circle & ask AI.',
+  'video.manualFrameNoteSummary':
+    'Captured frame @ {time}. Click thumbnail to circle or ask AI.',
+  'video.thumbCircleHint': 'Circle',
+  'video.thumbOpenEditorTitle':
+    'Click to open frame annotator and ask AI',
+  'video.deleteNoteTitle': 'Delete this captured frame / note',
+  'video.deleteNoteAria': 'Delete captured frame',
+  'video.deletedFrameFeedback': 'Deleted captured frame',
+  'video.dismissLastCaptureTitle': 'Clear recent capture preview',
+  'video.dismissLastCaptureAria': 'Clear preview',
 
   // Agent pane tool label & attachment preview
   'agent.tool.read_card_annotations': 'Read Card Annotations',
@@ -774,6 +795,24 @@ The final piece is the Permission Gate: before an Agent modifies your workspace 
   'agent.attachmentDefaultPrompt':
     'Please explain the circled area in this attached image.',
   'agent.attachmentTimestamp': 'Video @ {time}',
+  'agent.session.newBtn': 'New',
+  'agent.session.newTitle': 'Archive current chat and start a fresh session (/clear)',
+  'agent.session.historyBtn': 'History',
+  'agent.session.historyTitle': 'Browse & resume previous chat sessions (/resume)',
+  'agent.session.popoverTitle': 'Chat History (/resume)',
+  'agent.session.closeAria': 'Close chat history',
+  'agent.session.empty':
+    'No saved sessions yet. Conversations are archived automatically when you start a new one.',
+  'agent.session.activeBadge': 'Active',
+  'agent.session.msgCount': '{count} msgs',
+  'agent.session.untitled': 'Untitled Chat',
+  'agent.session.resumeTitle': 'Resume this session',
+  'agent.session.deleteAria': 'Delete session',
+  'agent.session.archivedNotice':
+    'Previous chat archived — restore anytime via History or /resume',
+  'agent.session.startedNewNotice': 'Started a fresh chat session',
+  'agent.session.resumedNotice': 'Resumed session: "{title}"',
+  'agent.session.todayTime': 'Today {time}',
 
   // PDF reader surface (PdfReaderSurface.tsx) & PDF entries
   'pdf.loading': 'Loading local PDF…',

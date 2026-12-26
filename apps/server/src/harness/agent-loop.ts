@@ -965,6 +965,17 @@ export async function runOSHarnessLoop(
     : null;
   const wantReasoner = req.mode === 'reasoner' || activeSkill?.preferredMode === 'reasoner';
   const sessionId = req.stickyId || req.pluginId || 'os-home';
+  const osChatScopeId = 'os-home';
+
+  const priorOsHistory = store
+    .getChatHistory(osChatScopeId)
+    .filter((m) => typeof m.content === 'string' && m.content.trim().length > 0)
+    .slice(-6);
+
+  store.appendChatMessage(osChatScopeId, {
+    role: 'user',
+    content: req.message,
+  });
 
   let resolved = resolveLanguageModel(settings, wantReasoner ? 'reasoner' : 'primary', {
     sessionId,
@@ -1001,12 +1012,17 @@ export async function runOSHarnessLoop(
       pluginId: req.pluginId ?? null,
       skillCommand: activeSkill?.command ?? null,
       localPathsCount: req.localPaths?.length ?? 0,
+      priorHistoryCount: priorOsHistory.length,
     },
   });
 
   const systemTokens = estimateTokens(systemPrefix);
   const cardTokens = estimateTokens(snapshot);
-  const historyTokens = estimateTokens(req.message);
+  const priorHistoryTokens = priorOsHistory.reduce(
+    (sum, msg) => sum + estimateTokens(msg.content),
+    0,
+  );
+  const historyTokens = priorHistoryTokens + estimateTokens(req.message);
   const maxTokens = Math.max(1000, settings.maxContextTokens || 64_000);
   const totalTokens = systemTokens + cardTokens + historyTokens;
   const budget: ContextBudgetSnapshot = {
@@ -1085,6 +1101,10 @@ export async function runOSHarnessLoop(
               role: 'assistant',
               content: '已获取完整学习操作系统状态，随时可以为你自由建造插件、卡片、互动工具、计划并挂接便签入口。',
             },
+            ...priorOsHistory.map((m) => ({
+              role: m.role,
+              content: m.content,
+            })),
             {
               role: 'user',
               content: req.message,
@@ -1162,17 +1182,17 @@ export async function runOSHarnessLoop(
     }
   }
 
-  const finalMessage: ChatMessage = {
-    id: `osmsg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+  const persistedContent = aborted
+    ? fullText.trim()
+      ? `${fullText}\n\n> *[已由你打断]*`
+      : '> *[已由你打断]*'
+    : fullText;
+
+  const finalMessage = store.appendChatMessage(osChatScopeId, {
     role: 'assistant',
-    content: aborted
-      ? fullText.trim()
-        ? `${fullText}\n\n> *[已由你打断]*`
-        : '> *[已由你打断]*'
-      : fullText,
-    timestamp: new Date().toISOString(),
+    content: persistedContent,
     modelUsed,
-  };
+  });
 
   await emitTrace({
     type: 'llm_done',

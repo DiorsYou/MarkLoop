@@ -6,6 +6,7 @@ import type {
   BentoSpan,
   CardRenderKind,
   ChatMessage,
+  ChatSessionSummary,
   ContextBudgetSnapshot,
   CustomToolDefinition,
   DesktopCloseBehavior,
@@ -230,6 +231,8 @@ export interface OSCreatedTarget {
   cardId?: string;
 }
 
+export const OS_HOME_CHAT_SCOPE = 'os-home';
+
 export interface OSCommandState {
   running: boolean;
   open: boolean;
@@ -239,6 +242,7 @@ export interface OSCommandState {
   reasoning: string;
   startedAt: number | null;
   aborted?: boolean;
+  messages: ChatMessage[];
   toolActivities: ToolActivityItem[];
   createdTargets: OSCreatedTarget[];
   error: string | null;
@@ -253,6 +257,7 @@ const INITIAL_OS_COMMAND_STATE: OSCommandState = {
   reasoning: '',
   startedAt: null,
   aborted: false,
+  messages: [],
   toolActivities: [],
   createdTargets: [],
   error: null,
@@ -335,6 +340,15 @@ function getDefaultSkills(locale: AppLocale): LearningSkillDefinition[] {
       category: 'session',
       promptTemplate: '',
       localAction: 'compact_chat',
+    },
+    {
+      id: 'builtin-resume',
+      command: '/resume',
+      name: tOs(locale, 'store.skill.resume.name'),
+      description: tOs(locale, 'store.skill.resume.desc'),
+      category: 'session',
+      promptTemplate: '',
+      localAction: 'resume_chat',
     },
     {
       id: 'builtin-clear',
@@ -695,6 +709,7 @@ export interface OSStoreState {
   activeCardId: string | null;
   compareCardId: string | null;
   chatsByCard: Record<string, ChatMessage[]>;
+  chatSessionsByScope: Record<string, ChatSessionSummary[]>;
   streamingCardId: string | null;
   streamingText: string;
   streamingReasoning: string;
@@ -818,6 +833,11 @@ export interface OSStoreState {
   toggleCustomTool: (id: string, enabled: boolean) => Promise<void>;
   removeCustomTool: (id: string) => Promise<void>;
   clearCardChat: (cardId: string) => Promise<void>;
+  loadChatSessions: (scopeId: string) => Promise<ChatSessionSummary[]>;
+  startNewSession: (scopeId: string, title?: string) => Promise<void>;
+  resumeSession: (scopeId: string, sessionId: string) => Promise<void>;
+  renameSession: (scopeId: string, sessionId: string, title: string) => Promise<void>;
+  deleteSession: (scopeId: string, sessionId: string) => Promise<void>;
   clearError: () => void;
 }
 
@@ -834,6 +854,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   activeCardId: null,
   compareCardId: null,
   chatsByCard: {},
+  chatSessionsByScope: {},
   streamingCardId: null,
   streamingText: '',
   streamingReasoning: '',
@@ -954,6 +975,26 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       if (cachedPending > 0 || !isDesktopApp()) {
         void get().syncNow();
       }
+      // Hydrate Home OS Command Bar sessions & latest active history in background
+      void get().loadChatSessions(OS_HOME_CHAT_SCOPE);
+      void api
+        .fetchChatHistory(OS_HOME_CHAT_SCOPE)
+        .then((homeHistory) => {
+          if (homeHistory.length === 0) return;
+          set((s) => ({
+            chatsByCard: {
+              ...s.chatsByCard,
+              [OS_HOME_CHAT_SCOPE]: homeHistory,
+            },
+            osCommandState: s.osCommandState.running
+              ? s.osCommandState
+              : {
+                  ...s.osCommandState,
+                  messages: homeHistory,
+                },
+          }));
+        })
+        .catch(() => undefined);
     } catch (err) {
       if (
         offlineSnap &&
@@ -1134,6 +1175,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     });
 
     if (targetCardId) {
+      void get().loadChatSessions(targetCardId);
       try {
         const history = await api.fetchChatHistory(targetCardId);
         set((state) => ({
@@ -1154,6 +1196,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       compareCardId: state.compareCardId === cardId ? null : state.compareCardId,
     }));
 
+    void get().loadChatSessions(cardId);
     try {
       const history = await api.fetchChatHistory(cardId);
       set((state) => ({
@@ -1254,7 +1297,12 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       activeOSController.abort();
       activeOSController = null;
     }
-    set({ osCommandState: INITIAL_OS_COMMAND_STATE });
+    set((s) => ({
+      osCommandState: {
+        ...INITIAL_OS_COMMAND_STATE,
+        messages: s.osCommandState.messages,
+      },
+    }));
   },
 
   runOSCommand: async (req) => {
@@ -1274,7 +1322,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     activeOSGeneration += 1;
     const myGen = activeOSGeneration;
 
-    set({
+    set((s) => ({
       error: null,
       osCommandState: {
         running: true,
@@ -1285,11 +1333,12 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         reasoning: '',
         startedAt: Date.now(),
         aborted: false,
+        messages: s.osCommandState.messages,
         toolActivities: [],
         createdTargets: [],
         error: null,
       },
-    });
+    }));
 
     let accumulated = '';
     let accumulatedReasoning = '';
@@ -1423,6 +1472,28 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
 
       if (shouldRefreshVault) {
         await get().refreshVault();
+      }
+
+      // Sync persisted os-home session thread & session list
+      try {
+        const [homeHistory] = await Promise.all([
+          api.fetchChatHistory(OS_HOME_CHAT_SCOPE),
+          get().loadChatSessions(OS_HOME_CHAT_SCOPE),
+        ]);
+        if (myGen === activeOSGeneration && homeHistory.length > 0) {
+          set((s) => ({
+            chatsByCard: {
+              ...s.chatsByCard,
+              [OS_HOME_CHAT_SCOPE]: homeHistory,
+            },
+            osCommandState: {
+              ...s.osCommandState,
+              messages: homeHistory,
+            },
+          }));
+        }
+      } catch {
+        // Ignore transient session sync failure
       }
     } catch (err) {
       if (myGen !== activeOSGeneration || controller.signal.aborted) return;
@@ -1951,7 +2022,10 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
 
       // Re-sync authoritative persisted chat history & vault state after stream completes
       try {
-        const persisted = await api.fetchChatHistory(cardId);
+        const [persisted] = await Promise.all([
+          api.fetchChatHistory(cardId),
+          get().loadChatSessions(cardId),
+        ]);
         if (myGen === activeStreamGeneration && persisted.length > 0) {
           set((s) => ({
             chatsByCard: {
@@ -2214,6 +2288,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     set((s) => {
       const nextChats = { ...s.chatsByCard };
       delete nextChats[cardId];
+      const nextSessions = { ...s.chatSessionsByScope };
+      delete nextSessions[cardId];
       const nextInkAwareness = { ...s.cardInkAwareness };
       delete nextInkAwareness[cardId];
       return {
@@ -2224,6 +2300,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         activeCardId: nextActiveCardId,
         compareCardId: s.compareCardId === cardId ? null : s.compareCardId,
         chatsByCard: nextChats,
+        chatSessionsByScope: nextSessions,
         cardInkAwareness: nextInkAwareness,
       };
     });
@@ -3041,9 +3118,211 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       },
     }));
     try {
-      await api.clearChatHistory(cardId);
+      const res = await api.clearChatHistory(cardId, true);
+      if (res.sessions) {
+        set((s) => ({
+          chatSessionsByScope: {
+            ...s.chatSessionsByScope,
+            [cardId]: res.sessions!,
+          },
+        }));
+      } else {
+        void get().loadChatSessions(cardId);
+      }
     } catch (err) {
       set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errClearChat') });
+    }
+  },
+
+  loadChatSessions: async (scopeId) => {
+    try {
+      const res = await api.fetchChatSessions(scopeId);
+      set((s) => ({
+        chatSessionsByScope: {
+          ...s.chatSessionsByScope,
+          [scopeId]: res.sessions,
+        },
+      }));
+      return res.sessions;
+    } catch {
+      return get().chatSessionsByScope[scopeId] ?? [];
+    }
+  },
+
+  startNewSession: async (scopeId, title) => {
+    if (scopeId === OS_HOME_CHAT_SCOPE) {
+      if (get().osCommandState.running) {
+        get().abortOSCommand('stop');
+      }
+    } else if (get().streamingCardId === scopeId) {
+      activeStreamGeneration += 1;
+      if (activeStreamController) {
+        activeStreamController.abort();
+        activeStreamController = null;
+      }
+      set({
+        streamingCardId: null,
+        streamingText: '',
+        streamingReasoning: '',
+        streamingStartedAt: null,
+        activeToolActivities: [],
+      });
+    }
+
+    set((s) => ({
+      error: null,
+      queuedAgentMessage:
+        s.queuedAgentMessage?.cardId === scopeId ? null : s.queuedAgentMessage,
+      chatsByCard: {
+        ...s.chatsByCard,
+        [scopeId]: [],
+      },
+      ...(scopeId === OS_HOME_CHAT_SCOPE
+        ? { osCommandState: INITIAL_OS_COMMAND_STATE }
+        : {}),
+    }));
+
+    try {
+      const res = await api.startNewChatSession(scopeId, title);
+      set((s) => ({
+        chatsByCard: {
+          ...s.chatsByCard,
+          [scopeId]: res.messages,
+        },
+        chatSessionsByScope: {
+          ...s.chatSessionsByScope,
+          [scopeId]: res.sessions,
+        },
+        ...(scopeId === OS_HOME_CHAT_SCOPE
+          ? {
+              osCommandState: {
+                ...INITIAL_OS_COMMAND_STATE,
+                messages: res.messages,
+              },
+            }
+          : {}),
+      }));
+    } catch (err) {
+      set({
+        error:
+          err instanceof Error ? err.message : tOs(get().locale, 'store.errNewSession'),
+      });
+    }
+  },
+
+  resumeSession: async (scopeId, sessionId) => {
+    if (scopeId === OS_HOME_CHAT_SCOPE) {
+      if (get().osCommandState.running) {
+        get().abortOSCommand('stop');
+      }
+    } else if (get().streamingCardId === scopeId) {
+      activeStreamGeneration += 1;
+      if (activeStreamController) {
+        activeStreamController.abort();
+        activeStreamController = null;
+      }
+      set({
+        streamingCardId: null,
+        streamingText: '',
+        streamingReasoning: '',
+        streamingStartedAt: null,
+        activeToolActivities: [],
+      });
+    }
+
+    set({ error: null });
+    try {
+      const res = await api.resumeChatSession(scopeId, sessionId);
+      const lastUser = [...res.messages].reverse().find((m) => m.role === 'user');
+      const lastAssistant = [...res.messages].reverse().find((m) => m.role === 'assistant');
+
+      set((s) => ({
+        queuedAgentMessage:
+          s.queuedAgentMessage?.cardId === scopeId ? null : s.queuedAgentMessage,
+        chatsByCard: {
+          ...s.chatsByCard,
+          [scopeId]: res.messages,
+        },
+        chatSessionsByScope: {
+          ...s.chatSessionsByScope,
+          [scopeId]: res.sessions,
+        },
+        ...(scopeId === OS_HOME_CHAT_SCOPE
+          ? {
+              osCommandState: {
+                ...INITIAL_OS_COMMAND_STATE,
+                open: res.messages.length > 0,
+                prompt: lastUser?.content ?? res.session?.title ?? '',
+                reply: lastAssistant?.content ?? '',
+                messages: res.messages,
+              },
+            }
+          : {}),
+      }));
+    } catch (err) {
+      set({
+        error:
+          err instanceof Error ? err.message : tOs(get().locale, 'store.errResumeSession'),
+      });
+    }
+  },
+
+  renameSession: async (scopeId, sessionId, title) => {
+    const cleaned = title.trim();
+    if (!cleaned) return;
+    try {
+      const updated = await api.renameChatSession(scopeId, sessionId, cleaned);
+      set((s) => ({
+        chatSessionsByScope: {
+          ...s.chatSessionsByScope,
+          [scopeId]: (s.chatSessionsByScope[scopeId] ?? []).map((item) =>
+            item.id === sessionId ? updated : item,
+          ),
+        },
+      }));
+    } catch (err) {
+      set({
+        error:
+          err instanceof Error ? err.message : tOs(get().locale, 'store.errRenameSession'),
+      });
+    }
+  },
+
+  deleteSession: async (scopeId, sessionId) => {
+    try {
+      const res = await api.deleteChatSession(scopeId, sessionId);
+      const lastUser = [...res.messages].reverse().find((m) => m.role === 'user');
+      const lastAssistant = [...res.messages].reverse().find((m) => m.role === 'assistant');
+
+      set((s) => ({
+        chatsByCard: {
+          ...s.chatsByCard,
+          [scopeId]: res.messages,
+        },
+        chatSessionsByScope: {
+          ...s.chatSessionsByScope,
+          [scopeId]: res.sessions,
+        },
+        ...(scopeId === OS_HOME_CHAT_SCOPE
+          ? {
+              osCommandState:
+                res.messages.length === 0
+                  ? INITIAL_OS_COMMAND_STATE
+                  : {
+                      ...s.osCommandState,
+                      running: false,
+                      prompt: lastUser?.content ?? s.osCommandState.prompt,
+                      reply: lastAssistant?.content ?? '',
+                      messages: res.messages,
+                    },
+            }
+          : {}),
+      }));
+    } catch (err) {
+      set({
+        error:
+          err instanceof Error ? err.message : tOs(get().locale, 'store.errDeleteSession'),
+      });
     }
   },
 

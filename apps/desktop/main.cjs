@@ -1550,17 +1550,19 @@ function bindNavigationGuards(win, localOrigin) {
   });
 }
 
-async function runSmokeProbe(win, serverInfo) {
+async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
   const probeScript = `
     (async () => {
       const deadline = Date.now() + 8000;
-      let stableText = '';
+      let latestText = '';
       while (Date.now() < deadline) {
         const root = document.getElementById('root');
-        const txt = root && root.innerText ? root.innerText.trim() : '';
-        if (txt.length > 0) {
-          stableText = txt;
-          if (txt.length >= 120) break;
+        latestText = root && root.innerText ? root.innerText.trim() : '';
+        if (latestText.length >= 120) {
+          await new Promise((r) => setTimeout(r, 300));
+          const confirmRoot = document.getElementById('root');
+          latestText = confirmRoot && confirmRoot.innerText ? confirmRoot.innerText.trim() : '';
+          break;
         }
         await new Promise((r) => setTimeout(r, 150));
       }
@@ -1580,7 +1582,7 @@ async function runSmokeProbe(win, serverInfo) {
         hasOnCloseRequested: Boolean(bridge && typeof bridge.onCloseRequested === 'function'),
         hasRespondCloseRequest: Boolean(bridge && typeof bridge.respondCloseRequest === 'function'),
         hasOnCloseBehaviorChanged: Boolean(bridge && typeof bridge.onCloseBehaviorChanged === 'function'),
-        rootTextLen: stableText.length,
+        rootTextLen: latestText.length,
       };
     })()
   `;
@@ -1707,7 +1709,8 @@ async function runSmokeProbe(win, serverInfo) {
       floatStickyIpcOk &&
       stickyPinToggleOk &&
       closeBehaviorIpcOk &&
-      probe.rootTextLen > 0 &&
+      probe.rootTextLen >= 120 &&
+      smokeConsoleErrors.length === 0 &&
       pluginsRes &&
       pluginsRes.statusCode === 200 &&
       Array.isArray(plugins),
@@ -1728,6 +1731,8 @@ async function runSmokeProbe(win, serverInfo) {
     stickyPinToggleOk,
     closeBehaviorIpcOk,
     rootTextLen: probe ? probe.rootTextLen : 0,
+    consoleErrorCount: smokeConsoleErrors.length,
+    ...(smokeConsoleErrors.length > 0 ? { consoleErrors: smokeConsoleErrors.slice(0, 5) } : {}),
     pluginCount: plugins.length,
     vaultDir: serverInfo.vaultDir,
     lanUrls: netRes && netRes.json && Array.isArray(netRes.json.lanUrls) ? netRes.json.lanUrls : [],
@@ -1811,6 +1816,17 @@ if (shouldBoot) {
 
     // Open visible manga splash window immediately so double-clicking gives instant response (<300ms)
     const win = createMainWindow();
+    const smokeConsoleErrors = [];
+    if (IS_SMOKE_TEST) {
+      win.webContents.on('console-message', (details, legacyLevel, legacyMessage) => {
+        const isObj = details && typeof details === 'object' && 'level' in details;
+        const isErr = isObj ? details.level === 'error' : legacyLevel >= 3;
+        const msg = isObj ? String(details.message || '') : String(legacyMessage || '');
+        if (isErr && msg) {
+          smokeConsoleErrors.push(msg.slice(0, 300));
+        }
+      });
+    }
     if (!IS_SMOKE_TEST) {
       ensureTray();
       const splashUrl = `data:text/html;charset=utf-8,${encodeURIComponent(
@@ -1847,7 +1863,7 @@ if (shouldBoot) {
       );
 
       if (IS_SMOKE_TEST) {
-        const ok = await runSmokeProbe(win, serverInfo);
+        const ok = await runSmokeProbe(win, serverInfo, smokeConsoleErrors);
         if (!win.isDestroyed()) {
           win.destroy();
         }

@@ -9,6 +9,7 @@ import { z } from 'zod';
 import type {
   AppSettings,
   ChatMessage,
+  ChatSessionSummary,
   ContextBudgetSnapshot,
   HarnessTraceEvent,
   KnowledgeCard,
@@ -3768,5 +3769,225 @@ code = compile("1 + 1", "<str>", "eval")
 
     const localSyncAllowed = await app.request('/api/sync/snapshot');
     expect(localSyncAllowed.status).toBe(200);
+  });
+
+  it('supports multi-session chat history REST routes, ?archive=1, /resume skill, and os-home multi-turn persistence', async () => {
+    const app = createApp(store);
+    const plugin = store.listPlugins()[0];
+    const card = plugin.cards[0];
+
+    // 1. /resume skill exposed in both zh-CN and en via GET /api/skills
+    const zhSkills = (await (await app.request('/api/skills')).json()) as Array<{
+      command: string;
+      name: string;
+      description: string;
+      category: string;
+      localAction?: string;
+    }>;
+    const enSkills = (await (await app.request('/api/skills?locale=en')).json()) as Array<{
+      command: string;
+      name: string;
+      description: string;
+      category: string;
+      localAction?: string;
+    }>;
+    expect(zhSkills.find((s) => s.command === '/resume')).toMatchObject({
+      name: '恢复历史会话',
+      category: 'session',
+      localAction: 'resume_chat',
+    });
+    const enResume = enSkills.find((s) => s.command === '/resume');
+    expect(enResume).toMatchObject({
+      name: 'Resume Session',
+      category: 'session',
+      localAction: 'resume_chat',
+    });
+    expect(/[\u4e00-\u9fa5]/.test(enResume!.description)).toBe(false);
+
+    // 2. Card multi-session workflow: seed thread 1, start new session, seed thread 2, resume back & forth
+    store.appendChatMessage(card.id, { role: 'user', content: '第一轮：KV Cache 为什么省钱？' });
+    store.appendChatMessage(card.id, { role: 'assistant', content: '因为静态前缀可重复命中缓存。' });
+
+    const list1Res = await app.request(`/api/chats/${card.id}/sessions`);
+    expect(list1Res.status).toBe(200);
+    const list1 = (await list1Res.json()) as {
+      activeSessionId: string | null;
+      sessions: ChatSessionSummary[];
+    };
+    expect(list1.activeSessionId).toBeTruthy();
+    expect(list1.sessions).toHaveLength(1);
+    const firstSessionId = list1.activeSessionId!;
+
+    // Start a fresh session (archives session 1 without data loss)
+    const newSessRes = await app.request(`/api/chats/${card.id}/sessions/new`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '第二轮主题讨论' }),
+    });
+    expect(newSessRes.status).toBe(201);
+    const newSess = (await newSessRes.json()) as {
+      session: ChatSessionSummary;
+      sessions: ChatSessionSummary[];
+      messages: ChatMessage[];
+    };
+    expect(newSess.messages).toEqual([]);
+    expect(newSess.session.title).toBe('第二轮主题讨论');
+    expect(newSess.sessions).toHaveLength(2);
+    const secondSessionId = newSess.session.id;
+
+    store.appendChatMessage(card.id, { role: 'user', content: '第二轮：如何压缩长对话？' });
+    store.appendChatMessage(card.id, { role: 'assistant', content: '触发上下文摘要交接。' });
+
+    // Resume first session -> restores original 2 messages
+    const resume1Res = await app.request(
+      `/api/chats/${card.id}/sessions/${firstSessionId}/resume`,
+      { method: 'POST' },
+    );
+    expect(resume1Res.status).toBe(200);
+    const resumed1 = (await resume1Res.json()) as {
+      session: ChatSessionSummary;
+      sessions: ChatSessionSummary[];
+      messages: ChatMessage[];
+    };
+    expect(resumed1.session.id).toBe(firstSessionId);
+    expect(resumed1.messages).toHaveLength(2);
+    expect(resumed1.messages[0].content).toContain('KV Cache');
+
+    // Resume missing session -> 404
+    const resumeMissing = await app.request(
+      `/api/chats/${card.id}/sessions/sess-does-not-exist/resume`,
+      { method: 'POST' },
+    );
+    expect(resumeMissing.status).toBe(404);
+
+    // Rename session -> 200, blank title -> 400, missing session -> 404
+    const renameRes = await app.request(`/api/chats/${card.id}/sessions/${secondSessionId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '上下文压缩专题' }),
+    });
+    expect(renameRes.status).toBe(200);
+    const renamed = (await renameRes.json()) as ChatSessionSummary;
+    expect(renamed.title).toBe('上下文压缩专题');
+
+    const badRename = await app.request(`/api/chats/${card.id}/sessions/${secondSessionId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '   ' }),
+    });
+    expect(badRename.status).toBe(400);
+
+    const missingRename = await app.request(`/api/chats/${card.id}/sessions/sess-nope`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '不存在' }),
+    });
+    expect(missingRename.status).toBe(404);
+
+    // DELETE /api/chats/:cardId?archive=1 archives active chat instead of destroying it
+    const archiveClearRes = await app.request(`/api/chats/${card.id}?archive=1`, {
+      method: 'DELETE',
+    });
+    expect(archiveClearRes.status).toBe(200);
+    const archiveClearJson = (await archiveClearRes.json()) as {
+      ok: boolean;
+      sessions: ChatSessionSummary[];
+    };
+    expect(archiveClearJson.ok).toBe(true);
+    expect(archiveClearJson.sessions.some((s) => s.id === firstSessionId)).toBe(true);
+    expect(archiveClearJson.sessions.some((s) => s.id === secondSessionId)).toBe(true);
+    expect(store.getChatHistory(card.id)).toHaveLength(0);
+
+    // Delete second session explicitly -> removed cleanly
+    const delSessRes = await app.request(`/api/chats/${card.id}/sessions/${secondSessionId}`, {
+      method: 'DELETE',
+    });
+    expect(delSessRes.status).toBe(200);
+    const delSessJson = (await delSessRes.json()) as {
+      activeSessionId: string | null;
+      sessions: ChatSessionSummary[];
+      messages: ChatMessage[];
+    };
+    expect(delSessJson.sessions.some((s) => s.id === secondSessionId)).toBe(false);
+    expect(delSessJson.sessions.some((s) => s.id === firstSessionId)).toBe(true);
+
+    // Plain DELETE /api/chats/:cardId (without ?archive=1) stays backward-compatible
+    await app.request(`/api/chats/${card.id}/sessions/${firstSessionId}/resume`, {
+      method: 'POST',
+    });
+    const plainClearRes = await app.request(`/api/chats/${card.id}`, { method: 'DELETE' });
+    expect(plainClearRes.status).toBe(200);
+    expect(await plainClearRes.json()).toEqual({ ok: true });
+    expect(store.getChatHistory(card.id)).toHaveLength(0);
+
+    // 3. Home OS Command Bar (`POST /api/agent/os-command`) persists to `os-home` & injects prior turns
+    const osTurn1Res = await app.request('/api/agent/os-command', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: '帮我安排今天 30 分钟复习重点' }),
+    });
+    expect(osTurn1Res.status).toBe(200);
+    const osTurn1Events = parseSseEvents(await osTurn1Res.text());
+    const turn1Start = osTurn1Events.find(
+      (e) => e.event === 'trace' && (e.data as { type?: string }).type === 'loop_start',
+    );
+    expect((turn1Start?.data as { detail?: { priorHistoryCount?: number } })?.detail?.priorHistoryCount).toBe(0);
+
+    const osHistoryAfter1 = (await (await app.request('/api/chats/os-home')).json()) as ChatMessage[];
+    expect(osHistoryAfter1).toHaveLength(2);
+    expect(osHistoryAfter1[0].role).toBe('user');
+    expect(osHistoryAfter1[0].content).toBe('帮我安排今天 30 分钟复习重点');
+    expect(osHistoryAfter1[1].role).toBe('assistant');
+
+    const osTurn2Res = await app.request('/api/agent/os-command', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: '顺便把第一项拆成 10 分钟微任务' }),
+    });
+    expect(osTurn2Res.status).toBe(200);
+    const osTurn2Events = parseSseEvents(await osTurn2Res.text());
+    const turn2Start = osTurn2Events.find(
+      (e) => e.event === 'trace' && (e.data as { type?: string }).type === 'loop_start',
+    );
+    expect((turn2Start?.data as { detail?: { priorHistoryCount?: number } })?.detail?.priorHistoryCount).toBe(2);
+
+    const osHistoryAfter2 = (await (await app.request('/api/chats/os-home')).json()) as ChatMessage[];
+    expect(osHistoryAfter2).toHaveLength(4);
+
+    // Archive & start a fresh os-home session, run a command, then /resume original os-home session
+    const osSessionsBefore = (await (
+      await app.request('/api/chats/os-home/sessions')
+    ).json()) as { activeSessionId: string | null; sessions: ChatSessionSummary[] };
+    const firstOsSessionId = osSessionsBefore.activeSessionId!;
+    expect(firstOsSessionId).toBeTruthy();
+
+    const newOsSessRes = await app.request('/api/chats/os-home/sessions/new', {
+      method: 'POST',
+    });
+    expect(newOsSessRes.status).toBe(201);
+
+    const osTurn3Res = await app.request('/api/agent/os-command', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: '新建一个线性代数插件' }),
+    });
+    expect(osTurn3Res.status).toBe(200);
+    const osTurn3Events = parseSseEvents(await osTurn3Res.text());
+    const turn3Start = osTurn3Events.find(
+      (e) => e.event === 'trace' && (e.data as { type?: string }).type === 'loop_start',
+    );
+    expect((turn3Start?.data as { detail?: { priorHistoryCount?: number } })?.detail?.priorHistoryCount).toBe(0);
+
+    const resumeOsRes = await app.request(`/api/chats/os-home/sessions/${firstOsSessionId}/resume`, {
+      method: 'POST',
+    });
+    expect(resumeOsRes.status).toBe(200);
+    const resumedOs = (await resumeOsRes.json()) as {
+      session: ChatSessionSummary;
+      messages: ChatMessage[];
+    };
+    expect(resumedOs.session.id).toBe(firstOsSessionId);
+    expect(resumedOs.messages).toHaveLength(4);
+    expect(resumedOs.messages[0].content).toBe('帮我安排今天 30 分钟复习重点');
   });
 });

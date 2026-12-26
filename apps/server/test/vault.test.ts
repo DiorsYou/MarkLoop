@@ -1396,4 +1396,112 @@ describe('VaultStore', () => {
     expect(staleAnnPush.skippedStale).toBe(1);
     expect(store.getAnnotationDoc(pageKey).strokes).toEqual([]);
   });
+
+  it('supports multi-session chat history, legacy adoption, archiving, resume switching, rename/delete, os-home scope, and card cleanup', () => {
+    // 1. Legacy vault/chats/<cardId>.json adoption
+    const legacyCard = store.createCard('plug-harness', {
+      id: 'card-sessions-test',
+      title: '多会话测试卡',
+      tag: '测试',
+      bentoSpan: 'square',
+      accent: 'sky',
+      estimatedMinutes: 5,
+      summary: 'Multi-session test card',
+      renderKind: 'markdown',
+      content: 'Session body',
+    });
+
+    const legacyChatPath = path.join(tmpDir, 'chats', `${legacyCard.id}.json`);
+    fs.writeFileSync(
+      legacyChatPath,
+      JSON.stringify([
+        {
+          id: 'legacy-1',
+          role: 'user',
+          content: '第一段历史会话：KV Cache 前缀为什么不能含时间戳？',
+          timestamp: '2026-12-26T08:00:00.000Z',
+        },
+        {
+          id: 'legacy-2',
+          role: 'assistant',
+          content: '因为动态时间戳会让前缀字节变化导致缓存失效。',
+          timestamp: '2026-12-26T08:00:05.000Z',
+        },
+      ]),
+      'utf8',
+    );
+
+    const adoptedList = store.listChatSessions(legacyCard.id);
+    expect(adoptedList.sessions.length).toBe(1);
+    expect(adoptedList.activeSessionId).toBe(adoptedList.sessions[0].id);
+    expect(adoptedList.sessions[0].active).toBe(true);
+    expect(adoptedList.sessions[0].messageCount).toBe(2);
+    expect(adoptedList.sessions[0].title).toContain('第一段历史会话');
+    expect(adoptedList.sessions[0].preview).toContain('动态时间戳');
+    const sess1Id = adoptedList.sessions[0].id;
+
+    // 2. startNewChatSession archives previous non-empty session without data loss
+    const started = store.startNewChatSession(legacyCard.id);
+    expect(started.messages).toEqual([]);
+    expect(store.getChatHistory(legacyCard.id)).toEqual([]);
+    expect(started.sessions.length).toBe(2);
+    expect(started.sessions.some((s) => s.id === sess1Id && !s.active && s.messageCount === 2)).toBe(
+      true,
+    );
+    const sess2Id = started.session.id;
+    expect(sess2Id).not.toBe(sess1Id);
+
+    // Append messages into Session 2
+    store.appendChatMessage(legacyCard.id, { role: 'user', content: '第二段会话：讲下 Compaction 阈值' });
+    store.appendChatMessage(legacyCard.id, { role: 'assistant', content: '当上下文占比超过阈值时折叠早期轮次。' });
+    expect(store.getChatHistory(legacyCard.id).length).toBe(2);
+
+    // 3. resumeChatSession switches back to Session 1 and mirrors legacy chats/<cardId>.json
+    const resumed1 = store.resumeChatSession(legacyCard.id, sess1Id)!;
+    expect(resumed1).not.toBeNull();
+    expect(resumed1.session.id).toBe(sess1Id);
+    expect(resumed1.session.active).toBe(true);
+    expect(resumed1.messages.map((m) => m.id)).toEqual(['legacy-1', 'legacy-2']);
+    expect(store.getChatHistory(legacyCard.id).map((m) => m.id)).toEqual(['legacy-1', 'legacy-2']);
+    expect(JSON.parse(fs.readFileSync(legacyChatPath, 'utf8')).length).toBe(2);
+
+    // Switch back to Session 2 -> both threads preserved intact!
+    const resumed2 = store.resumeChatSession(legacyCard.id, sess2Id)!;
+    expect(resumed2.messages[0].content).toContain('Compaction 阈值');
+    expect(store.getChatHistory(legacyCard.id).length).toBe(2);
+
+    // 4. clearChatHistory with archive: true archives Session 2 instead of destroying it
+    store.clearChatHistory(legacyCard.id, { archive: true });
+    expect(store.getChatHistory(legacyCard.id)).toEqual([]);
+    const afterArchiveList = store.listChatSessions(legacyCard.id);
+    expect(afterArchiveList.sessions.some((s) => s.id === sess1Id && s.messageCount === 2)).toBe(true);
+    expect(afterArchiveList.sessions.some((s) => s.id === sess2Id && s.messageCount === 2)).toBe(true);
+
+    // 5. renameChatSession & deleteChatSession
+    const renamed = store.renameChatSession(legacyCard.id, sess1Id, 'KV Cache 专题复盘');
+    expect(renamed?.title).toBe('KV Cache 专题复盘');
+    expect(store.renameChatSession(legacyCard.id, 'missing-sess', 'Nope')).toBeNull();
+
+    const afterDelete = store.deleteChatSession(legacyCard.id, sess2Id);
+    expect(afterDelete.sessions.some((s) => s.id === sess2Id)).toBe(false);
+    expect(afterDelete.sessions.some((s) => s.id === sess1Id)).toBe(true);
+
+    // 6. os-home scope works seamlessly
+    store.appendChatMessage('os-home', { role: 'user', content: '整理一下今天的复习计划' });
+    store.appendChatMessage('os-home', { role: 'assistant', content: '已为你规划 3 项重点复习。' });
+    const homeSessions = store.listChatSessions('os-home');
+    expect(homeSessions.sessions.length).toBe(1);
+    expect(homeSessions.sessions[0].scopeId).toBe('os-home');
+    expect(homeSessions.sessions[0].title).toContain('整理一下今天的复习计划');
+
+    const homeNew = store.startNewChatSession('os-home');
+    expect(homeNew.messages).toEqual([]);
+    expect(homeNew.sessions.length).toBe(2);
+
+    // 7. deleteCard cleans up vault/chat-sessions/<cardId>.json
+    const sessionBundleFile = path.join(tmpDir, 'chat-sessions', `${legacyCard.id}.json`);
+    expect(fs.existsSync(sessionBundleFile)).toBe(true);
+    expect(store.deleteCard('plug-harness', legacyCard.id)).toBe(true);
+    expect(fs.existsSync(sessionBundleFile)).toBe(false);
+  });
 });

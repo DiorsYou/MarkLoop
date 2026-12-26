@@ -258,6 +258,7 @@ export function SettingsModal() {
   const [copiedText, setCopiedText] = useState<string | null>(null);
   const [generatingToken, setGeneratingToken] = useState(false);
   const [freshGeneratedToken, setFreshGeneratedToken] = useState<string | null>(null);
+  const hideFreshTokenTimerRef = useRef<number | null>(null);
   const [remoteNotice, setRemoteNotice] = useState<string | null>(null);
   const [serverUrlDraft, setServerUrlDraft] = useState(() => api.getStoredServerBaseUrl());
   const [serverUrlNotice, setServerUrlNotice] = useState<string | null>(null);
@@ -337,9 +338,21 @@ export function SettingsModal() {
 
   useEffect(() => {
     if (!settingsOpen) {
+      if (hideFreshTokenTimerRef.current !== null) {
+        window.clearTimeout(hideFreshTokenTimerRef.current);
+        hideFreshTokenTimerRef.current = null;
+      }
       setFreshGeneratedToken(null);
     }
   }, [settingsOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (hideFreshTokenTimerRef.current !== null) {
+        window.clearTimeout(hideFreshTokenTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!settingsOpen) return;
@@ -861,14 +874,51 @@ export function SettingsModal() {
     }
   };
 
-  const handleCopy = async (text: string) => {
+  const handleCopy = async (text: string): Promise<boolean> => {
+    let ok = false;
     try {
-      await navigator.clipboard.writeText(text);
-      setCopiedText(text);
-      setTimeout(() => setCopiedText(null), 1800);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
     } catch {
-      // Clipboard may be unavailable on non-HTTPS LAN origins
+      ok = false;
     }
+    if (!ok && typeof document !== 'undefined') {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
+      setCopiedText(text);
+      window.setTimeout(() => {
+        setCopiedText((prev) => (prev === text ? null : prev));
+      }, 1800);
+    }
+    return ok;
+  };
+
+  const handleCopyFreshToken = async (token: string) => {
+    const ok = await handleCopy(token);
+    if (!ok) return;
+    setRemoteNotice(t('settings.mobile.pwdCopiedAutoHide'));
+    if (hideFreshTokenTimerRef.current !== null) {
+      window.clearTimeout(hideFreshTokenTimerRef.current);
+    }
+    hideFreshTokenTimerRef.current = window.setTimeout(() => {
+      hideFreshTokenTimerRef.current = null;
+      setFreshGeneratedToken((curr) => (curr === token ? null : curr));
+    }, 1200);
   };
 
   const updateProvider = (
@@ -2055,21 +2105,36 @@ export function SettingsModal() {
 
                     {freshGeneratedToken && (
                       <div className="rounded-lg border-2 border-[var(--ink)] fill-cream p-2.5 space-y-1">
-                        <p className="text-[11px] font-black">
-                          {t('settings.mobile.freshPwdNotice')}
-                        </p>
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-[11px] font-black">
+                            {t('settings.mobile.freshPwdNotice')}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setFreshGeneratedToken(null)}
+                            aria-label={t('common.close')}
+                            className="p-0.5 rounded hover:bg-[var(--fill-coral)] transition-colors cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                         <div className="flex items-center justify-between gap-2">
                           <code className="text-xs font-black break-all select-all">
                             {freshGeneratedToken}
                           </code>
                           <button
                             type="button"
-                            onClick={() => void handleCopy(freshGeneratedToken)}
+                            onClick={() => void handleCopyFreshToken(freshGeneratedToken)}
                             className="ink-btn fill-mint px-2 py-0.5 text-[11px] shrink-0"
                           >
-                            {copiedText === freshGeneratedToken
-                              ? t('common.copied')
-                              : t('settings.mobile.copyPwd')}
+                            {copiedText === freshGeneratedToken ? (
+                              <>
+                                <Check className="w-3 h-3" />
+                                <span>{t('common.copied')}</span>
+                              </>
+                            ) : (
+                              t('settings.mobile.copyPwd')
+                            )}
                           </button>
                         </div>
                       </div>

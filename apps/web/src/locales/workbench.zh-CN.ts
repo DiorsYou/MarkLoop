@@ -711,6 +711,24 @@ export const workbenchZhCN = {
     '请结合我在视频 {time} 这一帧里圈出的重点区域，直白讲解核心原理与易错点。',
   'video.frameAttachmentLabel': '视频圈画帧 @ {time}',
   'video.frameSnapshotFailed': '未能截取当前视频画面，请确认视频已加载完成',
+  'video.quickCaptureNowBtn': '立即抓一帧',
+  'video.quickCaptureNowTitle':
+    '立即截取当前网课画面并保存到右侧时间轴重点（跳过冷却等待）',
+  'video.autoCapturedInitialFeedback': '已开启自动监测并抓取首帧 @ {time}',
+  'video.quickCapturedFeedback': '已手动抓帧 @ {time} 并保存到时间轴笔记',
+  'video.autoFrameNoteTitle': '自动抓帧 @ {time}',
+  'video.manualFrameNoteTitle': '手动抓帧 @ {time}',
+  'video.autoFrameNoteSummary':
+    '画面变化自动截取 @ {time}，点击缩略图可圈画追问 AI。',
+  'video.manualFrameNoteSummary':
+    '已截取 {time} 画面，点击缩略图可圈画重点或追问 AI。',
+  'video.thumbCircleHint': '点击圈画',
+  'video.thumbOpenEditorTitle': '点击打开帧圈画编辑器标注并追问 AI',
+  'video.deleteNoteTitle': '删除此条截图帧 / 笔记',
+  'video.deleteNoteAria': '删除截图帧',
+  'video.deletedFrameFeedback': '已删除截图帧',
+  'video.dismissLastCaptureTitle': '清除最新截帧预览',
+  'video.dismissLastCaptureAria': '清除预览',
 
   // Agent pane tool label & attachment preview
   'agent.tool.read_card_annotations': '读取卡片圈画与批注',
@@ -718,6 +736,22 @@ export const workbenchZhCN = {
   'agent.attachmentRemoveAria': '移除附带的圈画画面',
   'agent.attachmentDefaultPrompt': '请结合这张附带的圈画画面帮我解析重点。',
   'agent.attachmentTimestamp': '视频 @ {time}',
+  'agent.session.newBtn': '新对话',
+  'agent.session.newTitle': '归档当前对话并开启新会话 (/clear)',
+  'agent.session.historyBtn': '历史',
+  'agent.session.historyTitle': '查看与恢复本卡片历史对话 (/resume)',
+  'agent.session.popoverTitle': '对话历史 (/resume)',
+  'agent.session.closeAria': '关闭对话历史',
+  'agent.session.empty': '暂无历史对话。发消息后会自动保存，开启新对话不会丢失记录。',
+  'agent.session.activeBadge': '当前',
+  'agent.session.msgCount': '{count} 条',
+  'agent.session.untitled': '未命名对话',
+  'agent.session.resumeTitle': '恢复这段历史对话继续追问',
+  'agent.session.deleteAria': '删除此条历史对话',
+  'agent.session.archivedNotice': '已归档旧对话，可在「历史」或 /resume 随时恢复',
+  'agent.session.startedNewNotice': '已开启全新对话',
+  'agent.session.resumedNotice': '已恢复历史对话：「{title}」',
+  'agent.session.todayTime': '今天 {time}',
 
   // PDF reader surface (PdfReaderSurface.tsx) & PDF entries
   'pdf.loading': '正在加载本地 PDF…',

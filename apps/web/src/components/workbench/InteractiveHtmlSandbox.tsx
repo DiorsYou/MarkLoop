@@ -432,6 +432,32 @@ function buildSandboxedHtml(
       }
     }
   };
+
+  document.addEventListener(
+    'click',
+    function (ev) {
+      try {
+        var target = ev.target;
+        var anchor =
+          target && typeof target.closest === 'function'
+            ? target.closest('a[href]')
+            : null;
+        if (!anchor) return;
+        var rawHref = anchor.getAttribute('href') || '';
+        var resolvedHref = anchor.href || rawHref;
+        if (!/^https?:\/\//i.test(resolvedHref)) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        window.parent.postMessage(
+          { type: 'learning-os:open-external', cardId: CARD_ID, url: resolvedHref },
+          '*'
+        );
+      } catch (err) {
+        // Ignore click interception errors
+      }
+    },
+    true
+  );
 })();
 </script>`;
 
@@ -593,8 +619,19 @@ export function InteractiveHtmlSandbox({
         cardId?: unknown;
         payload?: unknown;
         data?: unknown;
+        url?: unknown;
       };
       if (msg.cardId !== card.id) {
+        return;
+      }
+
+      if (msg.type === 'learning-os:open-external') {
+        if (typeof msg.url === 'string') {
+          const safeUrl = msg.url.trim();
+          if (/^https?:\/\//i.test(safeUrl)) {
+            window.open(safeUrl, '_blank', 'noopener,noreferrer');
+          }
+        }
         return;
       }
 
@@ -836,7 +873,7 @@ export function InteractiveHtmlSandbox({
           key={iframeKey}
           ref={iframeRef}
           title={card.title}
-          sandbox="allow-scripts"
+          sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
           srcDoc={wrappedHtml}
           className={`w-full border-0 block bg-[#FAF6EC] ${
             expanded ? 'h-full' : 'h-full min-h-[640px]'

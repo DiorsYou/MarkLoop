@@ -9,6 +9,8 @@ import type {
   AppSettings,
   CardRevision,
   ChatMessage,
+  ChatSessionRecord,
+  ChatSessionSummary,
   CustomToolDefinition,
   DesktopCloseBehavior,
   DiagnosticErrorEntry,
@@ -102,6 +104,11 @@ interface SyncMetaFile {
   minTombstoneRev: number;
   entityRevs: Record<string, number>;
   tombstones: SyncTombstone[];
+}
+
+interface ChatSessionsBundle {
+  activeSessionId: string | null;
+  sessions: ChatSessionRecord[];
 }
 
 export interface LinkedReference {
@@ -237,7 +244,41 @@ const DEFAULT_MAX_CONTEXT_TOKENS = 128_000;
 const MAX_CARD_REVISIONS = 15;
 const MAX_DIAGNOSTIC_ERRORS = 50;
 const MAX_SYNC_TOMBSTONES = 2000;
+const MAX_CHAT_SESSIONS_PER_SCOPE = 30;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function deriveSessionTitle(messages: ChatMessage[], explicitTitle?: string): string {
+  const custom = (explicitTitle || '').replace(/\s+/g, ' ').trim();
+  if (custom) return custom.slice(0, 36);
+  const firstUser = messages.find((m) => m.role === 'user' && m.content.trim());
+  const source = firstUser || messages.find((m) => m.content.trim());
+  if (!source) return '';
+  return source.content.replace(/\s+/g, ' ').trim().slice(0, 36);
+}
+
+function deriveSessionPreview(messages: ChatMessage[]): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const cleaned = (messages[i]?.content || '').replace(/\s+/g, ' ').trim();
+    if (cleaned) return cleaned.slice(0, 80);
+  }
+  return '';
+}
+
+function toChatSessionSummary(
+  record: ChatSessionRecord,
+  activeSessionId: string | null,
+): ChatSessionSummary {
+  return {
+    id: record.id,
+    scopeId: record.scopeId,
+    title: record.title,
+    preview: record.preview,
+    messageCount: record.messages.length,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+    active: record.id === activeSessionId,
+  };
+}
 
 function syncEntityKey(kind: SyncEntityKind, id: string, pluginId?: string): string {
   if (kind === 'card') {
@@ -619,6 +660,7 @@ export class VaultStore {
   private readonly vaultDir: string;
   private readonly pluginsDir: string;
   private readonly chatsDir: string;
+  private readonly chatSessionsDir: string;
   private readonly snapshotsDir: string;
   private readonly revisionsDir: string;
   private readonly annotationsDir: string;
@@ -648,6 +690,7 @@ export class VaultStore {
     this.vaultDir = path.resolve(resolvedDir);
     this.pluginsDir = path.join(this.vaultDir, 'plugins');
     this.chatsDir = path.join(this.vaultDir, 'chats');
+    this.chatSessionsDir = path.join(this.vaultDir, 'chat-sessions');
     this.snapshotsDir = path.join(this.vaultDir, 'snapshots');
     this.revisionsDir = path.join(this.vaultDir, 'revisions');
     this.annotationsDir = path.join(this.vaultDir, 'annotations');
@@ -675,6 +718,7 @@ export class VaultStore {
     fs.mkdirSync(this.vaultDir, { recursive: true });
     fs.mkdirSync(this.pluginsDir, { recursive: true });
     fs.mkdirSync(this.chatsDir, { recursive: true });
+    fs.mkdirSync(this.chatSessionsDir, { recursive: true });
     fs.mkdirSync(this.snapshotsDir, { recursive: true });
     fs.mkdirSync(this.revisionsDir, { recursive: true });
     fs.mkdirSync(this.annotationsDir, { recursive: true });
@@ -801,6 +845,11 @@ export class VaultStore {
   private chatFilePath(cardId: string): string {
     const safeCardId = assertSafeId(cardId, 'cardId');
     return path.join(this.chatsDir, `${safeCardId}.json`);
+  }
+
+  private chatSessionsFilePath(scopeId: string): string {
+    const safeScopeId = assertSafeId(scopeId, 'scopeId');
+    return path.join(this.chatSessionsDir, `${safeScopeId}.json`);
   }
 
   private saveCardSnapshot(card: KnowledgeCard, reason: 'update' | 'delete'): string {
@@ -1264,8 +1313,12 @@ export class VaultStore {
       for (const pageDoc of pageDocs) {
         this.deleteAnnotationDoc(pageDoc.targetKey);
       }
+      const sessionsFile = this.chatSessionsFilePath(existing.id);
+      if (fs.existsSync(sessionsFile)) {
+        fs.unlinkSync(sessionsFile);
+      }
     } catch {
-      // Fail-soft on optional annotation cleanup.
+      // Fail-soft on optional annotation/session cleanup.
     }
     this.touchPluginUpdatedAt(existing.pluginId, new Date().toISOString());
     this.recordSyncDeletion('card', existing.id, existing.pluginId);
@@ -1613,35 +1666,240 @@ export class VaultStore {
     return true;
   }
 
-  // -------------------- Chat History --------------------
+  // -------------------- Chat History & Multi-Session History --------------------
+
+  private sortSessionSummaries(bundle: ChatSessionsBundle): ChatSessionSummary[] {
+    return bundle.sessions
+      .filter((s) => s.messages.length > 0 || s.id === bundle.activeSessionId)
+      .map((s) => toChatSessionSummary(s, bundle.activeSessionId))
+      .sort((a, b) => {
+        const timeDiff = (b.updatedAt || '').localeCompare(a.updatedAt || '');
+        if (timeDiff !== 0) return timeDiff;
+        if (a.active !== b.active) return a.active ? -1 : 1;
+        return b.id.localeCompare(a.id);
+      });
+  }
+
+  private pruneSessionsBundle(bundle: ChatSessionsBundle): ChatSessionsBundle {
+    // Drop empty inactive drafts
+    const kept = bundle.sessions.filter(
+      (s) => s.messages.length > 0 || s.id === bundle.activeSessionId,
+    );
+    if (kept.length <= MAX_CHAT_SESSIONS_PER_SCOPE) {
+      return { activeSessionId: bundle.activeSessionId, sessions: kept };
+    }
+    const active = kept.find((s) => s.id === bundle.activeSessionId) || null;
+    const inactive = kept
+      .filter((s) => s.id !== bundle.activeSessionId)
+      .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+      .slice(0, active ? MAX_CHAT_SESSIONS_PER_SCOPE - 1 : MAX_CHAT_SESSIONS_PER_SCOPE);
+    return {
+      activeSessionId: bundle.activeSessionId,
+      sessions: active ? [active, ...inactive] : inactive,
+    };
+  }
+
+  private loadChatSessionsBundle(safeScopeId: string, persistAdopted = false): ChatSessionsBundle {
+    const filePath = this.chatSessionsFilePath(safeScopeId);
+    const raw = readJsonFile<ChatSessionsBundle>(filePath);
+    if (raw && Array.isArray(raw.sessions)) {
+      const validSessions: ChatSessionRecord[] = raw.sessions
+        .filter((s) => s && typeof s.id === 'string' && Array.isArray(s.messages))
+        .map((s) => ({
+          id: s.id,
+          scopeId: safeScopeId,
+          title: typeof s.title === 'string' ? s.title : deriveSessionTitle(s.messages),
+          preview: typeof s.preview === 'string' ? s.preview : deriveSessionPreview(s.messages),
+          messageCount: s.messages.length,
+          createdAt: typeof s.createdAt === 'string' && s.createdAt ? s.createdAt : new Date().toISOString(),
+          updatedAt: typeof s.updatedAt === 'string' && s.updatedAt ? s.updatedAt : new Date().toISOString(),
+          active: s.id === raw.activeSessionId,
+          messages: s.messages,
+        }));
+      const activeId =
+        typeof raw.activeSessionId === 'string' && validSessions.some((s) => s.id === raw.activeSessionId)
+          ? raw.activeSessionId
+          : validSessions[0]?.id ?? null;
+      return { activeSessionId: activeId, sessions: validSessions };
+    }
+
+    // Transparently adopt legacy vault/chats/<scopeId>.json into the initial active session
+    const legacyMessages = readJsonFile<ChatMessage[]>(this.chatFilePath(safeScopeId));
+    if (Array.isArray(legacyMessages) && legacyMessages.length > 0) {
+      const firstTs = legacyMessages[0]?.timestamp || new Date().toISOString();
+      const lastTs = legacyMessages[legacyMessages.length - 1]?.timestamp || firstTs;
+      const adopted: ChatSessionRecord = {
+        id: generateId('sess'),
+        scopeId: safeScopeId,
+        title: deriveSessionTitle(legacyMessages),
+        preview: deriveSessionPreview(legacyMessages),
+        messageCount: legacyMessages.length,
+        createdAt: firstTs,
+        updatedAt: lastTs,
+        active: true,
+        messages: legacyMessages,
+      };
+      const bundle: ChatSessionsBundle = {
+        activeSessionId: adopted.id,
+        sessions: [adopted],
+      };
+      if (persistAdopted) {
+        this.ensureDirs();
+        writeJsonFile(filePath, bundle);
+      }
+      return bundle;
+    }
+
+    return { activeSessionId: null, sessions: [] };
+  }
+
+  private saveChatSessionsBundle(safeScopeId: string, bundle: ChatSessionsBundle): ChatSessionsBundle {
+    this.ensureDirs();
+    const pruned = this.pruneSessionsBundle(bundle);
+    const normalized: ChatSessionsBundle = {
+      activeSessionId: pruned.activeSessionId,
+      sessions: pruned.sessions.map((s) => ({
+        ...s,
+        scopeId: safeScopeId,
+        messageCount: s.messages.length,
+        active: s.id === pruned.activeSessionId,
+      })),
+    };
+    const filePath = this.chatSessionsFilePath(safeScopeId);
+    if (normalized.sessions.length === 0) {
+      if (fs.existsSync(filePath)) {
+        try {
+          fs.unlinkSync(filePath);
+        } catch {
+          // Ignore cleanup error.
+        }
+      }
+    } else {
+      writeJsonFile(filePath, normalized);
+    }
+    return normalized;
+  }
+
+  private syncActiveSessionMessages(safeScopeId: string, messages: ChatMessage[]): void {
+    const filePath = this.chatSessionsFilePath(safeScopeId);
+    if (!fs.existsSync(filePath)) return;
+    const bundle = this.loadChatSessionsBundle(safeScopeId);
+    const now = new Date().toISOString();
+    let active = bundle.sessions.find((s) => s.id === bundle.activeSessionId);
+    if (!active) {
+      if (messages.length === 0) return;
+      active = {
+        id: generateId('sess'),
+        scopeId: safeScopeId,
+        title: deriveSessionTitle(messages),
+        preview: deriveSessionPreview(messages),
+        messageCount: messages.length,
+        createdAt: messages[0]?.timestamp || now,
+        updatedAt: messages[messages.length - 1]?.timestamp || now,
+        active: true,
+        messages: [...messages],
+      };
+      bundle.sessions.unshift(active);
+      bundle.activeSessionId = active.id;
+    } else {
+      active.messages = [...messages];
+      active.messageCount = messages.length;
+      if (!active.title.trim()) {
+        active.title = deriveSessionTitle(messages);
+      }
+      active.preview = deriveSessionPreview(messages);
+      active.updatedAt = messages[messages.length - 1]?.timestamp || now;
+    }
+    this.saveChatSessionsBundle(safeScopeId, bundle);
+  }
+
+  private mirrorActiveChatToLegacyFile(safeScopeId: string, messages: ChatMessage[]): void {
+    const legacyPath = this.chatFilePath(safeScopeId);
+    if (messages.length > 0) {
+      writeJsonFile(legacyPath, messages);
+      this.recordSyncMutation('chat', safeScopeId);
+    } else if (fs.existsSync(legacyPath)) {
+      fs.unlinkSync(legacyPath);
+      this.recordSyncDeletion('chat', safeScopeId);
+    }
+  }
 
   getChatHistory(cardId: string): ChatMessage[] {
     if (!SAFE_ID_RE.test(cardId.trim())) return [];
-    const history = readJsonFile<ChatMessage[]>(this.chatFilePath(cardId));
+    const safeCardId = cardId.trim();
+    const sessionsPath = this.chatSessionsFilePath(safeCardId);
+    if (fs.existsSync(sessionsPath)) {
+      const bundle = this.loadChatSessionsBundle(safeCardId);
+      const active = bundle.sessions.find((s) => s.id === bundle.activeSessionId);
+      return active ? [...active.messages] : [];
+    }
+    const history = readJsonFile<ChatMessage[]>(this.chatFilePath(safeCardId));
     return Array.isArray(history) ? history : [];
   }
 
   appendChatMessage(cardId: string, msg: Omit<ChatMessage, 'id' | 'timestamp'>): ChatMessage {
     this.ensureDirs();
     const safeCardId = assertSafeId(cardId, 'cardId');
-    const history = this.getChatHistory(safeCardId);
+    const now = new Date().toISOString();
     const created: ChatMessage = {
       id: generateId('msg'),
       role: msg.role,
       content: msg.content,
-      timestamp: new Date().toISOString(),
+      timestamp: now,
       ...(msg.comparedCardTitle !== undefined ? { comparedCardTitle: msg.comparedCardTitle } : {}),
       ...(msg.modelUsed !== undefined ? { modelUsed: msg.modelUsed } : {}),
     };
-    history.push(created);
-    writeJsonFile(this.chatFilePath(safeCardId), history);
+
+    const bundle = this.loadChatSessionsBundle(safeCardId);
+    let active = bundle.sessions.find((s) => s.id === bundle.activeSessionId);
+    if (!active) {
+      active = {
+        id: generateId('sess'),
+        scopeId: safeCardId,
+        title: '',
+        preview: '',
+        messageCount: 0,
+        createdAt: now,
+        updatedAt: now,
+        active: true,
+        messages: [],
+      };
+      bundle.sessions.unshift(active);
+      bundle.activeSessionId = active.id;
+    }
+
+    active.messages.push(created);
+    active.messageCount = active.messages.length;
+    if (!active.title.trim()) {
+      active.title = deriveSessionTitle(active.messages);
+    }
+    active.preview = deriveSessionPreview(active.messages);
+    active.updatedAt = now;
+
+    this.saveChatSessionsBundle(safeCardId, bundle);
+    writeJsonFile(this.chatFilePath(safeCardId), active.messages);
     this.recordSyncMutation('chat', safeCardId);
     return created;
   }
 
-  clearChatHistory(cardId: string): void {
+  clearChatHistory(cardId: string, options?: { archive?: boolean }): void {
     if (!SAFE_ID_RE.test(cardId.trim())) return;
     const safeCardId = cardId.trim();
+    if (options?.archive === true) {
+      this.startNewChatSession(safeCardId);
+      return;
+    }
+
+    const sessionsPath = this.chatSessionsFilePath(safeCardId);
+    if (fs.existsSync(sessionsPath)) {
+      const bundle = this.loadChatSessionsBundle(safeCardId);
+      if (bundle.activeSessionId) {
+        bundle.sessions = bundle.sessions.filter((s) => s.id !== bundle.activeSessionId);
+        bundle.activeSessionId = null;
+        this.saveChatSessionsBundle(safeCardId, bundle);
+      }
+    }
+
     const filePath = this.chatFilePath(safeCardId);
     if (fs.existsSync(filePath)) {
       fs.unlinkSync(filePath);
@@ -1663,6 +1921,35 @@ export class VaultStore {
         ...(m.comparedCardTitle !== undefined ? { comparedCardTitle: m.comparedCardTitle } : {}),
         ...(m.modelUsed !== undefined ? { modelUsed: m.modelUsed } : {}),
       }));
+
+    const bundle = this.loadChatSessionsBundle(safeCardId);
+    let active = bundle.sessions.find((s) => s.id === bundle.activeSessionId);
+    if (!active && normalized.length > 0) {
+      active = {
+        id: generateId('sess'),
+        scopeId: safeCardId,
+        title: deriveSessionTitle(normalized),
+        preview: deriveSessionPreview(normalized),
+        messageCount: normalized.length,
+        createdAt: normalized[0]?.timestamp || now,
+        updatedAt: now,
+        active: true,
+        messages: normalized,
+      };
+      bundle.sessions.unshift(active);
+      bundle.activeSessionId = active.id;
+      this.saveChatSessionsBundle(safeCardId, bundle);
+    } else if (active) {
+      active.messages = normalized;
+      active.messageCount = normalized.length;
+      if (!active.title.trim()) {
+        active.title = deriveSessionTitle(normalized);
+      }
+      active.preview = deriveSessionPreview(normalized);
+      active.updatedAt = now;
+      this.saveChatSessionsBundle(safeCardId, bundle);
+    }
+
     writeJsonFile(this.chatFilePath(safeCardId), normalized);
     this.recordSyncMutation('chat', safeCardId);
     return normalized;
@@ -1676,6 +1963,163 @@ export class VaultStore {
       ? Math.max(0, Math.min(current.length, Math.floor(keepCount)))
       : current.length;
     return this.replaceChatHistory(safeCardId, current.slice(0, bounded));
+  }
+
+  listChatSessions(scopeId: string): {
+    activeSessionId: string | null;
+    sessions: ChatSessionSummary[];
+  } {
+    if (!SAFE_ID_RE.test((scopeId || '').trim())) {
+      return { activeSessionId: null, sessions: [] };
+    }
+    const safeScopeId = scopeId.trim();
+    const bundle = this.loadChatSessionsBundle(safeScopeId, true);
+    return {
+      activeSessionId: bundle.activeSessionId,
+      sessions: this.sortSessionSummaries(bundle),
+    };
+  }
+
+  startNewChatSession(
+    scopeId: string,
+    title?: string,
+  ): {
+    session: ChatSessionSummary;
+    sessions: ChatSessionSummary[];
+    messages: ChatMessage[];
+  } {
+    this.ensureDirs();
+    const safeScopeId = assertSafeId(scopeId, 'scopeId');
+    const bundle = this.loadChatSessionsBundle(safeScopeId);
+    const now = new Date().toISOString();
+    const cleanTitle = (title || '').replace(/\s+/g, ' ').trim().slice(0, 36);
+
+    // Drop any empty inactive sessions while preserving all non-empty archived sessions
+    bundle.sessions = bundle.sessions.filter(
+      (s) => s.messages.length > 0 || s.id === bundle.activeSessionId,
+    );
+
+    const existingActive = bundle.sessions.find((s) => s.id === bundle.activeSessionId);
+    let fresh: ChatSessionRecord;
+    if (existingActive && existingActive.messages.length === 0) {
+      if (cleanTitle) existingActive.title = cleanTitle;
+      existingActive.updatedAt = now;
+      fresh = existingActive;
+    } else {
+      fresh = {
+        id: generateId('sess'),
+        scopeId: safeScopeId,
+        title: cleanTitle,
+        preview: '',
+        messageCount: 0,
+        createdAt: now,
+        updatedAt: now,
+        active: true,
+        messages: [],
+      };
+      bundle.sessions.unshift(fresh);
+      bundle.activeSessionId = fresh.id;
+    }
+
+    const saved = this.saveChatSessionsBundle(safeScopeId, bundle);
+    this.mirrorActiveChatToLegacyFile(safeScopeId, []);
+    const activeRecord = saved.sessions.find((s) => s.id === fresh.id) || fresh;
+    return {
+      session: toChatSessionSummary(activeRecord, saved.activeSessionId),
+      sessions: this.sortSessionSummaries(saved),
+      messages: [],
+    };
+  }
+
+  resumeChatSession(
+    scopeId: string,
+    sessionId: string,
+  ): {
+    session: ChatSessionSummary;
+    sessions: ChatSessionSummary[];
+    messages: ChatMessage[];
+  } | null {
+    if (!SAFE_ID_RE.test((scopeId || '').trim()) || !sessionId.trim()) return null;
+    const safeScopeId = scopeId.trim();
+    const targetId = sessionId.trim();
+    const bundle = this.loadChatSessionsBundle(safeScopeId);
+    const target = bundle.sessions.find((s) => s.id === targetId);
+    if (!target) return null;
+
+    // Discard empty draft session when switching away, while keeping non-empty sessions archived
+    bundle.sessions = bundle.sessions.filter(
+      (s) => s.id === targetId || s.messages.length > 0,
+    );
+    bundle.activeSessionId = target.id;
+    const saved = this.saveChatSessionsBundle(safeScopeId, bundle);
+    const activeRecord = saved.sessions.find((s) => s.id === target.id) || target;
+    this.mirrorActiveChatToLegacyFile(safeScopeId, activeRecord.messages);
+
+    return {
+      session: toChatSessionSummary(activeRecord, saved.activeSessionId),
+      sessions: this.sortSessionSummaries(saved),
+      messages: [...activeRecord.messages],
+    };
+  }
+
+  renameChatSession(
+    scopeId: string,
+    sessionId: string,
+    title: string,
+  ): ChatSessionSummary | null {
+    if (!SAFE_ID_RE.test((scopeId || '').trim()) || !sessionId.trim()) return null;
+    const safeScopeId = scopeId.trim();
+    const targetId = sessionId.trim();
+    const cleanTitle = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (!cleanTitle) return null;
+
+    const bundle = this.loadChatSessionsBundle(safeScopeId);
+    const target = bundle.sessions.find((s) => s.id === targetId);
+    if (!target) return null;
+
+    target.title = cleanTitle;
+    target.updatedAt = new Date().toISOString();
+    const saved = this.saveChatSessionsBundle(safeScopeId, bundle);
+    const updated = saved.sessions.find((s) => s.id === targetId) || target;
+    return toChatSessionSummary(updated, saved.activeSessionId);
+  }
+
+  deleteChatSession(
+    scopeId: string,
+    sessionId: string,
+  ): {
+    activeSessionId: string | null;
+    sessions: ChatSessionSummary[];
+    messages: ChatMessage[];
+  } {
+    if (!SAFE_ID_RE.test((scopeId || '').trim()) || !sessionId.trim()) {
+      return { activeSessionId: null, sessions: [], messages: [] };
+    }
+    const safeScopeId = scopeId.trim();
+    const targetId = sessionId.trim();
+    const bundle = this.loadChatSessionsBundle(safeScopeId);
+    const wasActive = bundle.activeSessionId === targetId;
+
+    bundle.sessions = bundle.sessions.filter((s) => s.id !== targetId);
+    if (wasActive) {
+      const sortedRemaining = [...bundle.sessions]
+        .filter((s) => s.messages.length > 0)
+        .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+      bundle.activeSessionId = sortedRemaining[0]?.id ?? null;
+    }
+
+    const saved = this.saveChatSessionsBundle(safeScopeId, bundle);
+    const activeRecord = saved.sessions.find((s) => s.id === saved.activeSessionId) || null;
+    const activeMessages = activeRecord ? [...activeRecord.messages] : [];
+    if (wasActive) {
+      this.mirrorActiveChatToLegacyFile(safeScopeId, activeMessages);
+    }
+
+    return {
+      activeSessionId: saved.activeSessionId,
+      sessions: this.sortSessionSummaries(saved),
+      messages: activeMessages,
+    };
   }
 
   // -------------------- Bidirectional Delta Sync (vault/sync-meta.json) --------------------
@@ -2226,6 +2670,7 @@ export class VaultStore {
           (a.timestamp || '').localeCompare(b.timestamp || ''),
         );
         writeJsonFile(this.chatFilePath(safeCardId), merged);
+        this.syncActiveSessionMessages(safeCardId, merged);
         this.recordSyncMutation('chat', safeCardId);
         applied.chats += 1;
       }

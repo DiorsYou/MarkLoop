@@ -99,6 +99,15 @@ export const BUILTIN_LEARNING_SKILLS: LearningSkillDefinition[] = [
       '请综合审视当前卡片的 FSRS 复习进度、用户荧光笔划重点、互动卡片实时状态数据（如有）以及用户 `@` 引用的便签/资料，精准诊断目前最值得投入时间的 1–2 个薄弱环节，并给出具体可落地的「接下来 3 步复盘动作」（必要时可主动建议用 `/plan` 排入清单）。',
   },
   {
+    id: 'skill-resume',
+    command: '/resume',
+    name: '恢复历史会话',
+    description: '查看并切换回之前的历史对话记录',
+    category: 'session',
+    localAction: 'resume_chat',
+    promptTemplate: '',
+  },
+  {
     id: 'skill-compact',
     command: '/compact',
     name: '压缩上下文',
@@ -169,6 +178,11 @@ const EN_BUILTIN_SKILL_COPY: Record<
     description: 'Use FSRS status, highlights, and interactive card state to plan next 3 steps',
     promptTemplate:
       'Review the card’s FSRS progress, user highlights, interactive card state (if any), and @-mentioned notes/sources. Pinpoint the 1–2 highest-leverage weak spots and outline 3 concrete next steps (offering `/plan` if helpful).',
+  },
+  'skill-resume': {
+    name: 'Resume Session',
+    description: 'Browse and switch back to an earlier chat session',
+    promptTemplate: '',
   },
   'skill-compact': {
     name: 'Compact Context',

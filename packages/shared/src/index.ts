@@ -177,6 +177,21 @@ export interface ChatMessage {
   modelUsed?: string;
 }
 
+export interface ChatSessionSummary {
+  id: string;
+  scopeId: string;
+  title: string;
+  preview: string;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+  active: boolean;
+}
+
+export interface ChatSessionRecord extends ChatSessionSummary {
+  messages: ChatMessage[];
+}
+
 export type ProviderKind =
   | 'deepseek'
   | 'openai-compatible'
@@ -344,7 +359,7 @@ export interface LearningSkillDefinition {
   category: 'create' | 'drill' | 'analyze' | 'session';
   preferredMode?: AgentChatRequest['mode'];
   promptTemplate: string;
-  localAction?: 'clear_chat' | 'compact_chat';
+  localAction?: 'clear_chat' | 'compact_chat' | 'resume_chat';
 }
 
 export interface AgentChatRequest {

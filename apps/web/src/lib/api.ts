@@ -6,6 +6,7 @@ import type {
   CardRenderKind,
   CardRevision,
   ChatMessage,
+  ChatSessionSummary,
   ContextBudgetSnapshot,
   CustomToolDefinition,
   DiagnosticErrorEntry,
@@ -142,6 +143,23 @@ export interface CompactChatResponse {
   beforeTokens: number;
   afterTokens: number;
   compactedCount: number;
+}
+
+export interface ChatSessionsListResponse {
+  activeSessionId: string | null;
+  sessions: ChatSessionSummary[];
+}
+
+export interface ChatSessionMutationResponse {
+  session?: ChatSessionSummary | null;
+  activeSessionId?: string | null;
+  sessions: ChatSessionSummary[];
+  messages: ChatMessage[];
+}
+
+export interface ClearChatHistoryResponse {
+  ok: boolean;
+  sessions?: ChatSessionSummary[];
 }
 
 export interface ToggleReferenceResponse {
@@ -616,8 +634,117 @@ export async function fetchChatHistory(cardId: string): Promise<ChatMessage[]> {
   return unwrapArray<ChatMessage>(data, ['messages', 'history', 'chats']);
 }
 
-export async function clearChatHistory(cardId: string): Promise<void> {
-  await requestJson<unknown>(`/chats/${encodeURIComponent(cardId)}`, { method: 'DELETE' });
+export async function clearChatHistory(
+  cardId: string,
+  archive = true,
+): Promise<ClearChatHistoryResponse> {
+  const query = archive ? '?archive=1' : '';
+  const data = await requestJson<{ ok?: boolean; sessions?: ChatSessionSummary[] } | null>(
+    `/chats/${encodeURIComponent(cardId)}${query}`,
+    { method: 'DELETE' },
+  );
+  return {
+    ok: data?.ok !== false,
+    sessions: Array.isArray(data?.sessions) ? data.sessions : undefined,
+  };
+}
+
+export async function fetchChatSessions(
+  scopeId: string,
+): Promise<ChatSessionsListResponse> {
+  const data = await requestJson<{
+    activeSessionId?: string | null;
+    sessions?: ChatSessionSummary[];
+  }>(`/chats/${encodeURIComponent(scopeId)}/sessions`);
+  return {
+    activeSessionId:
+      typeof data?.activeSessionId === 'string' ? data.activeSessionId : null,
+    sessions: unwrapArray<ChatSessionSummary>(data, ['sessions', 'items']),
+  };
+}
+
+export async function startNewChatSession(
+  scopeId: string,
+  title?: string,
+): Promise<ChatSessionMutationResponse> {
+  const body = title?.trim() ? { title: title.trim() } : {};
+  const data = await requestJson<{
+    session?: ChatSessionSummary | null;
+    activeSessionId?: string | null;
+    sessions?: ChatSessionSummary[];
+    messages?: ChatMessage[];
+  }>(`/chats/${encodeURIComponent(scopeId)}/sessions/new`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+  return {
+    session: data?.session ?? null,
+    activeSessionId:
+      typeof data?.activeSessionId === 'string'
+        ? data.activeSessionId
+        : (data?.session?.id ?? null),
+    sessions: unwrapArray<ChatSessionSummary>(data, ['sessions', 'items']),
+    messages: unwrapArray<ChatMessage>(data, ['messages', 'history', 'chats']),
+  };
+}
+
+export async function resumeChatSession(
+  scopeId: string,
+  sessionId: string,
+): Promise<ChatSessionMutationResponse> {
+  const data = await requestJson<{
+    session?: ChatSessionSummary | null;
+    activeSessionId?: string | null;
+    sessions?: ChatSessionSummary[];
+    messages?: ChatMessage[];
+  }>(
+    `/chats/${encodeURIComponent(scopeId)}/sessions/${encodeURIComponent(sessionId)}/resume`,
+    { method: 'POST' },
+  );
+  return {
+    session: data?.session ?? null,
+    activeSessionId:
+      typeof data?.activeSessionId === 'string'
+        ? data.activeSessionId
+        : (data?.session?.id ?? sessionId),
+    sessions: unwrapArray<ChatSessionSummary>(data, ['sessions', 'items']),
+    messages: unwrapArray<ChatMessage>(data, ['messages', 'history', 'chats']),
+  };
+}
+
+export async function renameChatSession(
+  scopeId: string,
+  sessionId: string,
+  title: string,
+): Promise<ChatSessionSummary> {
+  const data = await requestJson<unknown>(
+    `/chats/${encodeURIComponent(scopeId)}/sessions/${encodeURIComponent(sessionId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    },
+  );
+  return unwrapObject<ChatSessionSummary>(data, 'session');
+}
+
+export async function deleteChatSession(
+  scopeId: string,
+  sessionId: string,
+): Promise<ChatSessionMutationResponse> {
+  const data = await requestJson<{
+    activeSessionId?: string | null;
+    sessions?: ChatSessionSummary[];
+    messages?: ChatMessage[];
+  }>(
+    `/chats/${encodeURIComponent(scopeId)}/sessions/${encodeURIComponent(sessionId)}`,
+    { method: 'DELETE' },
+  );
+  return {
+    activeSessionId:
+      typeof data?.activeSessionId === 'string' ? data.activeSessionId : null,
+    sessions: unwrapArray<ChatSessionSummary>(data, ['sessions', 'items']),
+    messages: unwrapArray<ChatMessage>(data, ['messages', 'history', 'chats']),
+  };
 }
 
 export async function rewindCardChat(
