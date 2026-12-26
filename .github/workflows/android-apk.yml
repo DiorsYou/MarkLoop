@@ -3,8 +3,14 @@ name: Build Android APK
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -92,6 +98,16 @@ jobs:
           name: MarkLoop-Android-APK
           path: apps/mobile/MarkLoop-Android.apk
           if-no-files-found: error
+
+      - name: Publish rolling Android APK Release (on main push / manual run)
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-latest
+          name: MarkLoop Android (Latest)
+          body: "Automated build from `${{ github.sha }}`. Download `MarkLoop-Android.apk` directly on Android."
+          prerelease: true
+          files: apps/mobile/MarkLoop-Android.apk
 
       - name: Attach APK to GitHub Release (on v* tags)
         if: startsWith(github.ref, 'refs/tags/v')

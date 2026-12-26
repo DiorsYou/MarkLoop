@@ -11,6 +11,10 @@ import {
 import type { InkAnchorKind, InkStroke, InkToolKind } from '@learning-os/shared';
 import {
   ArrowUpRight,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   Circle,
   Eraser,
   Eye,
@@ -19,6 +23,7 @@ import {
   GripVertical,
   Highlighter,
   Minus,
+  MousePointer2,
   PenTool,
   Pencil,
   Redo2,
@@ -26,7 +31,6 @@ import {
   Square,
   Trash2,
   Undo2,
-  X,
 } from 'lucide-react';
 import { fetchAnnotationDoc, saveAnnotationDoc } from '../../lib/api';
 import {
@@ -156,6 +160,8 @@ export interface InkPageActionHandle {
 export interface InkToolSession {
   isDrawMode: boolean;
   setDrawMode: (next: boolean) => void;
+  isDockOpen: boolean;
+  setDockOpen: (next: boolean) => void;
   activeTool: ActiveInkTool;
   setActiveTool: (tool: ActiveInkTool) => void;
   lastShapeTool: ShapeToolKind;
@@ -178,6 +184,7 @@ export function useInkToolSession(
 ): InkToolSession {
   const dockRootRef = useRef<HTMLDivElement | null>(null);
   const [internalDrawMode, setInternalDrawMode] = useState(defaultDrawMode);
+  const [isDockOpen, setDockOpen] = useState(defaultDrawMode);
   const [activeTool, setActiveTool] = useState<ActiveInkTool>('pen');
   const [lastShapeTool, setLastShapeTool] = useState<ShapeToolKind>('arrow');
   const [activeColor, setActiveColor] = useState<string>(INK_COLORS[1].hex);
@@ -187,6 +194,18 @@ export function useInkToolSession(
 
   const isDrawMode =
     controlledDrawMode !== undefined ? controlledDrawMode : internalDrawMode;
+
+  // Sync dock visibility when a parent explicitly toggles controlled drawMode
+  const prevControlledRef = useRef<boolean | undefined>(controlledDrawMode);
+  useEffect(() => {
+    if (
+      controlledDrawMode !== undefined &&
+      controlledDrawMode !== prevControlledRef.current
+    ) {
+      setDockOpen(controlledDrawMode);
+    }
+    prevControlledRef.current = controlledDrawMode;
+  }, [controlledDrawMode]);
 
   const setDrawMode = useCallback(
     (next: boolean) => {
@@ -206,6 +225,8 @@ export function useInkToolSession(
     () => ({
       isDrawMode,
       setDrawMode,
+      isDockOpen,
+      setDockOpen,
       activeTool,
       setActiveTool,
       lastShapeTool,
@@ -225,6 +246,7 @@ export function useInkToolSession(
       activeTool,
       activeWidth,
       hasSeenStylus,
+      isDockOpen,
       isDrawMode,
       lastShapeTool,
       markStylusSeen,
@@ -277,6 +299,8 @@ export function InkDockControl({
   const {
     isDrawMode,
     setDrawMode,
+    isDockOpen,
+    setDockOpen,
     activeTool,
     setActiveTool,
     lastShapeTool,
@@ -305,11 +329,11 @@ export function InkDockControl({
   }, [strokeCount]);
 
   useEffect(() => {
-    if (!isDrawMode) {
+    if (!isDockOpen) {
       setOpenFlyout(null);
       setConfirmClear(false);
     }
-  }, [isDrawMode]);
+  }, [isDockOpen]);
 
   // Close flyout on outside click
   useEffect(() => {
@@ -328,6 +352,7 @@ export function InkDockControl({
   }, [dockRootRef, openFlyout]);
 
   // Single global keyboard listener per dock: D / Esc / Ctrl+Z / Ctrl+Shift+Z
+  // Undo & Redo continue working even when the dock is collapsed while drawing!
   useEffect(() => {
     if (!enableShortcuts) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -340,10 +365,11 @@ export function InkDockControl({
           setOpenFlyout(null);
           return;
         }
-        if (isDrawMode) {
+        if (isDrawMode || isDockOpen) {
           e.preventDefault();
           e.stopPropagation();
           setDrawMode(false);
+          setDockOpen(false);
         }
         return;
       }
@@ -358,7 +384,12 @@ export function InkDockControl({
       ) {
         e.preventDefault();
         setOpenFlyout(null);
-        setDrawMode(!isDrawMode);
+        if (isDrawMode) {
+          setDrawMode(false);
+        } else {
+          setDrawMode(true);
+          setDockOpen(true);
+        }
         return;
       }
 
@@ -375,7 +406,16 @@ export function InkDockControl({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [enableShortcuts, isDrawMode, onRedo, onUndo, openFlyout, setDrawMode]);
+  }, [
+    enableShortcuts,
+    isDockOpen,
+    isDrawMode,
+    onRedo,
+    onUndo,
+    openFlyout,
+    setDockOpen,
+    setDrawMode,
+  ]);
 
   const computeNearestEdge = useCallback(
     (clientX: number, clientY: number): InkDockSide => {
@@ -446,6 +486,7 @@ export function InkDockControl({
 
   const handleSelectTool = (tool: ActiveInkTool) => {
     setActiveTool(tool);
+    setDrawMode(true);
     if (tool === 'highlighter' && activeColor === INK_COLORS[0].hex) {
       setActiveColor(INK_COLORS[4].hex);
     }
@@ -477,9 +518,30 @@ export function InkDockControl({
 
   const isVerticalDock = dockSide === 'left' || dockSide === 'right';
   const isShapeActive =
-    activeTool !== 'eraser' && SHAPE_TOOLS.has(activeTool);
+    isDrawMode && activeTool !== 'eraser' && SHAPE_TOOLS.has(activeTool);
   const ActiveShapeIcon =
     SHAPE_OPTIONS.find((opt) => opt.id === lastShapeTool)?.Icon ?? Shapes;
+
+  const CollapsedToolIcon = !isDrawMode
+    ? Pencil
+    : activeTool === 'pencil'
+      ? Pencil
+      : activeTool === 'pen'
+        ? PenTool
+        : activeTool === 'highlighter'
+          ? Highlighter
+          : activeTool === 'eraser'
+            ? Eraser
+            : ActiveShapeIcon;
+
+  const CollapseChevronIcon =
+    dockSide === 'left'
+      ? ChevronLeft
+      : dockSide === 'right'
+        ? ChevronRight
+        : dockSide === 'top'
+          ? ChevronUp
+          : ChevronDown;
 
   const badgeCount = aiAwareCount ?? strokeCount;
 
@@ -559,15 +621,10 @@ export function InkDockControl({
           </div>
         )}
 
-        {/* Collapsed Magnetic Edge Tab */}
-        {!isDrawMode && !hideCollapsedTab && (
+        {/* Collapsed Magnetic Edge Tab (independent of active drawing tool!) */}
+        {!isDockOpen && !hideCollapsedTab && (
           <div
             ref={dockRootRef}
-            onPointerDown={(e) =>
-              startMagneticDrag(e, {
-                onClickIfNotDragged: () => setDrawMode(true),
-              })
-            }
             style={
               dockDrag
                 ? {
@@ -575,34 +632,67 @@ export function InkDockControl({
                   }
                 : undefined
             }
-            title={
-              badgeCount > 0
-                ? `${t('ink.collapsedTitle')} · ${t('ink.aiAwareShort', { count: badgeCount })}`
-                : t('ink.collapsedTitle')
-            }
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                setDrawMode(true);
-              }
-            }}
-            className={`pointer-events-auto absolute ${collapsedTabPositionClass} border-2 border-current fill-paper hover:bg-[var(--fill-cream)] shadow-[2px_2px_0_var(--shadow-ink)] px-1.5 py-2 [@media(pointer:coarse)]:min-h-[40px] [@media(pointer:coarse)]:min-w-[36px] flex ${
+            className={`pointer-events-auto absolute ${collapsedTabPositionClass} border-2 border-current ${
+              isDrawMode ? 'fill-cream' : 'fill-paper hover:bg-[var(--fill-cream)]'
+            } shadow-[2px_2px_0_var(--shadow-ink)] p-1 [@media(pointer:coarse)]:min-h-[40px] [@media(pointer:coarse)]:min-w-[36px] flex ${
               isVerticalDock ? 'flex-col' : 'flex-row'
-            } items-center justify-center gap-1 touch-none select-none cursor-grab active:cursor-grabbing transition-colors`}
+            } items-center justify-center gap-1 touch-none select-none transition-colors`}
           >
-            <Pencil className="w-3.5 h-3.5 shrink-0" />
-            {badgeCount > 0 && (
-              <span className="min-w-[16px] h-[16px] px-1 rounded-full border border-current fill-mint text-[9px] font-black leading-none inline-flex items-center justify-center">
-                {badgeCount}
+            <button
+              type="button"
+              onPointerDown={(e) =>
+                startMagneticDrag(e, {
+                  onClickIfNotDragged: () => {
+                    if (!isDrawMode) setDrawMode(true);
+                    setDockOpen(true);
+                  },
+                })
+              }
+              title={
+                isDrawMode
+                  ? t('ink.collapsedDrawingTitle')
+                  : badgeCount > 0
+                    ? `${t('ink.collapsedTitle')} · ${t('ink.aiAwareShort', { count: badgeCount })}`
+                    : t('ink.collapsedTitle')
+              }
+              aria-label={t('ink.collapsedTitle')}
+              className="p-1 inline-flex flex-col items-center justify-center gap-1 cursor-grab active:cursor-grabbing rounded-lg"
+            >
+              <span className="relative inline-flex items-center justify-center">
+                <CollapsedToolIcon className="w-3.5 h-3.5 shrink-0" />
+                {isDrawMode && activeTool !== 'eraser' && (
+                  <span
+                    className="absolute -bottom-0.5 -right-1 w-2 h-2 rounded-full border border-current"
+                    style={{ backgroundColor: activeColor }}
+                  />
+                )}
               </span>
+              {badgeCount > 0 && (
+                <span className="min-w-[16px] h-[16px] px-1 rounded-full border border-current fill-mint text-[9px] font-black leading-none inline-flex items-center justify-center">
+                  {badgeCount}
+                </span>
+              )}
+            </button>
+
+            {isDrawMode && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setDrawMode(false);
+                }}
+                title={t('ink.tool.cursor')}
+                aria-label={t('ink.tool.cursor')}
+                className="p-1 rounded-lg border border-current/60 fill-paper hover:bg-[var(--fill-sky)] inline-flex items-center justify-center cursor-pointer"
+              >
+                <MousePointer2 className="w-3 h-3 shrink-0" />
+              </button>
             )}
           </div>
         )}
 
         {/* Expanded 4-Edge Magnetic Ink Dock */}
-        {isDrawMode && (
+        {isDockOpen && (
           <div
             ref={dockRootRef}
             style={
@@ -631,6 +721,24 @@ export function InkDockControl({
               )}
             </button>
 
+            {/* Cursor / Text Selection Mode */}
+            <button
+              type="button"
+              onClick={() => {
+                setOpenFlyout(null);
+                setDrawMode(false);
+              }}
+              title={t('ink.tool.cursor')}
+              aria-label={t('ink.tool.cursor')}
+              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-all touch-none cursor-pointer shrink-0 ${
+                !isDrawMode
+                  ? 'border-current fill-mint shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                  : 'border-transparent hover:border-current/40'
+              }`}
+            >
+              <MousePointer2 className="w-3.5 h-3.5" />
+            </button>
+
             {/* Pencil */}
             <button
               type="button"
@@ -638,7 +746,7 @@ export function InkDockControl({
               title={t('ink.tool.pencil')}
               aria-label={t('ink.tool.pencil')}
               className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-all touch-none cursor-pointer shrink-0 ${
-                activeTool === 'pencil'
+                isDrawMode && activeTool === 'pencil'
                   ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                   : 'border-transparent hover:border-current/40'
               }`}
@@ -653,7 +761,7 @@ export function InkDockControl({
               title={t('ink.tool.pen')}
               aria-label={t('ink.tool.pen')}
               className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-all touch-none cursor-pointer shrink-0 ${
-                activeTool === 'pen'
+                isDrawMode && activeTool === 'pen'
                   ? 'border-current fill-sky shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                   : 'border-transparent hover:border-current/40'
               }`}
@@ -668,7 +776,7 @@ export function InkDockControl({
               title={t('ink.tool.highlighter')}
               aria-label={t('ink.tool.highlighter')}
               className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-all touch-none cursor-pointer shrink-0 ${
-                activeTool === 'highlighter'
+                isDrawMode && activeTool === 'highlighter'
                   ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                   : 'border-transparent hover:border-current/40'
               }`}
@@ -700,7 +808,7 @@ export function InkDockControl({
               title={t('ink.tool.eraser')}
               aria-label={t('ink.tool.eraser')}
               className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-all touch-none cursor-pointer shrink-0 ${
-                activeTool === 'eraser'
+                isDrawMode && activeTool === 'eraser'
                   ? 'border-current fill-coral shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                   : 'border-transparent hover:border-current/40'
               }`}
@@ -809,18 +917,18 @@ export function InkDockControl({
               </span>
             )}
 
-            {/* Collapse Back to Read Mode */}
+            {/* Collapse Dock Only (keeps active drawing tool ready unobstructed!) */}
             <button
               type="button"
               onClick={() => {
                 setOpenFlyout(null);
-                setDrawMode(false);
+                setDockOpen(false);
               }}
               title={t('ink.collapseTitle')}
               aria-label={t('ink.collapse')}
-              className="p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] border-current/70 fill-cream hover:bg-[var(--fill-coral)] touch-none cursor-pointer shrink-0"
+              className="p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] border-current/70 fill-cream hover:bg-[var(--fill-sky)] touch-none cursor-pointer shrink-0"
             >
-              <X className="w-3.5 h-3.5" />
+              <CollapseChevronIcon className="w-3.5 h-3.5" />
             </button>
 
             {/* Flat 1-Level Inward Flyout: Shapes */}

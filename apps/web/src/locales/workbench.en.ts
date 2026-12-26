@@ -673,12 +673,15 @@ The final piece is the Permission Gate: before an Agent modifies your workspace 
   // Vector ink overlay (InkAnnotationOverlay.tsx)
   'ink.collapsedTitle':
     'Open ink dock (shortcut D) · Drag to snap to any edge',
+  'ink.collapsedDrawingTitle':
+    'Drawing active: click to open dock · Drag to snap · Esc for cursor',
   'ink.collapsedLabel': 'Ink',
   'ink.dragDockTitle': 'Drag to snap to left, right, top, or bottom edge',
   'ink.snapHintLeft': 'Snap to left edge',
   'ink.snapHintRight': 'Snap to right edge',
   'ink.snapHintTop': 'Snap to top edge',
   'ink.snapHintBottom': 'Snap to bottom edge',
+  'ink.tool.cursor': 'Cursor / Select text (Esc)',
   'ink.tool.pencil': 'Pencil',
   'ink.tool.pen': 'Pen',
   'ink.tool.highlighter': 'Highlighter',
@@ -705,7 +708,7 @@ The final piece is the Permission Gate: before an Agent modifies your workspace 
   'ink.clearConfirm': 'Clear?',
   'ink.clearConfirmTitle': 'Click again to confirm clearing all strokes',
   'ink.collapse': 'Collapse',
-  'ink.collapseTitle': 'Collapse dock and return to Read mode (Esc)',
+  'ink.collapseTitle': 'Collapse dock (keep drawing with current tool; Esc for cursor)',
   'ink.aiAwareTitle':
     'AI automatically perceives {count} ink stroke(s) — just ask naturally',
   'ink.aiAwareShort': 'AI aware · {count}',

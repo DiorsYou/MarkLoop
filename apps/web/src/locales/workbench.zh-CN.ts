@@ -624,12 +624,14 @@ export const workbenchZhCN = {
 
   // Vector ink overlay (InkAnnotationOverlay.tsx)
   'ink.collapsedTitle': '展开圈画工具栏 (快捷键 D) · 可拖动吸附四边',
+  'ink.collapsedDrawingTitle': '圈画中：点击展开工具栏换笔 · 可拖动吸附四边 · Esc 切回选字',
   'ink.collapsedLabel': '圈画',
   'ink.dragDockTitle': '拖动吸附到左 / 右 / 上 / 下四边',
   'ink.snapHintLeft': '松手吸附左侧',
   'ink.snapHintRight': '松手吸附右侧',
   'ink.snapHintTop': '松手吸附顶部',
   'ink.snapHintBottom': '松手吸附底部',
+  'ink.tool.cursor': '光标 / 选字模式 (Esc)',
   'ink.tool.pencil': '铅笔',
   'ink.tool.pen': '水笔',
   'ink.tool.highlighter': '荧光笔',
@@ -656,7 +658,7 @@ export const workbenchZhCN = {
   'ink.clearConfirm': '再点清空',
   'ink.clearConfirmTitle': '再次点击确认清空全部笔迹',
   'ink.collapse': '收起',
-  'ink.collapseTitle': '收起工具栏并回到阅读模式 (Esc)',
+  'ink.collapseTitle': '收起工具栏（保持当前笔继续圈画，Esc 切回选字）',
   'ink.aiAwareTitle': 'AI 已自动感知 {count} 笔圈画区域，直接提问即可',
   'ink.aiAwareShort': 'AI 已感知 {count} 笔',
 
