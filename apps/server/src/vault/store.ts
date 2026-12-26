@@ -26,6 +26,12 @@ import type {
   RemoteAccessConfig,
   StickyNote,
   StudyPlanItem,
+  SyncChangesResponse,
+  SyncEntityKind,
+  SyncPushRequest,
+  SyncPushResponse,
+  SyncSnapshotResponse,
+  SyncTombstone,
   TranscriptionConfig,
   UIPreferences,
 } from '@learning-os/shared';
@@ -89,6 +95,13 @@ export interface SaveWebReferenceInput {
 
 interface SourcesStateFile {
   disabledNames: string[];
+}
+
+interface SyncMetaFile {
+  rev: number;
+  minTombstoneRev: number;
+  entityRevs: Record<string, number>;
+  tombstones: SyncTombstone[];
 }
 
 export interface LinkedReference {
@@ -223,7 +236,36 @@ const MAX_CONTEXT_TOKENS_CAP = 2_000_000;
 const DEFAULT_MAX_CONTEXT_TOKENS = 128_000;
 const MAX_CARD_REVISIONS = 15;
 const MAX_DIAGNOSTIC_ERRORS = 50;
+const MAX_SYNC_TOMBSTONES = 2000;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function syncEntityKey(kind: SyncEntityKind, id: string, pluginId?: string): string {
+  if (kind === 'card') {
+    return `card:${pluginId || ''}:${id}`;
+  }
+  return `${kind}:${id}`;
+}
+
+function parseIsoMs(iso?: string): number {
+  if (!iso || typeof iso !== 'string') return Number.NaN;
+  return Date.parse(iso);
+}
+
+function isIncomingNewerOrEqual(incomingIso?: string, existingIso?: string): boolean {
+  const existMs = parseIsoMs(existingIso);
+  if (!Number.isFinite(existMs)) return true;
+  const incMs = parseIsoMs(incomingIso);
+  if (!Number.isFinite(incMs)) return false;
+  return incMs >= existMs;
+}
+
+function isTombstoneStrictlyNewer(tombstoneDeletedAt?: string, incomingIso?: string): boolean {
+  const tombMs = parseIsoMs(tombstoneDeletedAt);
+  if (!Number.isFinite(tombMs)) return false;
+  const incMs = parseIsoMs(incomingIso);
+  if (!Number.isFinite(incMs)) return true;
+  return tombMs > incMs;
+}
 
 const DEFAULT_UI_PREFERENCES: UIPreferences = {
   locale: 'zh-CN',
@@ -588,6 +630,7 @@ export class VaultStore {
   private readonly preferencesFile: string;
   private readonly mcpServersFile: string;
   private readonly diagnosticErrorsFile: string;
+  private readonly syncMetaFile: string;
   private readonly sqliteFile: string;
   private readonly seedDemo: boolean;
 
@@ -616,6 +659,7 @@ export class VaultStore {
     this.preferencesFile = path.join(this.vaultDir, 'preferences.json');
     this.mcpServersFile = path.join(this.vaultDir, 'mcp-servers.json');
     this.diagnosticErrorsFile = path.join(this.vaultDir, 'diagnostic-errors.json');
+    this.syncMetaFile = path.join(this.vaultDir, 'sync-meta.json');
     this.sqliteFile = path.join(this.vaultDir, 'index.sqlite');
   }
 
@@ -842,6 +886,7 @@ export class VaultStore {
     }
 
     this.rebuildSearchIndex();
+    this.recordBulkSeedSync();
     return {
       plugins: this.listPlugins(),
       plans: this.listPlans(),
@@ -955,6 +1000,7 @@ export class VaultStore {
     };
     writeJsonFile(this.pluginManifestPath(id), manifest);
     fs.mkdirSync(this.pluginCardsDir(id), { recursive: true });
+    this.recordSyncMutation('plugin', id);
     return manifest;
   }
 
@@ -1007,6 +1053,7 @@ export class VaultStore {
     writeJsonFile(this.cardFilePath(safePluginId, id), card);
     this.touchPluginUpdatedAt(safePluginId, now);
     this.indexCard(card);
+    this.recordSyncMutation('card', id, safePluginId);
     return card;
   }
 
@@ -1078,6 +1125,7 @@ export class VaultStore {
     writeJsonFile(this.cardFilePath(existing.pluginId, existing.id), restored);
     this.touchPluginUpdatedAt(existing.pluginId, now);
     this.indexCard(restored);
+    this.recordSyncMutation('card', existing.id, existing.pluginId);
     return restored;
   }
 
@@ -1125,6 +1173,7 @@ export class VaultStore {
     writeJsonFile(this.cardFilePath(existing.pluginId, existing.id), updated);
     this.touchPluginUpdatedAt(existing.pluginId, now);
     this.indexCard(updated);
+    this.recordSyncMutation('card', existing.id, existing.pluginId);
     return updated;
   }
 
@@ -1154,18 +1203,23 @@ export class VaultStore {
 
     const now = new Date().toISOString();
     const result: KnowledgeCard[] = [];
+    const changedCardIds: string[] = [];
     for (let idx = 0; idx < ordered.length; idx++) {
       const card = ordered[idx];
       if (card.order !== idx) {
         const updated: KnowledgeCard = { ...card, order: idx, updatedAt: now };
         writeJsonFile(this.cardFilePath(plugin.id, updated.id), updated);
         result.push(updated);
+        changedCardIds.push(updated.id);
       } else {
         result.push(card);
       }
     }
 
     this.touchPluginUpdatedAt(plugin.id, now);
+    for (const cid of changedCardIds) {
+      this.recordSyncMutation('card', cid, plugin.id);
+    }
     return result;
   }
 
@@ -1190,6 +1244,7 @@ export class VaultStore {
     };
 
     writeJsonFile(this.cardFilePath(existing.pluginId, existing.id), updated);
+    this.recordSyncMutation('card', existing.id, existing.pluginId);
     return updated;
   }
 
@@ -1213,6 +1268,7 @@ export class VaultStore {
       // Fail-soft on optional annotation cleanup.
     }
     this.touchPluginUpdatedAt(existing.pluginId, new Date().toISOString());
+    this.recordSyncDeletion('card', existing.id, existing.pluginId);
     return true;
   }
 
@@ -1311,6 +1367,7 @@ export class VaultStore {
       updatedAt: new Date().toISOString(),
     };
     writeJsonFile(filePath, doc);
+    this.recordSyncMutation('annotation', safeKey);
     return doc;
   }
 
@@ -1320,6 +1377,7 @@ export class VaultStore {
     if (!fs.existsSync(filePath)) return false;
     try {
       fs.unlinkSync(filePath);
+      this.recordSyncDeletion('annotation', safeKey);
       return true;
     } catch {
       return false;
@@ -1454,6 +1512,7 @@ export class VaultStore {
     };
     plans.push(item);
     writeJsonFile(this.plansFile, plans);
+    this.recordSyncMutation('plan', item.id);
     return item;
   }
 
@@ -1471,6 +1530,7 @@ export class VaultStore {
     };
     plans[idx] = updated;
     writeJsonFile(this.plansFile, plans);
+    this.recordSyncMutation('plan', updated.id);
     return updated;
   }
 
@@ -1479,6 +1539,7 @@ export class VaultStore {
     const next = plans.filter((p) => p.id !== id);
     if (next.length === plans.length) return false;
     writeJsonFile(this.plansFile, next);
+    this.recordSyncDeletion('plan', id);
     return true;
   }
 
@@ -1519,6 +1580,7 @@ export class VaultStore {
     };
     stickies.push(sticky);
     writeJsonFile(this.stickiesFile, stickies);
+    this.recordSyncMutation('sticky', sticky.id);
     return sticky;
   }
 
@@ -1538,6 +1600,7 @@ export class VaultStore {
     };
     stickies[idx] = updated;
     writeJsonFile(this.stickiesFile, stickies);
+    this.recordSyncMutation('sticky', updated.id);
     return updated;
   }
 
@@ -1546,6 +1609,7 @@ export class VaultStore {
     const next = stickies.filter((s) => s.id !== id);
     if (next.length === stickies.length) return false;
     writeJsonFile(this.stickiesFile, next);
+    this.recordSyncDeletion('sticky', id);
     return true;
   }
 
@@ -1571,14 +1635,17 @@ export class VaultStore {
     };
     history.push(created);
     writeJsonFile(this.chatFilePath(safeCardId), history);
+    this.recordSyncMutation('chat', safeCardId);
     return created;
   }
 
   clearChatHistory(cardId: string): void {
     if (!SAFE_ID_RE.test(cardId.trim())) return;
-    const filePath = this.chatFilePath(cardId);
+    const safeCardId = cardId.trim();
+    const filePath = this.chatFilePath(safeCardId);
     if (fs.existsSync(filePath)) {
       fs.unlinkSync(filePath);
+      this.recordSyncDeletion('chat', safeCardId);
     }
   }
 
@@ -1597,6 +1664,7 @@ export class VaultStore {
         ...(m.modelUsed !== undefined ? { modelUsed: m.modelUsed } : {}),
       }));
     writeJsonFile(this.chatFilePath(safeCardId), normalized);
+    this.recordSyncMutation('chat', safeCardId);
     return normalized;
   }
 
@@ -1608,6 +1676,745 @@ export class VaultStore {
       ? Math.max(0, Math.min(current.length, Math.floor(keepCount)))
       : current.length;
     return this.replaceChatHistory(safeCardId, current.slice(0, bounded));
+  }
+
+  // -------------------- Bidirectional Delta Sync (vault/sync-meta.json) --------------------
+
+  private listAllChatsByCard(): Record<string, ChatMessage[]> {
+    const out: Record<string, ChatMessage[]> = {};
+    if (!fs.existsSync(this.chatsDir)) return out;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(this.chatsDir, { withFileTypes: true });
+    } catch {
+      return out;
+    }
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.isSymbolicLink()) continue;
+      if (!entry.name.endsWith('.json') || entry.name.startsWith('.') || entry.name.endsWith('.tmp')) {
+        continue;
+      }
+      const cardId = entry.name.slice(0, -5);
+      if (!SAFE_ID_RE.test(cardId)) continue;
+      const history = this.getChatHistory(cardId);
+      out[cardId] = history;
+    }
+    return out;
+  }
+
+  private listAllAnnotationDocs(): Record<string, InkAnnotationDoc> {
+    const out: Record<string, InkAnnotationDoc> = {};
+    if (!fs.existsSync(this.annotationsDir)) return out;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(this.annotationsDir, { withFileTypes: true });
+    } catch {
+      return out;
+    }
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.isSymbolicLink()) continue;
+      if (!entry.name.endsWith('.json') || entry.name.startsWith('.') || entry.name.endsWith('.tmp')) {
+        continue;
+      }
+      let decodedKey: string;
+      try {
+        decodedKey = decodeURIComponent(entry.name.slice(0, -5));
+      } catch {
+        continue;
+      }
+      const fullPath = path.join(this.annotationsDir, entry.name);
+      if (!isRealPathInsideDir(fullPath, this.annotationsDir)) continue;
+      const raw = readJsonFile<InkAnnotationDoc>(fullPath);
+      if (!raw || !Array.isArray(raw.strokes)) continue;
+      out[decodedKey] = {
+        targetKey: decodedKey,
+        strokes: raw.strokes.slice(-MAX_ANNOTATION_STROKES),
+        updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
+      };
+    }
+    return out;
+  }
+
+  private readSyncMeta(): SyncMetaFile {
+    const existing = readJsonFile<SyncMetaFile>(this.syncMetaFile);
+    if (
+      existing &&
+      typeof existing.rev === 'number' &&
+      Number.isFinite(existing.rev) &&
+      existing.entityRevs &&
+      typeof existing.entityRevs === 'object'
+    ) {
+      return {
+        rev: Math.max(0, Math.floor(existing.rev)),
+        minTombstoneRev:
+          typeof existing.minTombstoneRev === 'number' && Number.isFinite(existing.minTombstoneRev)
+            ? Math.max(0, Math.floor(existing.minTombstoneRev))
+            : 0,
+        entityRevs: { ...existing.entityRevs },
+        tombstones: Array.isArray(existing.tombstones) ? [...existing.tombstones] : [],
+      };
+    }
+
+    // Bootstrap sync-meta cleanly for upgraded pre-Phase-3 vaults without mutating existing entity files
+    const entityRevs: Record<string, number> = {};
+    let hasAny = false;
+    for (const plugin of this.listPlugins()) {
+      entityRevs[syncEntityKey('plugin', plugin.id)] = 1;
+      hasAny = true;
+      for (const card of plugin.cards) {
+        entityRevs[syncEntityKey('card', card.id, plugin.id)] = 1;
+      }
+    }
+    for (const plan of this.listPlans()) {
+      entityRevs[syncEntityKey('plan', plan.id)] = 1;
+      hasAny = true;
+    }
+    for (const sticky of this.readRawStickies()) {
+      entityRevs[syncEntityKey('sticky', sticky.id)] = 1;
+      hasAny = true;
+    }
+    for (const cardId of Object.keys(this.listAllChatsByCard())) {
+      entityRevs[syncEntityKey('chat', cardId)] = 1;
+      hasAny = true;
+    }
+    for (const targetKey of Object.keys(this.listAllAnnotationDocs())) {
+      entityRevs[syncEntityKey('annotation', targetKey)] = 1;
+      hasAny = true;
+    }
+
+    const bootstrapped: SyncMetaFile = {
+      rev: hasAny ? 1 : 0,
+      minTombstoneRev: 0,
+      entityRevs,
+      tombstones: [],
+    };
+    if (fs.existsSync(this.vaultDir)) {
+      writeJsonFile(this.syncMetaFile, bootstrapped);
+    }
+    return bootstrapped;
+  }
+
+  private writeSyncMeta(meta: SyncMetaFile): void {
+    this.ensureDirs();
+    writeJsonFile(this.syncMetaFile, meta);
+  }
+
+  private recordBulkSeedSync(): void {
+    const meta = this.readSyncMeta();
+    const nextRev = meta.rev + 1;
+    let changed = false;
+    for (const plugin of this.listPlugins()) {
+      const pk = syncEntityKey('plugin', plugin.id);
+      if (!meta.entityRevs[pk]) {
+        meta.entityRevs[pk] = nextRev;
+        changed = true;
+      }
+      for (const card of plugin.cards) {
+        const ck = syncEntityKey('card', card.id, plugin.id);
+        if (!meta.entityRevs[ck]) {
+          meta.entityRevs[ck] = nextRev;
+          changed = true;
+        }
+      }
+    }
+    for (const plan of this.listPlans()) {
+      const k = syncEntityKey('plan', plan.id);
+      if (!meta.entityRevs[k]) {
+        meta.entityRevs[k] = nextRev;
+        changed = true;
+      }
+    }
+    for (const sticky of this.readRawStickies()) {
+      const k = syncEntityKey('sticky', sticky.id);
+      if (!meta.entityRevs[k]) {
+        meta.entityRevs[k] = nextRev;
+        changed = true;
+      }
+    }
+    if (changed) {
+      meta.rev = nextRev;
+      this.writeSyncMeta(meta);
+    }
+  }
+
+  private recordSyncMutation(kind: SyncEntityKind, id: string, pluginId?: string): number {
+    const meta = this.readSyncMeta();
+    meta.rev += 1;
+    const key = syncEntityKey(kind, id, pluginId);
+    meta.entityRevs[key] = meta.rev;
+    this.writeSyncMeta(meta);
+    return meta.rev;
+  }
+
+  private recordSyncDeletion(
+    kind: SyncEntityKind,
+    id: string,
+    pluginId?: string,
+    deletedAt?: string,
+  ): number {
+    const meta = this.readSyncMeta();
+    meta.rev += 1;
+    const key = syncEntityKey(kind, id, pluginId);
+    delete meta.entityRevs[key];
+
+    const filtered = meta.tombstones.filter(
+      (t) => !(t.kind === kind && t.id === id && (t.pluginId || '') === (pluginId || '')),
+    );
+    filtered.push({
+      kind,
+      id,
+      ...(pluginId ? { pluginId } : {}),
+      deletedAt: deletedAt || new Date().toISOString(),
+      rev: meta.rev,
+    });
+
+    if (filtered.length > MAX_SYNC_TOMBSTONES) {
+      const overflow = filtered.length - MAX_SYNC_TOMBSTONES;
+      const dropped = filtered.splice(0, overflow);
+      const lastDropped = dropped[dropped.length - 1];
+      if (lastDropped && lastDropped.rev > meta.minTombstoneRev) {
+        meta.minTombstoneRev = lastDropped.rev;
+      }
+    }
+    meta.tombstones = filtered;
+    this.writeSyncMeta(meta);
+    return meta.rev;
+  }
+
+  private findTombstone(
+    meta: SyncMetaFile,
+    kind: SyncEntityKind,
+    id: string,
+    pluginId?: string,
+  ): SyncTombstone | undefined {
+    return meta.tombstones.find(
+      (t) => t.kind === kind && t.id === id && (t.pluginId || '') === (pluginId || ''),
+    );
+  }
+
+  getSyncSnapshot(): SyncSnapshotResponse {
+    const meta = this.readSyncMeta();
+    return {
+      serverRev: meta.rev,
+      generatedAt: new Date().toISOString(),
+      plugins: this.listPlugins(),
+      plans: this.listPlans(),
+      stickies: this.listStickies(),
+      chatsByCard: this.listAllChatsByCard(),
+      annotations: this.listAllAnnotationDocs(),
+    };
+  }
+
+  getSyncChanges(sinceRev: number): SyncChangesResponse {
+    const meta = this.readSyncMeta();
+    const safeSince = Number.isFinite(sinceRev) ? Math.floor(sinceRev) : -1;
+
+    if (safeSince < 0 || (meta.minTombstoneRev > 0 && safeSince < meta.minTombstoneRev)) {
+      return {
+        serverRev: meta.rev,
+        sinceRev: safeSince,
+        fullResyncRequired: true,
+        plugins: [],
+        cards: [],
+        plans: [],
+        stickies: [],
+        chatsByCard: {},
+        annotations: {},
+        tombstones: [],
+      };
+    }
+
+    const plugins: KnowledgePluginManifest[] = [];
+    const cards: KnowledgeCard[] = [];
+    for (const plugin of this.listPlugins()) {
+      const pRev = meta.entityRevs[syncEntityKey('plugin', plugin.id)] ?? 0;
+      if (pRev > safeSince) {
+        const { cards: _cards, ...manifest } = plugin;
+        plugins.push(manifest);
+      }
+      for (const card of plugin.cards) {
+        const cRev = meta.entityRevs[syncEntityKey('card', card.id, plugin.id)] ?? 0;
+        if (cRev > safeSince) {
+          cards.push(card);
+        }
+      }
+    }
+
+    const plans = this.listPlans().filter(
+      (p) => (meta.entityRevs[syncEntityKey('plan', p.id)] ?? 0) > safeSince,
+    );
+
+    const stickies = this.listStickies().filter(
+      (s) => (meta.entityRevs[syncEntityKey('sticky', s.id)] ?? 0) > safeSince,
+    );
+
+    const chatsByCard: Record<string, ChatMessage[]> = {};
+    const allChats = this.listAllChatsByCard();
+    for (const [cardId, messages] of Object.entries(allChats)) {
+      if ((meta.entityRevs[syncEntityKey('chat', cardId)] ?? 0) > safeSince) {
+        chatsByCard[cardId] = messages;
+      }
+    }
+
+    const annotations: Record<string, InkAnnotationDoc> = {};
+    const allAnnotations = this.listAllAnnotationDocs();
+    for (const [targetKey, doc] of Object.entries(allAnnotations)) {
+      if ((meta.entityRevs[syncEntityKey('annotation', targetKey)] ?? 0) > safeSince) {
+        annotations[targetKey] = doc;
+      }
+    }
+
+    const tombstones = meta.tombstones.filter((t) => t.rev > safeSince);
+
+    return {
+      serverRev: meta.rev,
+      sinceRev: safeSince,
+      fullResyncRequired: false,
+      plugins,
+      cards,
+      plans,
+      stickies,
+      chatsByCard,
+      annotations,
+      tombstones,
+    };
+  }
+
+  applySyncPush(req: SyncPushRequest): SyncPushResponse {
+    this.ensureDirs();
+    const applied = {
+      plugins: 0,
+      cards: 0,
+      plans: 0,
+      stickies: 0,
+      chats: 0,
+      annotations: 0,
+      deletions: 0,
+    };
+    let skippedStale = 0;
+    const mergedAnnotations: Record<string, InkAnnotationDoc> = {};
+    const nowIso = new Date().toISOString();
+
+    // 1. Plugins (LWW by updatedAt)
+    if (Array.isArray(req.plugins)) {
+      for (const incoming of req.plugins) {
+        if (!incoming || typeof incoming.id !== 'string' || !SAFE_ID_RE.test(incoming.id.trim())) {
+          continue;
+        }
+        const safeId = incoming.id.trim();
+        const meta = this.readSyncMeta();
+        const tomb = this.findTombstone(meta, 'plugin', safeId);
+        if (tomb && isTombstoneStrictlyNewer(tomb.deletedAt, incoming.updatedAt)) {
+          skippedStale += 1;
+          continue;
+        }
+        const existing = readJsonFile<KnowledgePluginManifest>(this.pluginManifestPath(safeId));
+        if (existing && !isIncomingNewerOrEqual(incoming.updatedAt, existing.updatedAt)) {
+          skippedStale += 1;
+          continue;
+        }
+        const manifest: KnowledgePluginManifest = {
+          id: safeId,
+          name: incoming.name,
+          shortName: incoming.shortName,
+          tagline: incoming.tagline,
+          icon: incoming.icon,
+          accent: incoming.accent,
+          tutorPersona: incoming.tutorPersona,
+          systemPrompt: incoming.systemPrompt,
+          createdAt: existing?.createdAt || incoming.createdAt || nowIso,
+          updatedAt: incoming.updatedAt || nowIso,
+        };
+        writeJsonFile(this.pluginManifestPath(safeId), manifest);
+        fs.mkdirSync(this.pluginCardsDir(safeId), { recursive: true });
+        this.recordSyncMutation('plugin', safeId);
+        applied.plugins += 1;
+      }
+    }
+
+    // 2. Cards (LWW by updatedAt)
+    if (Array.isArray(req.cards)) {
+      for (const incoming of req.cards) {
+        if (
+          !incoming ||
+          typeof incoming.id !== 'string' ||
+          typeof incoming.pluginId !== 'string' ||
+          !SAFE_ID_RE.test(incoming.id.trim()) ||
+          !SAFE_ID_RE.test(incoming.pluginId.trim())
+        ) {
+          continue;
+        }
+        const safePluginId = incoming.pluginId.trim();
+        const safeCardId = incoming.id.trim();
+        if (!fs.existsSync(this.pluginManifestPath(safePluginId))) {
+          skippedStale += 1;
+          continue;
+        }
+        const meta = this.readSyncMeta();
+        const tomb = this.findTombstone(meta, 'card', safeCardId, safePluginId);
+        if (tomb && isTombstoneStrictlyNewer(tomb.deletedAt, incoming.updatedAt)) {
+          skippedStale += 1;
+          continue;
+        }
+        const existing = this.getCard(safePluginId, safeCardId);
+        if (existing && !isIncomingNewerOrEqual(incoming.updatedAt, existing.updatedAt)) {
+          skippedStale += 1;
+          continue;
+        }
+        if (existing) {
+          this.saveCardSnapshot(existing, 'update');
+          if (incoming.content !== existing.content) {
+            this.saveCardRevision(safePluginId, safeCardId, '同步更新前自动备份');
+          }
+        }
+        const nextCard: KnowledgeCard = {
+          ...incoming,
+          id: safeCardId,
+          pluginId: safePluginId,
+          fsrs: incoming.fsrs || existing?.fsrs || createInitialFsrsState(),
+          createdAt: existing?.createdAt || incoming.createdAt || nowIso,
+          updatedAt: incoming.updatedAt || nowIso,
+        };
+        writeJsonFile(this.cardFilePath(safePluginId, safeCardId), nextCard);
+        this.indexCard(nextCard);
+        this.recordSyncMutation('card', safeCardId, safePluginId);
+        applied.cards += 1;
+      }
+    }
+
+    // 3. Plans
+    if (Array.isArray(req.plans) && req.plans.length > 0) {
+      const plans = this.listPlans();
+      let plansDirty = false;
+      const changedPlanIds: string[] = [];
+      for (const incoming of req.plans) {
+        if (!incoming || typeof incoming.id !== 'string' || !incoming.id.trim()) continue;
+        const planId = incoming.id.trim();
+        const meta = this.readSyncMeta();
+        const tomb = this.findTombstone(meta, 'plan', planId);
+        if (tomb && isTombstoneStrictlyNewer(tomb.deletedAt, incoming.createdAt)) {
+          skippedStale += 1;
+          continue;
+        }
+        const existingRev = meta.entityRevs[syncEntityKey('plan', planId)] ?? 0;
+        const idx = plans.findIndex((p) => p.id === planId);
+        if (
+          idx !== -1 &&
+          typeof req.baseRev === 'number' &&
+          Number.isFinite(req.baseRev) &&
+          existingRev > req.baseRev
+        ) {
+          skippedStale += 1;
+          continue;
+        }
+        const normalized: StudyPlanItem = {
+          id: planId,
+          text: incoming.text,
+          done: Boolean(incoming.done),
+          estimatedMinutes: incoming.estimatedMinutes,
+          ...(incoming.pluginId !== undefined ? { pluginId: incoming.pluginId } : {}),
+          ...(incoming.cardId !== undefined ? { cardId: incoming.cardId } : {}),
+          ...(incoming.dueDate !== undefined ? { dueDate: incoming.dueDate } : {}),
+          createdAt: idx !== -1 ? plans[idx].createdAt : incoming.createdAt || nowIso,
+        };
+        if (idx !== -1) {
+          plans[idx] = normalized;
+        } else {
+          plans.push(normalized);
+        }
+        plansDirty = true;
+        changedPlanIds.push(planId);
+        applied.plans += 1;
+      }
+      if (plansDirty) {
+        writeJsonFile(this.plansFile, plans);
+        for (const pid of changedPlanIds) {
+          this.recordSyncMutation('plan', pid);
+        }
+      }
+    }
+
+    // 4. Stickies (LWW by updatedAt)
+    if (Array.isArray(req.stickies) && req.stickies.length > 0) {
+      const stickies = this.readRawStickies();
+      let stickiesDirty = false;
+      const changedStickyIds: string[] = [];
+      for (const incoming of req.stickies) {
+        if (!incoming || typeof incoming.id !== 'string' || !incoming.id.trim()) continue;
+        const stickyId = incoming.id.trim();
+        const meta = this.readSyncMeta();
+        const tomb = this.findTombstone(meta, 'sticky', stickyId);
+        if (tomb && isTombstoneStrictlyNewer(tomb.deletedAt, incoming.updatedAt)) {
+          skippedStale += 1;
+          continue;
+        }
+        const idx = stickies.findIndex((s) => s.id === stickyId);
+        if (idx !== -1 && !isIncomingNewerOrEqual(incoming.updatedAt, stickies[idx].updatedAt)) {
+          skippedStale += 1;
+          continue;
+        }
+        const normalized: StickyNote = {
+          id: stickyId,
+          title: incoming.title,
+          text: incoming.text,
+          accent: incoming.accent,
+          ...(incoming.pinned !== undefined ? { pinned: Boolean(incoming.pinned) } : {}),
+          ...(incoming.pluginId !== undefined ? { pluginId: incoming.pluginId } : {}),
+          ...(incoming.cardId !== undefined ? { cardId: incoming.cardId } : {}),
+          createdAt: idx !== -1 ? stickies[idx].createdAt : incoming.createdAt || nowIso,
+          updatedAt: incoming.updatedAt || nowIso,
+        };
+        if (idx !== -1) {
+          stickies[idx] = normalized;
+        } else {
+          stickies.push(normalized);
+        }
+        stickiesDirty = true;
+        changedStickyIds.push(stickyId);
+        applied.stickies += 1;
+      }
+      if (stickiesDirty) {
+        writeJsonFile(this.stickiesFile, stickies);
+        for (const sid of changedStickyIds) {
+          this.recordSyncMutation('sticky', sid);
+        }
+      }
+    }
+
+    // 5. Chats (message-id union sorted by timestamp)
+    if (req.chatsByCard && typeof req.chatsByCard === 'object') {
+      for (const [cardId, incomingMessages] of Object.entries(req.chatsByCard)) {
+        if (!SAFE_ID_RE.test(cardId.trim()) || !Array.isArray(incomingMessages)) continue;
+        const safeCardId = cardId.trim();
+        const latestIncomingTs = incomingMessages.reduce(
+          (latest, m) => (m?.timestamp && m.timestamp > latest ? m.timestamp : latest),
+          '',
+        );
+        const meta = this.readSyncMeta();
+        const tomb = this.findTombstone(meta, 'chat', safeCardId);
+        if (tomb && latestIncomingTs && isTombstoneStrictlyNewer(tomb.deletedAt, latestIncomingTs)) {
+          skippedStale += 1;
+          continue;
+        }
+        const existing = this.getChatHistory(safeCardId);
+        const byId = new Map<string, ChatMessage>();
+        for (const msg of existing) {
+          byId.set(msg.id, msg);
+        }
+        for (const msg of incomingMessages) {
+          if (
+            msg &&
+            typeof msg.id === 'string' &&
+            (msg.role === 'user' || msg.role === 'assistant') &&
+            typeof msg.content === 'string'
+          ) {
+            if (!byId.has(msg.id)) {
+              byId.set(msg.id, {
+                id: msg.id,
+                role: msg.role,
+                content: msg.content,
+                timestamp: msg.timestamp || nowIso,
+                ...(msg.comparedCardTitle !== undefined
+                  ? { comparedCardTitle: msg.comparedCardTitle }
+                  : {}),
+                ...(msg.modelUsed !== undefined ? { modelUsed: msg.modelUsed } : {}),
+              });
+            }
+          }
+        }
+        const merged = Array.from(byId.values()).sort((a, b) =>
+          (a.timestamp || '').localeCompare(b.timestamp || ''),
+        );
+        writeJsonFile(this.chatFilePath(safeCardId), merged);
+        this.recordSyncMutation('chat', safeCardId);
+        applied.chats += 1;
+      }
+    }
+
+    // 6. Annotations (Stroke-Set Union Merge by stroke.id — PC + iPad concurrent strokes never clobber!)
+    if (Array.isArray(req.annotations)) {
+      for (const incoming of req.annotations) {
+        if (!incoming || typeof incoming.targetKey !== 'string') continue;
+        let safeKey: string;
+        try {
+          safeKey = assertSafeAnnotationKey(incoming.targetKey);
+        } catch {
+          continue;
+        }
+        const meta = this.readSyncMeta();
+        const tomb = this.findTombstone(meta, 'annotation', safeKey);
+        if (tomb && isTombstoneStrictlyNewer(tomb.deletedAt, incoming.updatedAt)) {
+          skippedStale += 1;
+          continue;
+        }
+
+        const existing = this.getAnnotationDoc(safeKey);
+        const byStrokeId = new Map<string, InkStroke>();
+        for (const s of existing.strokes) {
+          if (s && typeof s.id === 'string' && Array.isArray(s.points)) {
+            byStrokeId.set(s.id, s);
+          }
+        }
+        for (const s of Array.isArray(incoming.strokes) ? incoming.strokes : []) {
+          if (s && typeof s.id === 'string' && Array.isArray(s.points) && !byStrokeId.has(s.id)) {
+            byStrokeId.set(s.id, s);
+          }
+        }
+
+        const mergedStrokes = Array.from(byStrokeId.values())
+          .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''))
+          .slice(-MAX_ANNOTATION_STROKES);
+
+        const nextUpdatedAt = isIncomingNewerOrEqual(incoming.updatedAt, existing.updatedAt)
+          ? incoming.updatedAt || nowIso
+          : existing.updatedAt || nowIso;
+
+        const mergedDoc: InkAnnotationDoc = {
+          targetKey: safeKey,
+          strokes: mergedStrokes,
+          updatedAt: nextUpdatedAt,
+        };
+        writeJsonFile(this.annotationFilePath(safeKey), mergedDoc);
+        this.recordSyncMutation('annotation', safeKey);
+        mergedAnnotations[safeKey] = mergedDoc;
+        applied.annotations += 1;
+      }
+    }
+
+    // 7. Deletions (apply only when deletedAt >= existing updatedAt)
+    if (Array.isArray(req.deletions)) {
+      for (const del of req.deletions) {
+        if (!del || typeof del.id !== 'string' || !del.id.trim()) continue;
+        const delId = del.id.trim();
+        const delAt = del.deletedAt || nowIso;
+
+        if (del.kind === 'annotation') {
+          let safeKey: string;
+          try {
+            safeKey = assertSafeAnnotationKey(delId);
+          } catch {
+            continue;
+          }
+          const existing = this.getAnnotationDoc(safeKey);
+          if (existing.updatedAt && !isIncomingNewerOrEqual(delAt, existing.updatedAt)) {
+            skippedStale += 1;
+            continue;
+          }
+          const fp = this.annotationFilePath(safeKey);
+          if (fs.existsSync(fp)) {
+            try {
+              fs.unlinkSync(fp);
+            } catch {
+              // Ignore unlink error.
+            }
+          }
+          this.recordSyncDeletion('annotation', safeKey, undefined, delAt);
+          applied.deletions += 1;
+        } else if (del.kind === 'card') {
+          const pluginId = (del.pluginId || '').trim();
+          if (!SAFE_ID_RE.test(pluginId) || !SAFE_ID_RE.test(delId)) continue;
+          const existing = this.getCard(pluginId, delId);
+          if (existing && !isIncomingNewerOrEqual(delAt, existing.updatedAt)) {
+            skippedStale += 1;
+            continue;
+          }
+          if (existing) {
+            this.saveCardSnapshot(existing, 'delete');
+            const fp = this.cardFilePath(pluginId, delId);
+            if (fs.existsSync(fp)) fs.unlinkSync(fp);
+            this.removeCardFromIndex(delId);
+            try {
+              this.deleteAnnotationDoc(`card:${delId}`);
+              for (const pageDoc of this.listAnnotationDocsByPrefix(`pdf:${delId}:`)) {
+                this.deleteAnnotationDoc(pageDoc.targetKey);
+              }
+            } catch {
+              // Fail-soft.
+            }
+          }
+          this.recordSyncDeletion('card', delId, pluginId, delAt);
+          applied.deletions += 1;
+        } else if (del.kind === 'plugin') {
+          if (!SAFE_ID_RE.test(delId)) continue;
+          const existing = this.getPlugin(delId);
+          if (existing && !isIncomingNewerOrEqual(delAt, existing.updatedAt)) {
+            skippedStale += 1;
+            continue;
+          }
+          if (existing) {
+            for (const c of existing.cards) {
+              this.removeCardFromIndex(c.id);
+              try {
+                this.deleteAnnotationDoc(`card:${c.id}`);
+                for (const pageDoc of this.listAnnotationDocsByPrefix(`pdf:${c.id}:`)) {
+                  this.deleteAnnotationDoc(pageDoc.targetKey);
+                }
+              } catch {
+                // Fail-soft.
+              }
+            }
+            const pluginDir = path.join(this.pluginsDir, delId);
+            if (isPathInsideDir(pluginDir, this.pluginsDir) && fs.existsSync(pluginDir)) {
+              fs.rmSync(pluginDir, { recursive: true, force: true });
+            }
+          }
+          this.recordSyncDeletion('plugin', delId, undefined, delAt);
+          applied.deletions += 1;
+        } else if (del.kind === 'plan') {
+          const plans = this.listPlans();
+          const existing = plans.find((p) => p.id === delId);
+          if (existing && !isIncomingNewerOrEqual(delAt, existing.createdAt)) {
+            skippedStale += 1;
+            continue;
+          }
+          if (existing) {
+            writeJsonFile(
+              this.plansFile,
+              plans.filter((p) => p.id !== delId),
+            );
+          }
+          this.recordSyncDeletion('plan', delId, undefined, delAt);
+          applied.deletions += 1;
+        } else if (del.kind === 'sticky') {
+          const stickies = this.readRawStickies();
+          const existing = stickies.find((s) => s.id === delId);
+          if (existing && !isIncomingNewerOrEqual(delAt, existing.updatedAt)) {
+            skippedStale += 1;
+            continue;
+          }
+          if (existing) {
+            writeJsonFile(
+              this.stickiesFile,
+              stickies.filter((s) => s.id !== delId),
+            );
+          }
+          this.recordSyncDeletion('sticky', delId, undefined, delAt);
+          applied.deletions += 1;
+        } else if (del.kind === 'chat') {
+          if (!SAFE_ID_RE.test(delId)) continue;
+          const existing = this.getChatHistory(delId);
+          const latestTs = existing.reduce(
+            (latest, m) => (m.timestamp > latest ? m.timestamp : latest),
+            '',
+          );
+          if (latestTs && !isIncomingNewerOrEqual(delAt, latestTs)) {
+            skippedStale += 1;
+            continue;
+          }
+          const fp = this.chatFilePath(delId);
+          if (fs.existsSync(fp)) fs.unlinkSync(fp);
+          this.recordSyncDeletion('chat', delId, undefined, delAt);
+          applied.deletions += 1;
+        }
+      }
+    }
+
+    return {
+      serverRev: this.readSyncMeta().rev,
+      applied,
+      skippedStale,
+      mergedAnnotations,
+    };
   }
 
   // -------------------- Reference Files --------------------

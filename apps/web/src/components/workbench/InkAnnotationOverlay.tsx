@@ -588,9 +588,9 @@ export function InkDockControl({
                 setDrawMode(true);
               }
             }}
-            className={`pointer-events-auto absolute ${collapsedTabPositionClass} border-2 border-current fill-paper hover:bg-[var(--fill-cream)] shadow-[2px_2px_0_var(--shadow-ink)] px-1.5 py-2 flex ${
+            className={`pointer-events-auto absolute ${collapsedTabPositionClass} border-2 border-current fill-paper hover:bg-[var(--fill-cream)] shadow-[2px_2px_0_var(--shadow-ink)] px-1.5 py-2 [@media(pointer:coarse)]:min-h-[40px] [@media(pointer:coarse)]:min-w-[36px] flex ${
               isVerticalDock ? 'flex-col' : 'flex-row'
-            } items-center gap-1 select-none cursor-grab active:cursor-grabbing transition-colors`}
+            } items-center justify-center gap-1 touch-none select-none cursor-grab active:cursor-grabbing transition-colors`}
           >
             <Pencil className="w-3.5 h-3.5 shrink-0" />
             {badgeCount > 0 && (
@@ -614,7 +614,7 @@ export function InkDockControl({
             }
             className={`pointer-events-auto absolute ${dockAnchorPositionClass} rounded-2xl border-2 border-current fill-paper shadow-[3px_3px_0_var(--shadow-ink)] p-1 flex ${
               isVerticalDock ? 'flex-col' : 'flex-row'
-            } items-center gap-1 select-none`}
+            } items-center gap-1 touch-none select-none`}
           >
             {/* Drag Grip Handle */}
             <button
@@ -622,7 +622,7 @@ export function InkDockControl({
               onPointerDown={(e) => startMagneticDrag(e)}
               title={t('ink.dragDockTitle')}
               aria-label={t('ink.dragDockTitle')}
-              className="p-1 rounded-lg opacity-65 hover:opacity-100 hover:bg-[var(--bg-muted)] cursor-grab active:cursor-grabbing shrink-0"
+              className="p-1 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-lg opacity-65 hover:opacity-100 hover:bg-[var(--bg-muted)] touch-none select-none cursor-grab active:cursor-grabbing shrink-0"
             >
               {isVerticalDock ? (
                 <GripHorizontal className="w-3.5 h-3.5" />
@@ -637,7 +637,7 @@ export function InkDockControl({
               onClick={() => handleSelectTool('pencil')}
               title={t('ink.tool.pencil')}
               aria-label={t('ink.tool.pencil')}
-              className={`p-1.5 rounded-xl border-[1.5px] transition-all cursor-pointer shrink-0 ${
+              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-all touch-none cursor-pointer shrink-0 ${
                 activeTool === 'pencil'
                   ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                   : 'border-transparent hover:border-current/40'
@@ -652,7 +652,7 @@ export function InkDockControl({
               onClick={() => handleSelectTool('pen')}
               title={t('ink.tool.pen')}
               aria-label={t('ink.tool.pen')}
-              className={`p-1.5 rounded-xl border-[1.5px] transition-all cursor-pointer shrink-0 ${
+              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-all touch-none cursor-pointer shrink-0 ${
                 activeTool === 'pen'
                   ? 'border-current fill-sky shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                   : 'border-transparent hover:border-current/40'
@@ -667,7 +667,7 @@ export function InkDockControl({
               onClick={() => handleSelectTool('highlighter')}
               title={t('ink.tool.highlighter')}
               aria-label={t('ink.tool.highlighter')}
-              className={`p-1.5 rounded-xl border-[1.5px] transition-all cursor-pointer shrink-0 ${
+              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-all touch-none cursor-pointer shrink-0 ${
                 activeTool === 'highlighter'
                   ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                   : 'border-transparent hover:border-current/40'
@@ -684,7 +684,7 @@ export function InkDockControl({
               }
               title={t('ink.tool.shapes')}
               aria-label={t('ink.tool.shapes')}
-              className={`p-1.5 rounded-xl border-[1.5px] transition-all cursor-pointer shrink-0 ${
+              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-all touch-none cursor-pointer shrink-0 ${
                 isShapeActive || openFlyout === 'shapes'
                   ? 'border-current fill-lilac shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                   : 'border-transparent hover:border-current/40'
@@ -699,7 +699,7 @@ export function InkDockControl({
               onClick={() => handleSelectTool('eraser')}
               title={t('ink.tool.eraser')}
               aria-label={t('ink.tool.eraser')}
-              className={`p-1.5 rounded-xl border-[1.5px] transition-all cursor-pointer shrink-0 ${
+              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-all touch-none cursor-pointer shrink-0 ${
                 activeTool === 'eraser'
                   ? 'border-current fill-coral shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                   : 'border-transparent hover:border-current/40'
@@ -716,7 +716,7 @@ export function InkDockControl({
               }
               title={t('ink.colorWidthTitle')}
               aria-label={t('ink.colorWidthTitle')}
-              className={`p-1.5 rounded-xl border-[1.5px] transition-all cursor-pointer shrink-0 inline-flex items-center justify-center ${
+              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] rounded-xl border-[1.5px] transition-all touch-none cursor-pointer shrink-0 inline-flex items-center justify-center ${
                 openFlyout === 'style'
                   ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                   : 'border-transparent hover:border-current/40'
@@ -744,7 +744,7 @@ export function InkDockControl({
               onClick={onUndo}
               title={t('ink.undo')}
               aria-label={t('ink.undo')}
-              className="p-1.5 rounded-xl border border-transparent hover:border-current/40 cursor-pointer disabled:opacity-35 shrink-0"
+              className="p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border border-transparent hover:border-current/40 touch-none cursor-pointer disabled:opacity-35 shrink-0"
             >
               <Undo2 className="w-3.5 h-3.5" />
             </button>
@@ -754,7 +754,7 @@ export function InkDockControl({
               onClick={onRedo}
               title={t('ink.redo')}
               aria-label={t('ink.redo')}
-              className="p-1.5 rounded-xl border border-transparent hover:border-current/40 cursor-pointer disabled:opacity-35 shrink-0"
+              className="p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border border-transparent hover:border-current/40 touch-none cursor-pointer disabled:opacity-35 shrink-0"
             >
               <Redo2 className="w-3.5 h-3.5" />
             </button>
@@ -765,7 +765,7 @@ export function InkDockControl({
               onClick={() => setShowInk((v) => !v)}
               title={showInk ? t('ink.hideInk') : t('ink.showInk')}
               aria-label={showInk ? t('ink.hideInk') : t('ink.showInk')}
-              className={`p-1.5 rounded-xl border-[1.5px] cursor-pointer shrink-0 ${
+              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] touch-none cursor-pointer shrink-0 ${
                 showInk
                   ? 'border-transparent hover:border-current/40'
                   : 'border-current fill-cream'
@@ -785,7 +785,7 @@ export function InkDockControl({
               onClick={handleClearClick}
               title={confirmClear ? t('ink.clearConfirmTitle') : t('ink.clear')}
               aria-label={t('ink.clear')}
-              className={`rounded-xl border-[1.5px] cursor-pointer disabled:opacity-35 shrink-0 ${
+              className={`[@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] touch-none cursor-pointer disabled:opacity-35 shrink-0 ${
                 confirmClear
                   ? 'px-1.5 py-1 bg-[#C82829] text-white border-[#1E1D1B] text-[9.5px] font-black'
                   : 'p-1.5 border-transparent hover:border-current/40 hover:bg-[var(--fill-coral)]'
@@ -818,7 +818,7 @@ export function InkDockControl({
               }}
               title={t('ink.collapseTitle')}
               aria-label={t('ink.collapse')}
-              className="p-1.5 rounded-xl border-[1.5px] border-current/70 fill-cream hover:bg-[var(--fill-coral)] cursor-pointer shrink-0"
+              className="p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] border-current/70 fill-cream hover:bg-[var(--fill-coral)] touch-none cursor-pointer shrink-0"
             >
               <X className="w-3.5 h-3.5" />
             </button>

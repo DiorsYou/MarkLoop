@@ -28,9 +28,19 @@ import type {
   PublicSettings,
   StickyNote,
   StudyPlanItem,
+  SyncChangesResponse,
+  SyncPushRequest,
+  SyncPushResponse,
+  SyncSnapshotResponse,
   UIPreferences,
   VideoHighlightNote,
 } from '@learning-os/shared';
+import {
+  deleteOfflineAnnotation,
+  enqueueOutboxItem,
+  loadOfflineAnnotation,
+  saveOfflineAnnotation,
+} from './offlineDb';
 
 export interface CreateCardInput {
   title: string;
@@ -249,7 +259,78 @@ export interface AgentStreamHandlers {
 const API_BASE = '/api';
 
 export const REMOTE_TOKEN_STORAGE_KEY = 'markloop-remote-token';
+export const SERVER_URL_STORAGE_KEY = 'markloop-server-url';
 export const AUTH_REQUIRED_EVENT = 'markloop:auth-required';
+export const OUTBOX_CHANGED_EVENT = 'markloop:outbox-changed';
+
+export function normalizeServerBaseUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+    const cleanedPath = parsed.pathname.replace(/\/+$/, '').replace(/\/api$/i, '');
+    return `${parsed.origin}${cleanedPath}`;
+  } catch {
+    return '';
+  }
+}
+
+export function getStoredServerBaseUrl(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return normalizeServerBaseUrl(localStorage.getItem(SERVER_URL_STORAGE_KEY) ?? '');
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredServerBaseUrl(url: string | null): string {
+  const normalized = url ? normalizeServerBaseUrl(url) : '';
+  if (typeof window === 'undefined') return normalized;
+  try {
+    if (normalized) {
+      localStorage.setItem(SERVER_URL_STORAGE_KEY, normalized);
+    } else {
+      localStorage.removeItem(SERVER_URL_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+  return normalized;
+}
+
+function buildApiUrl(path: string): string {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const base = getStoredServerBaseUrl();
+  return base ? `${base}${API_BASE}${normalizedPath}` : `${API_BASE}${normalizedPath}`;
+}
+
+export function isLikelyNetworkError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return true;
+  }
+  if (err instanceof TypeError) return true;
+  if (err instanceof Error) {
+    const msg = err.message.toLowerCase();
+    return (
+      msg.includes('failed to fetch') ||
+      msg.includes('networkerror') ||
+      msg.includes('network request failed') ||
+      msg.includes('load failed') ||
+      msg.includes('fetch failed') ||
+      msg.includes('offline')
+    );
+  }
+  return false;
+}
+
+function notifyOutboxChanged(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(OUTBOX_CHANGED_EVENT));
+}
 
 export function getStoredRemoteToken(): string {
   if (typeof window === 'undefined') return '';
@@ -297,7 +378,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(buildApiUrl(path), {
     ...init,
     headers,
   });
@@ -823,44 +904,118 @@ export async function listReferenceFiles(pluginId: string): Promise<ReferenceFil
 }
 
 export function getReferenceRawUrl(pluginId: string, refName: string): string {
-  const base = `${API_BASE}/plugins/${encodeURIComponent(pluginId)}/references/raw?name=${encodeURIComponent(refName)}`;
+  const base = buildApiUrl(
+    `/plugins/${encodeURIComponent(pluginId)}/references/raw?name=${encodeURIComponent(refName)}`,
+  );
   const token = getStoredRemoteToken();
   return token ? `${base}&token=${encodeURIComponent(token)}` : base;
 }
 
 export async function fetchAnnotationDoc(targetKey: string): Promise<InkAnnotationDoc> {
-  const data = await requestJson<Partial<InkAnnotationDoc>>(
-    `/annotations/${encodeURIComponent(targetKey)}`,
-  );
-  return {
-    targetKey: typeof data?.targetKey === 'string' ? data.targetKey : targetKey,
-    strokes: Array.isArray(data?.strokes) ? data.strokes : [],
-    updatedAt: typeof data?.updatedAt === 'string' ? data.updatedAt : '',
-  };
+  try {
+    const data = await requestJson<Partial<InkAnnotationDoc>>(
+      `/annotations/${encodeURIComponent(targetKey)}`,
+    );
+    const doc: InkAnnotationDoc = {
+      targetKey: typeof data?.targetKey === 'string' ? data.targetKey : targetKey,
+      strokes: Array.isArray(data?.strokes) ? data.strokes : [],
+      updatedAt: typeof data?.updatedAt === 'string' ? data.updatedAt : '',
+    };
+    void saveOfflineAnnotation(doc);
+    return doc;
+  } catch (err) {
+    if (isLikelyNetworkError(err)) {
+      const cached = await loadOfflineAnnotation(targetKey);
+      if (cached) return cached;
+      return { targetKey, strokes: [], updatedAt: '' };
+    }
+    throw err;
+  }
 }
 
 export async function saveAnnotationDoc(
   targetKey: string,
   strokes: InkStroke[],
 ): Promise<InkAnnotationDoc> {
-  const data = await requestJson<Partial<InkAnnotationDoc>>(
-    `/annotations/${encodeURIComponent(targetKey)}`,
-    {
-      method: 'PUT',
-      body: JSON.stringify({ strokes }),
-    },
-  );
-  return {
-    targetKey: typeof data?.targetKey === 'string' ? data.targetKey : targetKey,
-    strokes: Array.isArray(data?.strokes) ? data.strokes : strokes,
-    updatedAt:
-      typeof data?.updatedAt === 'string' ? data.updatedAt : new Date().toISOString(),
+  const localDoc: InkAnnotationDoc = {
+    targetKey,
+    strokes,
+    updatedAt: new Date().toISOString(),
   };
+  void saveOfflineAnnotation(localDoc);
+
+  try {
+    const data = await requestJson<Partial<InkAnnotationDoc>>(
+      `/annotations/${encodeURIComponent(targetKey)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ strokes }),
+      },
+    );
+    const saved: InkAnnotationDoc = {
+      targetKey: typeof data?.targetKey === 'string' ? data.targetKey : targetKey,
+      strokes: Array.isArray(data?.strokes) ? data.strokes : strokes,
+      updatedAt:
+        typeof data?.updatedAt === 'string' ? data.updatedAt : localDoc.updatedAt,
+    };
+    void saveOfflineAnnotation(saved);
+    return saved;
+  } catch (err) {
+    if (isLikelyNetworkError(err)) {
+      await enqueueOutboxItem({
+        key: `annotation:${targetKey}`,
+        kind: 'annotation_upsert',
+        doc: localDoc,
+        updatedAt: localDoc.updatedAt,
+      });
+      notifyOutboxChanged();
+      return localDoc;
+    }
+    throw err;
+  }
 }
 
 export async function deleteAnnotationDoc(targetKey: string): Promise<void> {
-  await requestJson<unknown>(`/annotations/${encodeURIComponent(targetKey)}`, {
-    method: 'DELETE',
+  void deleteOfflineAnnotation(targetKey);
+  try {
+    await requestJson<unknown>(`/annotations/${encodeURIComponent(targetKey)}`, {
+      method: 'DELETE',
+    });
+  } catch (err) {
+    if (isLikelyNetworkError(err)) {
+      const emptyDoc: InkAnnotationDoc = {
+        targetKey,
+        strokes: [],
+        updatedAt: new Date().toISOString(),
+      };
+      await enqueueOutboxItem({
+        key: `annotation:${targetKey}`,
+        kind: 'annotation_upsert',
+        doc: emptyDoc,
+        updatedAt: emptyDoc.updatedAt,
+      });
+      notifyOutboxChanged();
+      return;
+    }
+    throw err;
+  }
+}
+
+export async function fetchSyncSnapshot(): Promise<SyncSnapshotResponse> {
+  return requestJson<SyncSnapshotResponse>('/sync/snapshot');
+}
+
+export async function fetchSyncChanges(sinceRev: number): Promise<SyncChangesResponse> {
+  const safeRev = Math.max(0, Math.floor(Number.isFinite(sinceRev) ? sinceRev : 0));
+  return requestJson<SyncChangesResponse>(
+    `/sync/changes?sinceRev=${encodeURIComponent(String(safeRev))}`,
+  );
+}
+
+export async function pushSyncChanges(req: SyncPushRequest): Promise<SyncPushResponse> {
+  return requestJson<SyncPushResponse>('/sync/push', {
+    method: 'POST',
+    body: JSON.stringify(req),
   });
 }
 
@@ -871,11 +1026,14 @@ export async function uploadReferenceFile(
   const form = new FormData();
   form.append('file', file);
 
-  const res = await fetch(`${API_BASE}/plugins/${encodeURIComponent(pluginId)}/references`, {
-    method: 'POST',
-    headers: withAuthHeaders(),
-    body: form,
-  });
+  const res = await fetch(
+    buildApiUrl(`/plugins/${encodeURIComponent(pluginId)}/references`),
+    {
+      method: 'POST',
+      headers: withAuthHeaders(),
+      body: form,
+    },
+  );
 
   const text = await res.text();
   let parsed: unknown = null;
@@ -1119,7 +1277,7 @@ export async function reportDiagnosticError(
 ): Promise<{ ok: boolean; entry?: DiagnosticErrorEntry }> {
   try {
     const headers = withAuthHeaders({ 'Content-Type': 'application/json' });
-    const res = await fetch(`${API_BASE}/diagnostics/error`, {
+    const res = await fetch(buildApiUrl('/diagnostics/error'), {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -1163,7 +1321,7 @@ export async function generateRemoteToken(): Promise<GenerateRemoteTokenResponse
 
 export async function verifyRemoteToken(token: string): Promise<VerifyRemoteTokenResponse> {
   try {
-    const res = await fetch(`${API_BASE}/auth/verify`, {
+    const res = await fetch(buildApiUrl('/auth/verify'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1362,7 +1520,7 @@ async function streamSseEndpoint(
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
     });
-    res = await fetch(`${API_BASE}${path}`, {
+    res = await fetch(buildApiUrl(path), {
       method: 'POST',
       headers,
       body: JSON.stringify(body),

@@ -1226,4 +1226,170 @@ describe('VaultStore', () => {
     expect(store.getAnnotationDoc('pdf:other-card:p1').strokes.length).toBe(1);
     expect(store.deleteAnnotationDoc('pdf:other-card:p1')).toBe(true);
   });
+
+  it('tracks monotonic rev, incremental getSyncChanges, tombstones, LWW stale guards, and concurrent PC+iPad annotation stroke union merge', () => {
+    // 1. Initial snapshot has monotonic serverRev >= 1
+    const snap0 = store.getSyncSnapshot();
+    expect(snap0.serverRev).toBeGreaterThanOrEqual(1);
+    expect(snap0.plugins.length).toBe(5);
+    expect(snap0.plans.length).toBe(4);
+    expect(snap0.stickies.length).toBe(2);
+
+    // Since latest rev -> zero changes
+    const emptyDelta = store.getSyncChanges(snap0.serverRev);
+    expect(emptyDelta.fullResyncRequired).toBe(false);
+    expect(emptyDelta.plugins).toEqual([]);
+    expect(emptyDelta.cards).toEqual([]);
+    expect(emptyDelta.plans).toEqual([]);
+    expect(emptyDelta.stickies).toEqual([]);
+    expect(emptyDelta.tombstones).toEqual([]);
+
+    // Negative sinceRev requires full resync
+    expect(store.getSyncChanges(-1).fullResyncRequired).toBe(true);
+
+    // 2. Mutations bump rev monotonically and appear in incremental changes
+    const sticky = store.createSticky({
+      title: 'Sync Sticky',
+      text: 'Initial text',
+      accent: 'mint',
+    });
+    const plan = store.createPlan({
+      text: 'Sync Plan Item',
+      done: false,
+      estimatedMinutes: 10,
+    });
+    store.appendChatMessage('card-algo-lru-lab', { role: 'user', content: 'Sync chat q1' });
+
+    const delta1 = store.getSyncChanges(snap0.serverRev);
+    expect(delta1.serverRev).toBeGreaterThan(snap0.serverRev);
+    expect(delta1.stickies.some((s) => s.id === sticky.id)).toBe(true);
+    expect(delta1.plans.some((p) => p.id === plan.id)).toBe(true);
+    expect(delta1.chatsByCard['card-algo-lru-lab']?.length).toBe(1);
+
+    // 3. Tombstones propagate on deletion
+    const revBeforeDelete = delta1.serverRev;
+    expect(store.deletePlan(plan.id)).toBe(true);
+    const deltaAfterDel = store.getSyncChanges(revBeforeDelete);
+    expect(
+      deltaAfterDel.tombstones.some((t) => t.kind === 'plan' && t.id === plan.id && t.rev > revBeforeDelete),
+    ).toBe(true);
+
+    // 4. LWW protection: stale sticky push must be skipped; newer push applies
+    const stalePush = store.applySyncPush({
+      clientId: 'ipad-1',
+      stickies: [
+        {
+          ...sticky,
+          title: 'Stale Old Title',
+          updatedAt: '2020-01-01T00:00:00.000Z',
+        },
+      ],
+    });
+    expect(stalePush.applied.stickies).toBe(0);
+    expect(stalePush.skippedStale).toBe(1);
+    expect(store.listStickies().find((s) => s.id === sticky.id)?.title).toBe('Sync Sticky');
+
+    const newerIso = new Date(Date.now() + 60_000).toISOString();
+    const freshPush = store.applySyncPush({
+      clientId: 'ipad-1',
+      stickies: [
+        {
+          ...sticky,
+          title: 'Updated From iPad',
+          updatedAt: newerIso,
+        },
+      ],
+    });
+    expect(freshPush.applied.stickies).toBe(1);
+    expect(store.listStickies().find((s) => s.id === sticky.id)?.title).toBe('Updated From iPad');
+
+    // Stale deletion older than updatedAt must be skipped; newer deletion applies
+    const staleDel = store.applySyncPush({
+      deletions: [{ kind: 'sticky', id: sticky.id, deletedAt: '2020-01-01T00:00:00.000Z' }],
+    });
+    expect(staleDel.applied.deletions).toBe(0);
+    expect(staleDel.skippedStale).toBe(1);
+    expect(store.listStickies().some((s) => s.id === sticky.id)).toBe(true);
+
+    const validDelIso = new Date(Date.now() + 120_000).toISOString();
+    const validDel = store.applySyncPush({
+      deletions: [{ kind: 'sticky', id: sticky.id, deletedAt: validDelIso }],
+    });
+    expect(validDel.applied.deletions).toBe(1);
+    expect(store.listStickies().some((s) => s.id === sticky.id)).toBe(false);
+
+    // 5. Concurrent PC + iPad offline ink annotation stroke-set union merge
+    const pageKey = 'pdf:card-paper-sync:p1';
+    const pcStroke = {
+      id: 'stroke-pc-1',
+      tool: 'pen' as const,
+      color: '#C82829',
+      width: 3,
+      opacity: 1,
+      anchor: { kind: 'page' as const, targetId: 'p-1', refWidth: 800 },
+      points: [
+        [0.1, 0.2, 0.5] as [number, number, number],
+        [0.3, 0.25, 0.6] as [number, number, number],
+      ],
+      createdAt: '2026-12-26T10:00:00.000Z',
+    };
+    const ipadStroke = {
+      id: 'stroke-ipad-1',
+      tool: 'pencil' as const,
+      color: '#1D4ED8',
+      width: 2.5,
+      opacity: 0.82,
+      anchor: { kind: 'page' as const, targetId: 'p-1', refWidth: 800 },
+      points: [
+        [0.5, 0.6, 0.7] as [number, number, number],
+        [0.7, 0.65, 0.8] as [number, number, number],
+      ],
+      createdAt: '2026-12-26T10:01:00.000Z',
+    };
+
+    // PC writes stroke-pc-1 locally
+    store.saveAnnotationDoc(pageKey, [pcStroke]);
+
+    // iPad offline pushes stroke-ipad-1 (plus a duplicate copy of stroke-pc-1 to test dedupe)
+    const mergeRes = store.applySyncPush({
+      clientId: 'ipad-pencil',
+      annotations: [
+        {
+          targetKey: pageKey,
+          strokes: [ipadStroke, pcStroke],
+          updatedAt: '2026-12-26T10:01:05.000Z',
+        },
+      ],
+    });
+    expect(mergeRes.applied.annotations).toBe(1);
+    expect(mergeRes.mergedAnnotations[pageKey].strokes.map((s) => s.id)).toEqual([
+      'stroke-pc-1',
+      'stroke-ipad-1',
+    ]);
+    expect(store.getAnnotationDoc(pageKey).strokes.map((s) => s.id)).toEqual([
+      'stroke-pc-1',
+      'stroke-ipad-1',
+    ]);
+
+    // Deleting annotation creates tombstone that blocks older stale annotation push
+    const annDelAt = '2026-12-26T12:00:00.000Z';
+    const annDelRes = store.applySyncPush({
+      deletions: [{ kind: 'annotation', id: pageKey, deletedAt: annDelAt }],
+    });
+    expect(annDelRes.applied.deletions).toBe(1);
+    expect(store.getAnnotationDoc(pageKey).strokes).toEqual([]);
+
+    const staleAnnPush = store.applySyncPush({
+      annotations: [
+        {
+          targetKey: pageKey,
+          strokes: [pcStroke],
+          updatedAt: '2026-12-26T11:00:00.000Z',
+        },
+      ],
+    });
+    expect(staleAnnPush.applied.annotations).toBe(0);
+    expect(staleAnnPush.skippedStale).toBe(1);
+    expect(store.getAnnotationDoc(pageKey).strokes).toEqual([]);
+  });
 });

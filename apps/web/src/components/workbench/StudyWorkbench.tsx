@@ -109,7 +109,19 @@ function loadSavedSplits(): WorkbenchSplits {
   if (typeof window === 'undefined') return { ...DEFAULT_SPLITS };
   try {
     const raw = window.localStorage.getItem(SPLITS_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_SPLITS };
+    if (!raw) {
+      // On Tablet Landscape (e.g. iPad Air/Pro 1024px–1279px), default right Card Wall
+      // collapsed so Left Reading/PDF/Ink + AI Chat get generous Apple Pencil room.
+      if (window.innerWidth >= 1024 && window.innerWidth < 1280) {
+        return normalizeSplits({
+          knowledgePct: 44,
+          agentPct: 28,
+          bentoPct: 28,
+          bentoCollapsed: true,
+        });
+      }
+      return { ...DEFAULT_SPLITS };
+    }
     const parsed = JSON.parse(raw) as Partial<WorkbenchSplits>;
     return normalizeSplits(parsed);
   } catch {
@@ -528,7 +540,7 @@ function StudyWorkbenchImpl() {
                   title={t('workbench.spineTitle')}
                   onPointerDown={(e) => startSplitterDrag('spine', e)}
                   onDoubleClick={resetSplits}
-                  className={`comic-spine shrink-0 cursor-col-resize select-none group flex items-center justify-center transition-all ${
+                  className={`comic-spine shrink-0 cursor-col-resize touch-none select-none group flex items-center justify-center transition-all ${
                     activeSplitter === 'spine'
                       ? 'ring-2 ring-current brightness-95'
                       : 'hover:brightness-95'
@@ -583,7 +595,7 @@ function StudyWorkbenchImpl() {
                 title={t('workbench.gutterTitle')}
                 onPointerDown={(e) => startSplitterDrag('gutter', e)}
                 onDoubleClick={resetSplits}
-                className="w-[18px] shrink-0 cursor-col-resize select-none group flex flex-col items-center justify-center gap-2 relative"
+                className="w-[18px] shrink-0 cursor-col-resize touch-none select-none group flex flex-col items-center justify-center gap-2 relative"
               >
                 {/* 1-Click Collapse Right Bento Wall Button */}
                 <button
@@ -637,7 +649,7 @@ function StudyWorkbenchImpl() {
               type="button"
               onClick={toggleBentoCollapsed}
               title={t('workbench.expandWallTitle')}
-              className="ml-2 w-[34px] shrink-0 ink-box fill-cream hover:bg-[var(--fill-mint)] flex flex-col items-center justify-center gap-2 py-3 transition-colors cursor-pointer"
+              className="ml-2 w-[36px] [@media(pointer:coarse)]:w-[44px] shrink-0 ink-box fill-cream hover:bg-[var(--fill-mint)] flex flex-col items-center justify-center gap-2 py-3 transition-colors cursor-pointer touch-manipulation"
             >
               <PanelRightOpen className="w-4 h-4 shrink-0" />
               <span className="text-[11px] font-black tracking-widest [writing-mode:vertical-rl]">
@@ -686,45 +698,45 @@ function StudyWorkbenchImpl() {
       {/* ================================================================
           MOBILE PORTRAIT (< lg) — Fragmented-Time Two-Screen + Agent Bottom Sheet
          ================================================================ */}
-      <div className="flex flex-col flex-1 min-h-0 lg:hidden gap-2">
-        {/* Top Mini Sub-Switcher */}
+      <div className="flex flex-col flex-1 min-h-0 lg:hidden gap-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+        {/* Top Mini Sub-Switcher (44px min touch targets) */}
         <div className="ink-box fill-paper px-2 py-1.5 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-1.5 min-w-0">
             <button
               type="button"
               onClick={goHome}
               aria-label={t('workbench.backDesktopAria')}
-              className="ink-btn fill-paper p-1.5 shrink-0 cursor-pointer"
+              className="ink-btn fill-paper min-h-[44px] min-w-[44px] inline-flex items-center justify-center shrink-0 cursor-pointer touch-manipulation"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
+              <ArrowLeft className="w-4 h-4" />
             </button>
             <PluginIcon kind={activePlugin.icon} className="w-6 h-6 shrink-0" />
             <span className="text-xs font-black truncate">{activePlugin.shortName}</span>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setMobileView('wall')}
-              className={`px-2.5 py-1 rounded-lg border-[1.5px] border-current text-xs font-black inline-flex items-center gap-1 cursor-pointer ${
+              className={`min-h-[44px] px-3 py-1.5 rounded-xl border-[1.5px] border-current text-xs font-black inline-flex items-center gap-1.5 cursor-pointer touch-manipulation ${
                 mobileView === 'wall'
                   ? 'fill-cream shadow-[2px_2px_0_var(--shadow-ink)]'
                   : 'fill-paper opacity-75'
               }`}
             >
-              <LayoutGrid className="w-3.5 h-3.5" />
+              <LayoutGrid className="w-4 h-4" />
               {t('workbench.mobileWall')}
             </button>
             <button
               type="button"
               onClick={() => setMobileView('study')}
-              className={`px-2.5 py-1 rounded-lg border-[1.5px] border-current text-xs font-black inline-flex items-center gap-1 cursor-pointer ${
+              className={`min-h-[44px] px-3 py-1.5 rounded-xl border-[1.5px] border-current text-xs font-black inline-flex items-center gap-1.5 cursor-pointer touch-manipulation ${
                 mobileView === 'study'
                   ? 'fill-sky shadow-[2px_2px_0_var(--shadow-ink)]'
                   : 'fill-paper opacity-75'
               }`}
             >
-              <BookOpen className="w-3.5 h-3.5" />
+              <BookOpen className="w-4 h-4" />
               {t('workbench.mobileStudy')}
             </button>
           </div>
@@ -759,7 +771,7 @@ function StudyWorkbenchImpl() {
         ) : (
           /* Screen B: Full-Width Knowledge Surface + Floating Agent Bottom Pill */
           <div className="flex-1 min-h-0 flex flex-col relative">
-            <div className="ink-box fill-paper flex-1 min-h-0 overflow-hidden pb-14">
+            <div className="ink-box fill-paper flex-1 min-h-0 overflow-hidden pb-[calc(4.5rem+env(safe-area-inset-bottom))]">
               {activeCard ? (
                 <KnowledgeSurface
                   plugin={activePlugin}
@@ -772,7 +784,7 @@ function StudyWorkbenchImpl() {
                   <button
                     type="button"
                     onClick={() => setMobileView('wall')}
-                    className="ink-btn fill-cream px-3 py-1.5 text-xs font-black cursor-pointer"
+                    className="ink-btn fill-cream min-h-[44px] px-3.5 py-2 text-xs font-black cursor-pointer touch-manipulation"
                   >
                     {t('workbench.mobileGoWall')}
                   </button>
@@ -780,13 +792,13 @@ function StudyWorkbenchImpl() {
               )}
             </div>
 
-            {/* Fixed Bottom Pill to Expand Agent Bottom Sheet */}
+            {/* Fixed Bottom Pill to Expand Agent Bottom Sheet (44px+ touch height + safe-area inset) */}
             {activeCard && (
-              <div className="fixed bottom-3 left-3 right-3 z-30 lg:hidden">
+              <div className="fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 right-3 z-30 lg:hidden">
                 <button
                   type="button"
                   onClick={() => setMobileAgentOpen(true)}
-                  className="w-full ink-box fill-cream px-3.5 py-2.5 flex items-center justify-between gap-2 cursor-pointer"
+                  className="w-full min-h-[48px] ink-box fill-cream px-3.5 py-2.5 flex items-center justify-between gap-2 cursor-pointer touch-manipulation"
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="w-7 h-7 rounded-full border-2 border-current fill-sky flex items-center justify-center shrink-0">
@@ -804,7 +816,7 @@ function StudyWorkbenchImpl() {
                       </div>
                     </div>
                   </div>
-                  <span className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border-[1.5px] border-current fill-paper text-[11px] font-black shrink-0">
+                  <span className="inline-flex items-center gap-0.5 px-2.5 py-1.5 rounded-lg border-[1.5px] border-current fill-paper text-[11px] font-black shrink-0">
                     {t('workbench.mobileExpand')}
                     <ChevronUp className="w-3.5 h-3.5" />
                   </span>
@@ -829,7 +841,7 @@ function StudyWorkbenchImpl() {
                     animate={{ y: 0 }}
                     exit={{ y: '100%' }}
                     transition={{ type: 'spring', damping: 28, stiffness: 320 }}
-                    className="fixed inset-x-0 bottom-0 z-50 h-[76vh] max-h-[640px] px-2 pb-2 lg:hidden flex flex-col"
+                    className="fixed inset-x-0 bottom-0 z-50 h-[76vh] max-h-[640px] px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:hidden flex flex-col"
                   >
                     <div className="ink-box fill-paper flex-1 min-h-0 flex flex-col overflow-hidden rounded-t-2xl">
                       {/* Sheet Handle & Header */}
@@ -849,7 +861,7 @@ function StudyWorkbenchImpl() {
                         <button
                           type="button"
                           onClick={() => setMobileAgentOpen(false)}
-                          className="ink-btn fill-paper px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer shrink-0"
+                          className="ink-btn fill-paper min-h-[36px] px-2.5 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer shrink-0 touch-manipulation"
                         >
                           <X className="w-3.5 h-3.5" />
                           {t('workbench.mobileClose')}

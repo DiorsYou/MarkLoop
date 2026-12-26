@@ -20,17 +20,20 @@ import {
   Pin,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Settings,
   Sparkles,
   Sun,
   Timer,
   Trash2,
+  WifiOff,
   X,
 } from 'lucide-react';
 import type { AccentToken, KnowledgePluginWithCards, StickyNote } from '@learning-os/shared';
 import {
   AUTH_REQUIRED_EVENT,
+  OUTBOX_CHANGED_EVENT,
   reportDiagnosticError,
   setStoredRemoteToken,
   verifyRemoteToken,
@@ -43,6 +46,7 @@ import {
   onDesktopCloseRequested,
   respondDesktopCloseRequest,
 } from './lib/desktop';
+import { setupAutoSync } from './lib/syncClient';
 import { useOsI18n, type OsMessageKey } from './lib/i18n';
 import { useOSStore } from './store/useOSStore';
 import { PluginIcon } from './components/icons/PluginIcons';
@@ -379,6 +383,60 @@ const XRayTopButton = React.memo(function XRayTopButton() {
   );
 });
 
+const SyncStatusPill = React.memo(function SyncStatusPill() {
+  const { t } = useOsI18n();
+  const syncState = useOSStore((s) => s.syncState);
+  const syncNow = useOSStore((s) => s.syncNow);
+
+  const visible =
+    syncState.status === 'offline' ||
+    syncState.status === 'syncing' ||
+    syncState.status === 'error' ||
+    syncState.pendingCount > 0;
+
+  if (!visible) return null;
+
+  let label: string;
+  let fillClass = 'fill-cream';
+  if (syncState.status === 'syncing') {
+    label = t('sync.statusSyncing');
+    fillClass = 'fill-sky';
+  } else if (syncState.status === 'offline') {
+    label =
+      syncState.pendingCount > 0
+        ? t('sync.statusOfflinePending', { count: syncState.pendingCount })
+        : t('sync.statusOffline');
+    fillClass = 'fill-cream';
+  } else if (syncState.status === 'error') {
+    label = t('sync.statusError');
+    fillClass = 'fill-coral';
+  } else {
+    label = t('sync.statusPending', { count: syncState.pendingCount });
+    fillClass = 'fill-mint';
+  }
+
+  return (
+    <button
+      type="button"
+      disabled={syncState.status === 'syncing'}
+      onClick={() => void syncNow()}
+      title={t('sync.clickToSyncTitle')}
+      className={`ink-btn px-2 py-1 text-xs ${fillClass}`}
+    >
+      {syncState.status === 'syncing' ? (
+        <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+      ) : syncState.status === 'offline' ? (
+        <WifiOff className="w-3.5 h-3.5 shrink-0" />
+      ) : syncState.status === 'error' ? (
+        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+      ) : (
+        <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+      )}
+      <span>{label}</span>
+    </button>
+  );
+});
+
 function formatTimerClock(seconds: number): string {
   const safe = Math.max(0, Math.floor(seconds));
   const mins = Math.floor(safe / 60);
@@ -595,6 +653,21 @@ export function App() {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // Auto-sync on reconnect, tab resume, and periodic pull for mobile/tablet/web clients
+  useEffect(() => {
+    const unsubAuto = setupAutoSync(() => {
+      void useOSStore.getState().syncNow();
+    }, isDesktopApp());
+    const onOutboxChanged = () => {
+      void useOSStore.getState().refreshOutboxCount();
+    };
+    window.addEventListener(OUTBOX_CHANGED_EVENT, onOutboxChanged);
+    return () => {
+      unsubAuto();
+      window.removeEventListener(OUTBOX_CHANGED_EVENT, onOutboxChanged);
+    };
+  }, []);
 
   // Lightweight sanitized frontend runtime error collector (deduplicated & rate-limited)
   useEffect(() => {
@@ -851,6 +924,8 @@ export function App() {
           </button>
 
           <FocusTimerPill />
+
+          <SyncStatusPill />
 
           <XRayTopButton />
 

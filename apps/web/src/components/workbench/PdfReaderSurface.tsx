@@ -564,7 +564,7 @@ export function PdfReaderSurface({
     const scrollParent = findScrollAncestor(host);
 
     const measure = () => {
-      const w = Math.max(280, host.clientWidth - 16);
+      const w = Math.max(220, host.clientWidth - 12);
       setContainerWidth((prev) => (Math.abs(prev - w) > 2 ? w : prev));
       const visH = scrollParent
         ? Math.max(240, scrollParent.clientHeight - 24)
@@ -1083,9 +1083,9 @@ export function PdfReaderSurface({
   };
 
   const displayPageWidth = useMemo(() => {
-    const fitW = clamp(containerWidth, 260, 880);
+    const fitW = clamp(containerWidth, 220, 880);
     if (zoomMode === 'fit') return fitW;
-    return clamp(Math.round(fitW * manualScale), 240, 1480);
+    return clamp(Math.round(fitW * manualScale), 220, 1480);
   }, [containerWidth, manualScale, zoomMode]);
 
   const effectiveZoomPct =
@@ -1131,7 +1131,7 @@ export function PdfReaderSurface({
       ref={surfaceHostRef}
       onMouseUp={handleCaptureSelection}
       onTouchEnd={handleCaptureSelection}
-      className="relative flex-1 flex flex-col gap-2.5 pb-10"
+      className="relative flex-1 min-w-0 max-w-full flex flex-col gap-2.5 pb-10"
     >
       {/* ONE Shared 4-Edge Magnetic Ink Dock for the Entire PDF Card */}
       <InkDockControl
@@ -1146,13 +1146,13 @@ export function PdfReaderSurface({
         onClear={() => activeDockHandle?.clear()}
       />
 
-      {/* Slim Single-Row Top PDF Control Bar */}
+      {/* Slim Single-Row Top PDF Control Bar (Clean Flex-Wrap, Zero Horizontal Overflow) */}
       <div
         data-ink-overlay="true"
-        className="relative z-20 rounded-xl border-2 border-current fill-paper px-2.5 py-1.5 shadow-[2px_2px_0_var(--shadow-ink)] flex flex-wrap items-center justify-between gap-2"
+        className="relative z-20 min-w-0 max-w-full rounded-xl border-2 border-current fill-paper px-2.5 py-1.5 shadow-[2px_2px_0_var(--shadow-ink)] flex flex-wrap items-center justify-between gap-1.5"
       >
         {/* Left: Page Nav + Jump + Optional Outline Popover */}
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1 min-w-0">
           <button
             type="button"
             disabled={currentPage <= 1 || totalPages === 0}
@@ -1219,7 +1219,7 @@ export function PdfReaderSurface({
               {outlineOpen && (
                 <div
                   role="menu"
-                  className="absolute left-0 top-full mt-1.5 z-40 w-[290px] max-w-[80vw] rounded-xl border-2 border-current fill-paper shadow-[4px_4px_0_var(--shadow-ink)] p-2 space-y-1.5"
+                  className="absolute left-0 top-full mt-1.5 z-40 w-[290px] max-w-[calc(100vw-2rem)] rounded-xl border-2 border-current fill-paper shadow-[4px_4px_0_var(--shadow-ink)] p-2 space-y-1.5"
                 >
                   <div className="flex items-center justify-between gap-2 pb-1 border-b border-dashed border-current/25">
                     <span className="text-[11px] font-black">
@@ -1281,7 +1281,7 @@ export function PdfReaderSurface({
         </div>
 
         {/* Right: Zoom Controls + Saved Highlights Pill + Desktop Reveal */}
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1 min-w-0">
           <button
             type="button"
             onClick={() => {

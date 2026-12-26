@@ -44,6 +44,14 @@ export const osEn: OsMessages = {
   'nav.settingsFull': 'Settings & Sync',
   'nav.settingsShort': 'Settings',
 
+  // Sync status pill
+  'sync.statusSyncing': 'Syncing...',
+  'sync.statusOffline': 'Offline',
+  'sync.statusOfflinePending': 'Offline · {count} pending',
+  'sync.statusPending': '{count} pending',
+  'sync.statusError': 'Sync failed · Retry',
+  'sync.clickToSyncTitle': 'Click to sync changes with your desktop vault now',
+
   // Focus timer pill
   'timer.defaultLabel': 'Focus Timer',
   'timer.done': 'Done',
@@ -504,6 +512,28 @@ export const osEn: OsMessages = {
     'Generated a new password and enabled protection. Copy it now.',
   'settings.mobile.genPwdFail': 'Failed to generate password: {msg}',
   'settings.mobile.genPwdFailFallback': 'Failed to generate password',
+  'settings.mobile.ipadTitle': 'iPad Fullscreen & Apple Pencil',
+  'settings.mobile.ipadDesc':
+    'Open the Wi-Fi or remote URL in iPad Safari, tap Share → Add to Home Screen for fullscreen mode, native Apple Pencil drawing with finger scrolling, and offline reading with automatic sync.',
+  'settings.mobile.syncTitle': 'Server Address & Offline Sync',
+  'settings.mobile.syncNowBtn': 'Sync Now',
+  'settings.mobile.syncingBtn': 'Syncing...',
+  'settings.mobile.syncStatusSynced': 'Synced (rev #{rev})',
+  'settings.mobile.syncStatusIdle': 'Ready',
+  'settings.mobile.syncStatusOffline': 'Offline mode (using local cache)',
+  'settings.mobile.syncStatusError': 'Sync failed: {msg}',
+  'settings.mobile.syncPending': '{count} pending',
+  'settings.mobile.syncLastAt': 'Last synced: {time}',
+  'settings.mobile.syncNever': 'Not synced yet',
+  'settings.mobile.serverUrlLabel': 'Target Server URL (for Android app or custom host)',
+  'settings.mobile.serverUrlPlaceholder':
+    'Blank for same origin, e.g. http://192.168.1.8:3456 or https://study.example.com',
+  'settings.mobile.serverUrlSave': 'Save & Sync',
+  'settings.mobile.serverUrlReset': 'Reset',
+  'settings.mobile.serverUrlSaved': 'Server address saved and sync started',
+  'settings.mobile.serverUrlResetNotice': 'Reset to current origin',
+  'settings.mobile.serverUrlInvalid':
+    'Enter a full http:// or https:// URL, or leave blank for default',
 
   // Settings: Local Tools, MCP & Diagnostics
   'settings.tools.title': 'Local Custom Tools',

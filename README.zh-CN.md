@@ -10,7 +10,7 @@
 
 ---
 
-**圈圈划划（MarkLoop）** 是一款开源、本地优先的个人学习工作台与独立桌面程序，内置一键中英文（`中文` / `EN`）界面切换。所有知识库、卡片、学习计划、便签与资料索引均保存在本机目录中，支持接入你自己的任意大模型 API（BYOK）。
+**圈圈划划（MarkLoop）** 是一款开源、本地优先的个人学习工作台，内置一键中英文（`中文` / `EN`）界面切换。所有知识库、卡片、圈画批注、学习计划、便签与资料索引均保存在本机目录中，支持接入你自己的任意大模型 API（BYOK），并在桌面端、iPad 与 Android 之间增量同步。
 
 ## 界面预览
 
@@ -25,47 +25,54 @@
 
 ## 主要功能
 
+- **四边磁力吸附圈画工具栏与 AI 自动感知**
+  - 在 Markdown 精读卡、本地 PDF 页面、互动 HTML 卡片与暂停的视频帧上直接圈画批注；工具栏默认收起贴边，展开后支持拖拽磁力吸附到左 / 右 / 上 / 下四条边，不遮挡阅读视野。
+  - 内置**铅笔**、**水笔**、**荧光笔**、几何图形（直线 / 箭头 / 椭圆 / 方框）与整笔**橡皮擦**，支持 5 种墨色、3 档粗细、撤销/重做，以及 **Apple Pencil / 手写笔防误触**（笔尖触碰即写，手指自然滚动）。
+  - 选中 Markdown 或 PDF 文本时弹出轻量浮动条，支持 4 色**荧光底 / 下划线 / 波浪线**、行内批注、贴便签或直接问 AI，取消选区即隐藏。
+  - AI 助教无需手动点击发送即可自动感知你在当前卡片上的圈画区域、荧光划重点与批注（结合 `read_card_annotations` 工具与看图模型自动附带圈画快照）。
+
+- **离线本地 PDF 精读与视频伴学**
+  - 内置本地离线 `pdfjs-dist` 解析引擎（零外部 CDN 依赖），通过 HTTP `206 Range` 分段流式加载已挂载的本地 `.pdf`，支持高分屏按需懒加载、目录大纲跳转、文本选择划重点，以及按页面归一化保存的零偏移笔迹（`pdf:<cardId>:p<n>`）。
+  - 支持本地视频（`.mp4`、`.webm`、`.mkv`、`.mov`、`.avi`）零拷贝流式播放与 `.srt` / `.vtt` 字幕笔记，可随时「暂停并圈画当前帧」把圈出的公式/图表发给 AI；在 Electron 桌面端还支持直接捕获网课播放窗口 / 屏幕，配合画面变化自动记笔记与可选 Whisper 语音转写。
+
 - **知识库与自由网格卡片**
-  - 按学科组织独立知识库，提供三栏可自由拖宽的工作台：左侧阅读与交互区、中间 AI 对话区、右侧卡片网格区。
-  - 卡片支持带荧光笔高亮的 Markdown 精读卡、可持久化状态的互动 HTML 卡片（支持 AI 局部热修与一键版本回退），以及视频伴看笔记。
-  - 卡片网格支持 `1×1`、`2×1`、`1×2`、`2×2` 尺寸切换、拖拽时按 `R` 键四档轮换尺寸、图钉锁定（整理排版时不移动且防误删）、拖拽换位以及一键整理网格空位。
-  - 支持在设置中或直接通过 AI 对话调整阅读外观与语言偏好（界面中英文、字号缩放、行距、护眼纸色、荧光笔颜色与默认思考强度），并支持一键恢复默认。
+  - 按学科组织独立知识库，提供三栏可自由拖宽的工作台：左侧阅读 / PDF / 互动 / 视频区、中间 AI 对话区、右侧卡片网格区与独立居中的建卡弹窗。
+  - 卡片支持带高亮与批注的 Markdown 精读卡、本地 PDF 精读卡、可持久化状态的互动 HTML 卡片（支持 AI 局部热修与一键版本回退）以及视频伴学卡。
+  - 卡片网格支持 `1×1`、`2×1`、`1×2`、`2×2` 尺寸切换、拖拽时按 `R` 键四档轮换尺寸、图钉锁定、拖拽换位以及一键整理网格空位。
 
 - **本地多媒体与在线参考资料库**
-  - 本地文件或整套资料目录直接挂载，无需重复复制（支持 `PDF`、`EPUB`、`DOCX`、`XLSX`、`CSV`、`HTML`、`Markdown`、`SRT`、`PNG`、`JPG`、`GIF`、`WEBP`、`MP3`、`WAV`、`M4A`、`MP4`、`AVI`、`MKV`、`MOV`、`WEBM` 等格式），按目录、关键词与片段逐步读取大文档。
-  - 支持导入网页、`llms.txt` 文档索引与 GitHub 仓库保存为离线 Markdown 资料（自动拦截私网/本机地址），并支持 AI 通过通用 `save_reference_note` 工具把整理好的外部检索或笔记存入资料库并自动建立索引。
-  - 内置混合 SQLite FTS5 / BM25 跨资料全文检索，支持按资料逐个勾选启用/停用，并可开启「仅据资料库作答」附带 `[n: 来源 · 位置]` 引用标注。
-
-- **网课伴看与窗口画面捕获**
-  - 支持本地视频配合 `.srt` / `.vtt` 字幕生成时间戳笔记，或在 Electron 桌面端直接选择网课播放窗口 / 屏幕进行伴看。
-  - 可开启画面变化自动记笔记（检测幻灯片切换稳定后自动截帧记录重点），并可选配置 Whisper 接口或本地命令行进行音频切片语音转写。
+  - 本地文件或整套资料目录直接挂载，无需重复复制（支持 `PDF`、`EPUB`、`DOCX`、`XLSX`、`CSV`、`HTML`、`Markdown`、`SRT`、`PNG`、`JPG`、`GIF`、`WEBP`、`MP3`、`WAV`、`M4A`、`MP4`、`AVI`、`MKV`、`MOV`、`WEBM` 等格式）；资料栏默认折叠去重，并为 `.pdf` 与视频条目提供一键 `精读` / `伴学` 入口。
+  - 支持导入网页、`llms.txt` 文档索引与 GitHub 仓库保存为离线 Markdown 资料（自动拦截私网/本机地址），并支持 AI 通过 `save_reference_note` 把整理好的检索结果存入资料库并自动建立索引。
+  - 内置混合 SQLite FTS5 / BM25 跨资料全文检索，支持逐个勾选启用/停用，并可开启「仅据资料库作答」附带 `[n: 来源 · 位置]` 引用标注。
 
 - **透明可控的 AI 助教、MCP 外部工具与可审批本地工具**
-  - 生成过程中可随时按 `Esc` 停止（若尚未输出则自动还原回输入框）、直接输入补充按 `Enter` 中途打断改向，或按 `Ctrl+Enter` 排队等待本轮完成后自动发送（`Shift+Enter` 换行）；支持切换单轮思考强度（轻 / 中 / 深），并对每条对话支持编辑重发、重新生成、回退到此轮以及一键存为卡片或便签。
-  - 内置 `/` 快捷学习命令（`/card`、`/plan`、`/sticky`、`/quiz`、`/feynman`、`/compare`、`/deep`、`/review`、`/compact`、`/clear`），支持在 `vault/skills/*.md` 放入 Markdown 文件自定义命令。
-  - 输入 `@` 可直接引用当前学科的卡片、参考资料或手账便签；AI 也可执行工作台界面操作（打开学科或卡片、切换深浅主题、收起/展开卡片网格、进入专注全屏、启动专注倒计时）。
-  - 支持接入标准 HTTP / stdio **MCP 服务器**（stdio 子进程自动剥离所有 API 密钥环境变量），将外部工具统一纳入工具列表；遇到暂不支持的文件格式或外部查询需求时，AI 也可起草 Python 自定义工具方案，经用户审阅源码并批准后存入 `vault/tools/` 在剥离密钥的环境中运行（参考 [`examples/tools/paper_search.py`](./examples/tools/paper_search.py) 的多源检索示例与 stdin/stdout JSON 协议）。
-  - 工具调用、权限检查、上下文占用与脱敏运行诊断信息（异常日志与启动日志摘要）均可在 X-Ray 面板与设置中查看。
-  - 自动查询 `/v1/models` 识别模型的上下文窗口长度与原生看图能力（BYOK 支持 DeepSeek、OpenAI 兼容接口、OpenAI、Claude、Gemini 与本地 Ollama）。
+  - 支持实时流式思考过程展示（含计时与工具参数起草状态）、随时按 `Esc` 停止（未输出时自动还原回输入框）、按 `Enter` 中途改向或按 `Ctrl+Enter` 排队发送；支持切换单轮思考强度（轻 / 中 / 深）、编辑重发、重新生成、回退以及一键存为卡片或便签。
+  - 内置 `/` 快捷学习命令（`/card`、`/plan`、`/sticky`、`/quiz`、`/feynman`、`/compare`、`/deep`、`/review`、`/compact`、`/clear`），支持 `vault/skills/*.md` 自定义命令、`@` 引用与安全的工作台界面操作。
+  - 支持接入标准 HTTP / stdio **MCP 服务器**（stdio 子进程自动剥离所有 API 密钥），以及经用户审阅源码并批准的 Python 自定义工具（存入 `vault/tools/`，示例见 [`examples/tools/paper_search.py`](./examples/tools/paper_search.py)）。
+  - 自动查询 `/v1/models` 识别模型上下文长度与原生看图能力（BYOK 支持 DeepSeek、OpenAI 兼容接口、OpenAI、Claude、Gemini 与本地 Ollama）。
 
-- **计划、便签、间隔复习与远程访问**
-  - 首页提供全局 AI 指令栏（`Ctrl+K`）、今日学习计划与手账便签；便签支持置顶防误删、挂接任意知识库/卡片直达入口、一键交给 AI 整理，以及弹出为桌面悬浮置顶小窗。
-  - 内置基于 FSRS 算法的防遗忘间隔复习提醒。
-  - 支持浏览器运行、Windows 独立 Electron 桌面程序（支持绿色便携模式，数据与缓存全部跟随程序目录）、同 Wi-Fi 手机扫码访问，以及搭配个人外网地址（如 Tailscale、Cloudflare Tunnel 或反向代理）开启外出访问密码使用。
+- **独立桌面端、系统托盘、iPad PWA、Android APK 与双向增量同步**
+  - Windows 独立 Electron 桌面程序支持绿色便携模式（数据与缓存全部存放在程序旁 `MarkLoopData`）、**系统托盘**与可配置的关闭窗口行为（每次询问 / 隐藏到托盘 / 直接退出）、支持实时置顶切换的桌面悬浮便签，以及 FSRS 间隔复习。
+  - **双向增量同步与离线 IndexedDB**：服务端通过轻量版本号与墓碑记录提供 `GET /api/sync/snapshot`、`GET /api/sync/changes`、`POST /api/sync/push` 接口；圈画笔迹采用按 `stroke.id` 合并的冲突安全策略，电脑与 iPad / 手机同时离线批注后重连不会互相覆盖。
+  - **iPad 全屏 PWA**：在 iPad Safari 打开电脑局域网地址（可扫码）或个人外网 HTTPS 地址，点击**分享 → 添加到主屏幕**即可全屏启动，离线阅读、Apple Pencil 圈画并自动同步。
+  - **Android `.apk`**：通过 `apps/mobile/` 中的 Capacitor 配置复用同一套前端构建产物，并由 GitHub Actions（`.github/workflows/android-apk.yml`）自动打包下载；安装后在「设置」填写电脑局域网地址或外网 HTTPS 地址即可连接同步。
 
 ## 目录结构
 
 ```text
 MarkLoop/
-├── packages/shared/       # 前后端共享 TypeScript 类型定义（知识库、卡片、技能、设置、桌面桥接）
-├── apps/server/           # Hono + Node.js 本地服务、VaultStore、资料提取与 AI 助教调度
+├── packages/shared/       # 前后端共享 TypeScript 类型定义（知识库、卡片、圈画笔迹、同步协议、桌面桥接）
+├── apps/server/           # Hono + Node.js 本地服务、VaultStore、增量同步、206 分段媒体流与 AI 助教调度
 │   └── src/
-│       ├── vault/         # 本地文件存储、SQLite FTS5 卡片检索、FSRS 复习调度、历史版本、外观偏好、vault/tools
+│       ├── vault/         # 本地文件存储、圈画标注、同步元数据、SQLite FTS5 检索、FSRS 复习、历史版本、偏好设置、vault/tools
 │       ├── llm/           # 多模型 BYOK 路由与模型能力自动探测
 │       └── harness/       # 上下文拼装、工具/技能/自定义工具注册表、MCP 客户端、运行诊断、文档提取、跨库索引、网页抓取、语音转写
-├── apps/web/              # React 19 + Vite + Tailwind CSS + Zustand 前端界面
+├── apps/web/              # React 19 + Vite + Tailwind CSS + Zustand 前端、离线 PDF 精读、PWA 与 IndexedDB 同步客户端
+│   ├── public/            # Web App Manifest、Service Worker 与 iPad/移动端桌面图标
 │   └── src/locales/       # 解耦的中英文语言词典（os 与 workbench 分域维护）
-├── apps/desktop/          # Electron 独立桌面外壳（主进程内嵌服务、原生文件弹窗、窗口捕获、桌面悬浮便签）
+├── apps/desktop/          # Electron 独立桌面外壳（主进程内嵌服务、系统托盘、原生弹窗、窗口捕获、桌面悬浮便签）
+├── apps/mobile/           # Capacitor Android 壳工程配置（复用 apps/web/dist）
+├── .github/workflows/     # GitHub Actions Android APK 自动构建流程（android-apk.yml）
 ├── examples/tools/        # 自定义 Python 工具示例（stdin JSON -> stdout JSON 协议）
 └── docs/images/           # 中英文说明文档界面截图
 ```
@@ -116,6 +123,10 @@ npm run desktop:install  # 打包并安装到 %LOCALAPPDATA%\Programs\MarkLoop\
 ```bash
 node apps/desktop/scripts/install-local.mjs --dir D:\MarkLoop --portable
 ```
+
+### 6. iPad 全屏 PWA 与 Android APK
+- **iPad**：在 Safari 中打开电脑局域网地址或外网 HTTPS 地址 → 点击**分享** → **添加到主屏幕**，即可获得全屏沉浸界面、Apple Pencil 圈画与离线缓存同步。
+- **Android APK**：在 GitHub 仓库的 **Actions** 页面手动运行 **Build Android APK** 工作流（或推送 `v*` 标签自动附加 `MarkLoop-Android.apk` 到 Release），下载安装后在「设置 → 同步与远程访问」填入电脑局域网地址或个人外网 HTTPS 地址即可同步。
 
 ## 自定义快捷命令（`vault/skills/*.md`）
 

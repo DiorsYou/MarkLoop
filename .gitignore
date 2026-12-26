@@ -13,3 +13,7 @@ Thumbs.db
 apps/desktop/node_modules/
 apps/desktop/app-bundle/
 apps/desktop/release/
+apps/mobile/node_modules/
+apps/mobile/android/
+apps/mobile/ios/
+apps/mobile/*.apk

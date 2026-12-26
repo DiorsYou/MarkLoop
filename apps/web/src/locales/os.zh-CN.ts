@@ -42,6 +42,14 @@ export const osZhCN = {
   'nav.settingsFull': 'API & 手机扫码',
   'nav.settingsShort': '设置',
 
+  // Sync status pill
+  'sync.statusSyncing': '同步中...',
+  'sync.statusOffline': '离线',
+  'sync.statusOfflinePending': '离线 · 待同步 {count}',
+  'sync.statusPending': '待同步 {count}',
+  'sync.statusError': '同步失败 · 重试',
+  'sync.clickToSyncTitle': '点击立即与电脑端双向增量同步',
+
   // Focus timer pill
   'timer.defaultLabel': '专注倒计时',
   'timer.done': '已完成',
@@ -488,6 +496,27 @@ export const osZhCN = {
   'settings.mobile.genPwdSuccess': '已生成新密码并开启保护，请及时复制保存。',
   'settings.mobile.genPwdFail': '生成密码失败：{msg}',
   'settings.mobile.genPwdFailFallback': '生成密码失败',
+  'settings.mobile.ipadTitle': 'iPad 全屏使用与 Apple Pencil',
+  'settings.mobile.ipadDesc':
+    '在 iPad Safari 打开上方局域网或外网地址，点击分享按钮选择「添加到主屏幕」，即可全屏运行、直接用 Apple Pencil 圈画（手指照常滚屏），并支持断网离线阅读与联网自动同步。',
+  'settings.mobile.syncTitle': '跨设备服务地址与离线同步',
+  'settings.mobile.syncNowBtn': '立即同步',
+  'settings.mobile.syncingBtn': '同步中...',
+  'settings.mobile.syncStatusSynced': '已同步 (rev #{rev})',
+  'settings.mobile.syncStatusIdle': '就绪',
+  'settings.mobile.syncStatusOffline': '离线模式（已载入本地缓存）',
+  'settings.mobile.syncStatusError': '同步失败：{msg}',
+  'settings.mobile.syncPending': '待同步 {count} 项',
+  'settings.mobile.syncLastAt': '上次同步：{time}',
+  'settings.mobile.syncNever': '尚未同步',
+  'settings.mobile.serverUrlLabel': '目标电脑服务地址（Android App 或自定义连接时填写）',
+  'settings.mobile.serverUrlPlaceholder':
+    '留空默认当前来源；例：http://192.168.1.8:3456 或 https://study.example.com',
+  'settings.mobile.serverUrlSave': '保存地址并同步',
+  'settings.mobile.serverUrlReset': '恢复默认',
+  'settings.mobile.serverUrlSaved': '服务地址已保存并触发同步',
+  'settings.mobile.serverUrlResetNotice': '已恢复为默认当前服务来源',
+  'settings.mobile.serverUrlInvalid': '请输入以 http:// 或 https:// 开头的完整地址，或留空恢复默认',
 
   // Settings: Local Tools, MCP & Diagnostics
   'settings.tools.title': '本地自定义工具库',

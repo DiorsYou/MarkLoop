@@ -3607,4 +3607,166 @@ code = compile("1 + 1", "<str>", "eval")
     expect(pdfMsgs).toContain('p1, p3');
     expect(pdfMsgs).toContain('Persisted Ink Annotations');
   });
+
+  it('supports Phase 3 bidirectional delta sync routes (/api/sync/snapshot, /changes, /push stroke-union & tombstones), Capacitor CORS preflight, and remote auth enforcement', async () => {
+    const app = createApp(store);
+    const plugin = store.listPlugins()[0];
+    const card = plugin.cards[0];
+
+    // 1. CORS preflight for Android Capacitor (capacitor://localhost)
+    const preflightRes = await app.request('/api/sync/push', {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'capacitor://localhost',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'content-type, x-markloop-token, authorization',
+      },
+    });
+    expect(preflightRes.status).toBe(204);
+    expect(preflightRes.headers.get('access-control-allow-origin')).toBe('capacitor://localhost');
+    const allowHeaders = (preflightRes.headers.get('access-control-allow-headers') || '').toLowerCase();
+    expect(allowHeaders).toContain('x-markloop-token');
+    expect(allowHeaders).toContain('authorization');
+
+    // 2. Initial snapshot
+    const snapRes = await app.request('/api/sync/snapshot');
+    expect(snapRes.status).toBe(200);
+    const snap = (await snapRes.json()) as {
+      serverRev: number;
+      plugins: Array<{ id: string }>;
+      stickies: Array<{ id: string }>;
+      annotations: Record<string, unknown>;
+    };
+    expect(snap.serverRev).toBeGreaterThanOrEqual(1);
+    expect(snap.plugins.length).toBeGreaterThanOrEqual(5);
+
+    // Invalid sinceRev returns 400 cleanly
+    const badSinceRes = await app.request('/api/sync/changes?sinceRev=-5');
+    expect(badSinceRes.status).toBe(400);
+
+    // 3. PC draws stroke-pc-1 on pdf:<card.id>:p1; iPad offline pushes stroke-ipad-1 to same page -> stroke-set union merge!
+    const targetKey = `pdf:${card.id}:p1`;
+    const pcStrokeTime = new Date(Date.now() - 2000).toISOString();
+    const ipadStrokeTime = new Date().toISOString();
+    store.saveAnnotationDoc(targetKey, [
+      {
+        id: 'stroke-pc-1',
+        tool: 'pen',
+        color: '#1E1D1B',
+        width: 4.5,
+        opacity: 1,
+        anchor: { kind: 'page', targetId: 'p-1', refWidth: 800 },
+        points: [
+          [0.1, 0.2, 0.5],
+          [0.3, 0.25, 0.6],
+        ],
+        createdAt: pcStrokeTime,
+      },
+    ]);
+    const revBeforePush = store.getSyncSnapshot().serverRev;
+
+    // Also create a sticky that the client will delete via sync tombstone
+    const doomedSticky = store.createSticky({
+      title: '待同步删除便签',
+      text: '验证 tombstone 传播',
+      accent: 'cream',
+    });
+
+    const pushRes = await app.request('/api/sync/push', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientId: 'ipad-air-pencil',
+        baseRev: revBeforePush,
+        annotations: [
+          {
+            targetKey,
+            updatedAt: ipadStrokeTime,
+            strokes: [
+              {
+                id: 'stroke-ipad-1',
+                tool: 'pencil',
+                color: '#C82829',
+                width: 2.5,
+                opacity: 0.82,
+                anchor: { kind: 'page', targetId: 'p-1', refWidth: 800 },
+                points: [
+                  [0.5, 0.4, 0.7],
+                  [0.7, 0.45, 0.8],
+                ],
+                createdAt: ipadStrokeTime,
+              },
+            ],
+          },
+        ],
+        deletions: [
+          {
+            kind: 'sticky',
+            id: doomedSticky.id,
+            deletedAt: new Date(Date.now() + 1000).toISOString(),
+          },
+        ],
+      }),
+    });
+    expect(pushRes.status).toBe(200);
+    const pushJson = (await pushRes.json()) as {
+      serverRev: number;
+      applied: { annotations: number; deletions: number };
+      mergedAnnotations: Record<string, { strokes: Array<{ id: string }> }>;
+    };
+    expect(pushJson.applied.annotations).toBe(1);
+    expect(pushJson.applied.deletions).toBe(1);
+    const mergedIds = pushJson.mergedAnnotations[targetKey].strokes.map((s) => s.id);
+    expect(mergedIds).toEqual(['stroke-pc-1', 'stroke-ipad-1']);
+
+    // 4. Incremental /api/sync/changes?sinceRev=... returns merged annotation + sticky tombstone
+    const deltaRes = await app.request(`/api/sync/changes?sinceRev=${revBeforePush}`);
+    expect(deltaRes.status).toBe(200);
+    const deltaJson = (await deltaRes.json()) as {
+      serverRev: number;
+      fullResyncRequired: boolean;
+      annotations: Record<string, { strokes: Array<{ id: string }> }>;
+      tombstones: Array<{ kind: string; id: string }>;
+    };
+    expect(deltaJson.fullResyncRequired).toBe(false);
+    expect(deltaJson.annotations[targetKey].strokes.map((s) => s.id)).toEqual([
+      'stroke-pc-1',
+      'stroke-ipad-1',
+    ]);
+    expect(
+      deltaJson.tombstones.some((t) => t.kind === 'sticky' && t.id === doomedSticky.id),
+    ).toBe(true);
+
+    // Invalid annotation key inside push rejected with 400
+    const badPushRes = await app.request('/api/sync/push', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        annotations: [{ targetKey: '../escape', updatedAt: ipadStrokeTime, strokes: [] }],
+      }),
+    });
+    expect(badPushRes.status).toBe(400);
+
+    // 5. Remote access auth enforcement on sync endpoints (401 without token, 200 with X-MarkLoop-Token)
+    const token = store.generateRemoteAccessToken();
+    store.updateSettings({
+      remoteAccess: { enabled: true, publicUrl: 'https://study.example.com', accessToken: token },
+    });
+
+    const remoteSyncDenied = await app.request('/api/sync/snapshot', {
+      headers: { 'CF-Connecting-IP': '203.0.113.9' },
+    });
+    expect(remoteSyncDenied.status).toBe(401);
+
+    const remoteSyncAllowed = await app.request('/api/sync/snapshot', {
+      headers: {
+        'CF-Connecting-IP': '203.0.113.9',
+        'X-MarkLoop-Token': token,
+      },
+    });
+    expect(remoteSyncAllowed.status).toBe(200);
+
+    const localSyncAllowed = await app.request('/api/sync/snapshot');
+    expect(localSyncAllowed.status).toBe(200);
+  });
 });

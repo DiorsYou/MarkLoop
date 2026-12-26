@@ -27,6 +27,8 @@ import type {
 } from '@learning-os/shared';
 import * as api from '../lib/api';
 import { isDesktopApp, setDesktopCloseBehavior } from '../lib/desktop';
+import * as offlineDb from '../lib/offlineDb';
+import { runFullOrDeltaSync } from '../lib/syncClient';
 import {
   applyLocaleToDom,
   getStoredLocale,
@@ -88,6 +90,24 @@ export interface CardInkAwarenessEntry {
   captureSnapshot?: () => Promise<string | null>;
   dirtyForVision: boolean;
 }
+
+export interface SyncState {
+  status: 'idle' | 'syncing' | 'offline' | 'error';
+  lastSyncedAt: string | null;
+  pendingCount: number;
+  serverRev: number;
+  offlineCached: boolean;
+  lastError?: string | null;
+}
+
+const INITIAL_SYNC_STATE: SyncState = {
+  status: 'idle',
+  lastSyncedAt: null,
+  pendingCount: 0,
+  serverRev: 0,
+  offlineCached: false,
+  lastError: null,
+};
 
 export const DEFAULT_UI_PREFERENCES: UIPreferences = {
   locale: 'zh-CN',
@@ -696,6 +716,7 @@ export interface OSStoreState {
   focusTimer: FocusTimerState | null;
   pendingAgentDraft: { text: string; seq: number } | null;
   pendingAgentAttachment: PendingAgentAttachment | null;
+  syncState: SyncState;
   xrayOpen: boolean;
   settingsOpen: boolean;
   settingsTab: SettingsTab;
@@ -703,6 +724,8 @@ export interface OSStoreState {
 
   bootstrap: () => Promise<void>;
   refreshVault: () => Promise<void>;
+  syncNow: () => Promise<void>;
+  refreshOutboxCount: () => Promise<void>;
   loadDemoWorkspace: () => Promise<void>;
   goHome: () => void;
   openPlugin: (pluginId: string, cardId?: string) => Promise<void>;
@@ -832,6 +855,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   focusTimer: null,
   pendingAgentDraft: null,
   pendingAgentAttachment: null,
+  syncState: INITIAL_SYNC_STATE,
   xrayOpen: false,
   settingsOpen: false,
   settingsTab: 'api',
@@ -840,6 +864,10 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   bootstrap: async () => {
     set({ loading: true, error: null });
     const bootLocale = getStoredLocale();
+    const [cachedPending, offlineSnap] = await Promise.all([
+      offlineDb.getOutboxCount().catch(() => 0),
+      offlineDb.loadOfflineSnapshot().catch(() => null),
+    ]);
     try {
       const [plugins, plans, stickies, settings, fetchedSkills, customToolsData, fetchedPrefs] =
         await Promise.all([
@@ -888,10 +916,13 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           .catch(() => getDefaultSkills(resolvedLocale));
       }
 
+      const sortedStickies = sortStickies(stickies);
+      const prevRev = offlineSnap?.serverRev ?? 0;
+
       set({
         plugins,
         plans,
-        stickies: sortStickies(stickies),
+        stickies: sortedStickies,
         settings,
         preferences,
         locale: resolvedLocale,
@@ -899,18 +930,142 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         customTools: customToolsData.tools,
         pendingToolProposals: customToolsData.proposals,
         theme,
+        syncState: {
+          status: 'idle',
+          lastSyncedAt: offlineSnap?.lastSyncedAt ?? new Date().toISOString(),
+          pendingCount: cachedPending,
+          serverRev: prevRev,
+          offlineCached: true,
+          lastError: null,
+        },
         loading: false,
         error: null,
       });
+
+      // Mirror online vault snapshot into IndexedDB in background & flush any queued offline edits
+      void offlineDb.saveOfflineSnapshot({
+        plugins,
+        plans,
+        stickies: sortedStickies,
+        chatsByCard: get().chatsByCard,
+        serverRev: prevRev,
+        lastSyncedAt: new Date().toISOString(),
+      });
+      if (cachedPending > 0 || !isDesktopApp()) {
+        void get().syncNow();
+      }
     } catch (err) {
+      if (
+        offlineSnap &&
+        (offlineSnap.plugins.length > 0 ||
+          offlineSnap.plans.length > 0 ||
+          offlineSnap.stickies.length > 0)
+      ) {
+        set({
+          plugins: offlineSnap.plugins,
+          plans: offlineSnap.plans,
+          stickies: sortStickies(offlineSnap.stickies),
+          chatsByCard: offlineSnap.chatsByCard,
+          syncState: {
+            status: 'offline',
+            lastSyncedAt: offlineSnap.lastSyncedAt,
+            pendingCount: cachedPending,
+            serverRev: offlineSnap.serverRev,
+            offlineCached: true,
+            lastError: null,
+          },
+          loading: false,
+          error: null,
+        });
+        return;
+      }
+
       set({
         loading: false,
+        syncState: {
+          ...get().syncState,
+          status: 'offline',
+          pendingCount: cachedPending,
+          lastError: err instanceof Error ? err.message : null,
+        },
         error:
           err instanceof Error
             ? err.message
             : tOs(bootLocale, 'store.errBootstrap'),
       });
     }
+  },
+
+  syncNow: async () => {
+    set((s) => ({
+      syncState: {
+        ...s.syncState,
+        status: 'syncing',
+        lastError: null,
+      },
+    }));
+
+    try {
+      const res = await runFullOrDeltaSync(() => {
+        const cur = get();
+        return {
+          plugins: cur.plugins,
+          plans: cur.plans,
+          stickies: cur.stickies,
+          chatsByCard: cur.chatsByCard,
+          serverRev: cur.syncState.serverRev,
+        };
+      });
+
+      set((s) => {
+        let nextCardId = s.activeCardId;
+        if (s.activePluginId) {
+          const plugin = res.plugins.find((p) => p.id === s.activePluginId);
+          if (plugin && (!nextCardId || !plugin.cards.some((c) => c.id === nextCardId))) {
+            nextCardId = plugin.cards[0]?.id ?? null;
+          }
+        }
+        return {
+          plugins: res.plugins,
+          plans: res.plans,
+          stickies: sortStickies(res.stickies),
+          chatsByCard: res.chatsByCard,
+          activeCardId: nextCardId,
+          syncState: {
+            status: 'idle',
+            lastSyncedAt: res.lastSyncedAt,
+            pendingCount: res.pendingCount,
+            serverRev: res.serverRev,
+            offlineCached: true,
+            lastError: null,
+          },
+        };
+      });
+    } catch (err) {
+      const pendingCount = await offlineDb.getOutboxCount().catch(() => get().syncState.pendingCount);
+      const isOffline = api.isLikelyNetworkError(err);
+      set((s) => ({
+        syncState: {
+          ...s.syncState,
+          status: isOffline ? 'offline' : 'error',
+          pendingCount,
+          lastError: err instanceof Error ? err.message : String(err),
+        },
+      }));
+    }
+  },
+
+  refreshOutboxCount: async () => {
+    const pendingCount = await offlineDb.getOutboxCount().catch(() => 0);
+    set((s) => ({
+      syncState: {
+        ...s.syncState,
+        pendingCount,
+        ...(pendingCount > 0 && typeof navigator !== 'undefined' && navigator.onLine === false
+          ? { status: 'offline' as const }
+          : {}),
+      },
+    }));
   },
 
   refreshVault: async () => {
@@ -1871,13 +2026,16 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   },
 
   updateCard: async (pluginId, cardId, patch) => {
+    const nowIso = new Date().toISOString();
     // Optimistic update for snappy highlight/edit UX
     set((s) => ({
       plugins: s.plugins.map((p) =>
         p.id === pluginId
           ? {
               ...p,
-              cards: p.cards.map((c) => (c.id === cardId ? { ...c, ...patch } : c)),
+              cards: p.cards.map((c) =>
+                c.id === cardId ? { ...c, ...patch, updatedAt: nowIso } : c,
+              ),
             }
           : p,
       ),
@@ -1896,6 +2054,38 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         ),
       }));
     } catch (err) {
+      if (api.isLikelyNetworkError(err)) {
+        const localCard = get()
+          .plugins.find((p) => p.id === pluginId)
+          ?.cards.find((c) => c.id === cardId);
+        if (localCard) {
+          const pendingCount = await offlineDb.enqueueOutboxItem({
+            key: `card:${cardId}`,
+            kind: 'card_upsert',
+            pluginId,
+            card: localCard,
+            updatedAt: nowIso,
+          });
+          const cur = get();
+          void offlineDb.saveOfflineSnapshot({
+            plugins: cur.plugins,
+            plans: cur.plans,
+            stickies: cur.stickies,
+            chatsByCard: cur.chatsByCard,
+            serverRev: cur.syncState.serverRev,
+            lastSyncedAt: cur.syncState.lastSyncedAt,
+          });
+          set((s) => ({
+            syncState: {
+              ...s.syncState,
+              status: 'offline',
+              pendingCount,
+              offlineCached: true,
+            },
+          }));
+          return;
+        }
+      }
       set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errUpdateCard') });
       await get().refreshVault();
     }
@@ -1946,6 +2136,64 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         ),
       }));
     } catch (err) {
+      if (api.isLikelyNetworkError(err)) {
+        const nowIso = new Date().toISOString();
+        const intervalDays = rating === 1 ? 0.5 : rating === 2 ? 1 : rating === 3 ? 3 : 7;
+        const nextDue = new Date(Date.now() + intervalDays * 86_400_000).toISOString();
+        let updatedLocal: KnowledgeCard | null = null;
+        set((s) => ({
+          plugins: s.plugins.map((p) =>
+            p.id === pluginId
+              ? {
+                  ...p,
+                  cards: p.cards.map((c) => {
+                    if (c.id !== cardId) return c;
+                    updatedLocal = {
+                      ...c,
+                      fsrs: {
+                        ...c.fsrs,
+                        reps: (c.fsrs?.reps ?? 0) + 1,
+                        lapses: rating === 1 ? (c.fsrs?.lapses ?? 0) + 1 : (c.fsrs?.lapses ?? 0),
+                        scheduledDays: Math.max(1, Math.round(intervalDays)),
+                        due: nextDue,
+                        lastReview: nowIso,
+                      },
+                      updatedAt: nowIso,
+                    };
+                    return updatedLocal;
+                  }),
+                }
+              : p,
+          ),
+        }));
+        if (updatedLocal) {
+          const pendingCount = await offlineDb.enqueueOutboxItem({
+            key: `card:${cardId}`,
+            kind: 'card_upsert',
+            pluginId,
+            card: updatedLocal,
+            updatedAt: nowIso,
+          });
+          const cur = get();
+          void offlineDb.saveOfflineSnapshot({
+            plugins: cur.plugins,
+            plans: cur.plans,
+            stickies: cur.stickies,
+            chatsByCard: cur.chatsByCard,
+            serverRev: cur.syncState.serverRev,
+            lastSyncedAt: cur.syncState.lastSyncedAt,
+          });
+          set((s) => ({
+            syncState: {
+              ...s.syncState,
+              status: 'offline',
+              pendingCount,
+              offlineCached: true,
+            },
+          }));
+          return;
+        }
+      }
       set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errReviewCard') });
     }
   },
@@ -2017,6 +2265,43 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       });
       set((s) => ({ plans: [created, ...s.plans] }));
     } catch (err) {
+      if (api.isLikelyNetworkError(err)) {
+        const nowIso = new Date().toISOString();
+        const localPlan: StudyPlanItem = {
+          id: `plan-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          text: trimmed,
+          done: false,
+          estimatedMinutes,
+          pluginId,
+          cardId,
+          createdAt: nowIso,
+        };
+        set((s) => ({ plans: [localPlan, ...s.plans] }));
+        const pendingCount = await offlineDb.enqueueOutboxItem({
+          key: `plan:${localPlan.id}`,
+          kind: 'plan_upsert',
+          plan: localPlan,
+          updatedAt: nowIso,
+        });
+        const cur = get();
+        void offlineDb.saveOfflineSnapshot({
+          plugins: cur.plugins,
+          plans: cur.plans,
+          stickies: cur.stickies,
+          chatsByCard: cur.chatsByCard,
+          serverRev: cur.syncState.serverRev,
+          lastSyncedAt: cur.syncState.lastSyncedAt,
+        });
+        set((s) => ({
+          syncState: {
+            ...s.syncState,
+            status: 'offline',
+            pendingCount,
+            offlineCached: true,
+          },
+        }));
+        return;
+      }
       set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errAddPlan') });
     }
   },
@@ -2025,9 +2310,10 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     const current = get().plans.find((p) => p.id === id);
     if (!current) return;
     const nextDone = !current.done;
+    const optimisticPlan: StudyPlanItem = { ...current, done: nextDone };
 
     set((s) => ({
-      plans: s.plans.map((p) => (p.id === id ? { ...p, done: nextDone } : p)),
+      plans: s.plans.map((p) => (p.id === id ? optimisticPlan : p)),
     }));
 
     try {
@@ -2036,6 +2322,33 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         plans: s.plans.map((p) => (p.id === id ? updated : p)),
       }));
     } catch (err) {
+      if (api.isLikelyNetworkError(err)) {
+        const nowIso = new Date().toISOString();
+        const pendingCount = await offlineDb.enqueueOutboxItem({
+          key: `plan:${id}`,
+          kind: 'plan_upsert',
+          plan: optimisticPlan,
+          updatedAt: nowIso,
+        });
+        const cur = get();
+        void offlineDb.saveOfflineSnapshot({
+          plugins: cur.plugins,
+          plans: cur.plans,
+          stickies: cur.stickies,
+          chatsByCard: cur.chatsByCard,
+          serverRev: cur.syncState.serverRev,
+          lastSyncedAt: cur.syncState.lastSyncedAt,
+        });
+        set((s) => ({
+          syncState: {
+            ...s.syncState,
+            status: 'offline',
+            pendingCount,
+            offlineCached: true,
+          },
+        }));
+        return;
+      }
       set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errTogglePlan') });
       await get().refreshVault();
     }
@@ -2046,22 +2359,89 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     try {
       await api.deletePlan(id);
     } catch (err) {
+      if (api.isLikelyNetworkError(err)) {
+        const nowIso = new Date().toISOString();
+        const pendingCount = await offlineDb.enqueueOutboxItem({
+          key: `plan:${id}`,
+          kind: 'plan_delete',
+          id,
+          deletedAt: nowIso,
+        });
+        const cur = get();
+        void offlineDb.saveOfflineSnapshot({
+          plugins: cur.plugins,
+          plans: cur.plans,
+          stickies: cur.stickies,
+          chatsByCard: cur.chatsByCard,
+          serverRev: cur.syncState.serverRev,
+          lastSyncedAt: cur.syncState.lastSyncedAt,
+        });
+        set((s) => ({
+          syncState: {
+            ...s.syncState,
+            status: 'offline',
+            pendingCount,
+            offlineCached: true,
+          },
+        }));
+        return;
+      }
       set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errDeletePlan') });
       await get().refreshVault();
     }
   },
 
   addSticky: async (title, text, accent = 'cream', pluginId, cardId) => {
+    const cleanTitle = title.trim() || tOs(get().locale, 'store.stickyDefaultFallback');
+    const cleanText = text.trim();
     try {
       const created = await api.createSticky({
-        title: title.trim() || tOs(get().locale, 'store.stickyDefaultFallback'),
-        text: text.trim(),
+        title: cleanTitle,
+        text: cleanText,
         accent,
         pluginId,
         cardId,
       });
       set((s) => ({ stickies: sortStickies([created, ...s.stickies]) }));
     } catch (err) {
+      if (api.isLikelyNetworkError(err)) {
+        const nowIso = new Date().toISOString();
+        const localSticky: StickyNote = {
+          id: `sticky-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          title: cleanTitle,
+          text: cleanText,
+          accent,
+          pluginId,
+          cardId,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        set((s) => ({ stickies: sortStickies([localSticky, ...s.stickies]) }));
+        const pendingCount = await offlineDb.enqueueOutboxItem({
+          key: `sticky:${localSticky.id}`,
+          kind: 'sticky_upsert',
+          sticky: localSticky,
+          updatedAt: nowIso,
+        });
+        const cur = get();
+        void offlineDb.saveOfflineSnapshot({
+          plugins: cur.plugins,
+          plans: cur.plans,
+          stickies: cur.stickies,
+          chatsByCard: cur.chatsByCard,
+          serverRev: cur.syncState.serverRev,
+          lastSyncedAt: cur.syncState.lastSyncedAt,
+        });
+        set((s) => ({
+          syncState: {
+            ...s.syncState,
+            status: 'offline',
+            pendingCount,
+            offlineCached: true,
+          },
+        }));
+        return;
+      }
       set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errAddSticky') });
     }
   },
@@ -2079,6 +2459,35 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         stickies: sortStickies(s.stickies.map((st) => (st.id === id ? updated : st))),
       }));
     } catch (err) {
+      if (api.isLikelyNetworkError(err)) {
+        const localSticky = get().stickies.find((st) => st.id === id);
+        if (localSticky) {
+          const pendingCount = await offlineDb.enqueueOutboxItem({
+            key: `sticky:${id}`,
+            kind: 'sticky_upsert',
+            sticky: localSticky,
+            updatedAt: nowIso,
+          });
+          const cur = get();
+          void offlineDb.saveOfflineSnapshot({
+            plugins: cur.plugins,
+            plans: cur.plans,
+            stickies: cur.stickies,
+            chatsByCard: cur.chatsByCard,
+            serverRev: cur.syncState.serverRev,
+            lastSyncedAt: cur.syncState.lastSyncedAt,
+          });
+          set((s) => ({
+            syncState: {
+              ...s.syncState,
+              status: 'offline',
+              pendingCount,
+              offlineCached: true,
+            },
+          }));
+          return;
+        }
+      }
       set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errUpdateSticky') });
       await get().refreshVault();
     }
@@ -2089,6 +2498,33 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     try {
       await api.deleteSticky(id);
     } catch (err) {
+      if (api.isLikelyNetworkError(err)) {
+        const nowIso = new Date().toISOString();
+        const pendingCount = await offlineDb.enqueueOutboxItem({
+          key: `sticky:${id}`,
+          kind: 'sticky_delete',
+          id,
+          deletedAt: nowIso,
+        });
+        const cur = get();
+        void offlineDb.saveOfflineSnapshot({
+          plugins: cur.plugins,
+          plans: cur.plans,
+          stickies: cur.stickies,
+          chatsByCard: cur.chatsByCard,
+          serverRev: cur.syncState.serverRev,
+          lastSyncedAt: cur.syncState.lastSyncedAt,
+        });
+        set((s) => ({
+          syncState: {
+            ...s.syncState,
+            status: 'offline',
+            pendingCount,
+            offlineCached: true,
+          },
+        }));
+        return;
+      }
       set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errDeleteSticky') });
       await get().refreshVault();
     }

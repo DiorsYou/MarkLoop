@@ -23,6 +23,7 @@ import {
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Tablet,
   Trash2,
   Unlock,
   Wifi,
@@ -194,12 +195,15 @@ export function SettingsModal() {
   const settingsTab = useOSStore((s) => s.settingsTab);
   const settings = useOSStore((s) => s.settings);
   const preferences = useOSStore((s) => s.preferences);
+  const syncState = useOSStore((s) => s.syncState);
   const customTools = useOSStore((s) => s.customTools);
   const setSettingsOpen = useOSStore((s) => s.setSettingsOpen);
   const setSettingsTab = useOSStore((s) => s.setSettingsTab);
   const saveSettings = useOSStore((s) => s.saveSettings);
   const updatePreferences = useOSStore((s) => s.updatePreferences);
   const resetPreferences = useOSStore((s) => s.resetPreferences);
+  const bootstrap = useOSStore((s) => s.bootstrap);
+  const syncNow = useOSStore((s) => s.syncNow);
   const goHome = useOSStore((s) => s.goHome);
   const runOSCommand = useOSStore((s) => s.runOSCommand);
   const refreshCustomTools = useOSStore((s) => s.refreshCustomTools);
@@ -255,6 +259,8 @@ export function SettingsModal() {
   const [generatingToken, setGeneratingToken] = useState(false);
   const [freshGeneratedToken, setFreshGeneratedToken] = useState<string | null>(null);
   const [remoteNotice, setRemoteNotice] = useState<string | null>(null);
+  const [serverUrlDraft, setServerUrlDraft] = useState(() => api.getStoredServerBaseUrl());
+  const [serverUrlNotice, setServerUrlNotice] = useState<string | null>(null);
   const [confirmDeleteToolId, setConfirmDeleteToolId] = useState<string | null>(null);
 
   // Reading appearance live draft (debounced server persistence on slider drag)
@@ -323,6 +329,8 @@ export function SettingsModal() {
     setPermissionGate(settings.permissionGateEnabled);
     setSaveNotice(null);
     setRemoteNotice(null);
+    setServerUrlDraft(api.getStoredServerBaseUrl());
+    setServerUrlNotice(null);
     setFreshGeneratedToken(null);
     setTestResults({});
     setConfirmDeleteToolId(null);
@@ -725,6 +733,35 @@ export function SettingsModal() {
     } finally {
       setGeneratingToken(false);
     }
+  };
+
+  const handleSaveServerUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = serverUrlDraft.trim();
+    if (!raw) {
+      api.setStoredServerBaseUrl(null);
+      setServerUrlDraft('');
+      setServerUrlNotice(t('settings.mobile.serverUrlResetNotice'));
+      await bootstrap();
+      return;
+    }
+    const normalized = api.normalizeServerBaseUrl(raw);
+    if (!normalized) {
+      setServerUrlNotice(t('settings.mobile.serverUrlInvalid'));
+      return;
+    }
+    api.setStoredServerBaseUrl(normalized);
+    setServerUrlDraft(normalized);
+    setServerUrlNotice(t('settings.mobile.serverUrlSaved'));
+    await bootstrap();
+    await syncNow();
+  };
+
+  const handleResetServerUrl = async () => {
+    api.setStoredServerBaseUrl(null);
+    setServerUrlDraft('');
+    setServerUrlNotice(t('settings.mobile.serverUrlResetNotice'));
+    await bootstrap();
   };
 
   const handleTest = async (role: RoleKey) => {
@@ -1991,6 +2028,118 @@ export function SettingsModal() {
                       >
                         {saving ? t('common.saving') : t('settings.mobile.saveBtn')}
                       </button>
+                    </div>
+                  </form>
+
+                  {/* iPad Fullscreen PWA & Apple Pencil Guide */}
+                  <div className="rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-surface)] p-3 space-y-1">
+                    <h4 className="text-xs font-black flex items-center gap-1.5">
+                      <Tablet className="w-4 h-4 shrink-0" />
+                      <span>{t('settings.mobile.ipadTitle')}</span>
+                    </h4>
+                    <p className="text-[11px] font-bold leading-relaxed text-[var(--ink-soft)]">
+                      {t('settings.mobile.ipadDesc')}
+                    </p>
+                  </div>
+
+                  {/* Cross-Device Target Server URL & Offline Delta Sync Panel */}
+                  <form
+                    onSubmit={handleSaveServerUrl}
+                    className="rounded-xl border-2 border-[var(--ink)] fill-mint p-3 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <h4 className="text-sm font-black flex items-center gap-1.5">
+                          <RefreshCw
+                            className={`w-4 h-4 shrink-0 ${
+                              syncState.status === 'syncing' ? 'animate-spin' : ''
+                            }`}
+                          />
+                          <span>{t('settings.mobile.syncTitle')}</span>
+                        </h4>
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-[var(--ink-soft)]">
+                          <span>
+                            {syncState.status === 'offline'
+                              ? t('settings.mobile.syncStatusOffline')
+                              : syncState.status === 'error'
+                                ? t('settings.mobile.syncStatusError', {
+                                    msg: syncState.lastError ?? '',
+                                  })
+                                : syncState.serverRev > 0
+                                  ? t('settings.mobile.syncStatusSynced', {
+                                      rev: syncState.serverRev,
+                                    })
+                                  : t('settings.mobile.syncStatusIdle')}
+                          </span>
+                          <span>·</span>
+                          <span>
+                            {t('settings.mobile.syncPending', {
+                              count: syncState.pendingCount,
+                            })}
+                          </span>
+                          <span>·</span>
+                          <span>
+                            {syncState.lastSyncedAt
+                              ? t('settings.mobile.syncLastAt', {
+                                  time: new Date(syncState.lastSyncedAt).toLocaleTimeString(),
+                                })
+                              : t('settings.mobile.syncNever')}
+                          </span>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={syncState.status === 'syncing'}
+                        onClick={() => void syncNow()}
+                        className="ink-btn fill-cream px-2.5 py-1 text-xs shrink-0"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${
+                            syncState.status === 'syncing' ? 'animate-spin' : ''
+                          }`}
+                        />
+                        <span>
+                          {syncState.status === 'syncing'
+                            ? t('settings.mobile.syncingBtn')
+                            : t('settings.mobile.syncNowBtn')}
+                        </span>
+                      </button>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-black">
+                        {t('settings.mobile.serverUrlLabel')}
+                      </label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={serverUrlDraft}
+                          onChange={(e) => setServerUrlDraft(e.target.value)}
+                          placeholder={t('settings.mobile.serverUrlPlaceholder')}
+                          className="ink-input flex-1 min-w-[200px] px-2.5 py-1.5 text-xs"
+                        />
+                        <button
+                          type="submit"
+                          className="ink-btn fill-sky px-2.5 py-1.5 text-xs shrink-0"
+                        >
+                          {t('settings.mobile.serverUrlSave')}
+                        </button>
+                        {serverUrlDraft && (
+                          <button
+                            type="button"
+                            onClick={() => void handleResetServerUrl()}
+                            className="ink-btn bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs shrink-0"
+                          >
+                            {t('settings.mobile.serverUrlReset')}
+                          </button>
+                        )}
+                      </div>
+                      {serverUrlNotice && (
+                        <p className="text-[11px] font-black text-[var(--ink)]">
+                          {serverUrlNotice}
+                        </p>
+                      )}
                     </div>
                   </form>
                 </div>

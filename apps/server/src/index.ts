@@ -28,6 +28,7 @@ import type {
   OSCommandRequest,
   PluginIconKind,
   StickyNote,
+  SyncPushRequest,
   UIPreferences,
 } from '@learning-os/shared';
 import { createVaultStore, vaultStore, type VaultStore } from './vault/store.js';
@@ -497,6 +498,47 @@ const saveAnnotationSchema = z.object({
   strokes: z.array(inkStrokeSchema).max(2000),
 });
 
+const syncEntityKindEnum = z.enum([
+  'plugin',
+  'card',
+  'plan',
+  'sticky',
+  'chat',
+  'annotation',
+]);
+
+const syncAnnotationDocSchema = z.object({
+  targetKey: z
+    .string()
+    .min(1)
+    .max(160)
+    .refine(isValidAnnotationKey, 'Invalid annotation targetKey'),
+  strokes: z.array(inkStrokeSchema).max(2000),
+  updatedAt: z.string(),
+});
+
+const syncPushSchema = z.object({
+  clientId: z.string().max(120).optional(),
+  baseRev: z.number().int().min(0).optional(),
+  plugins: z.array(z.record(z.unknown())).max(200).optional(),
+  cards: z.array(z.record(z.unknown())).max(1000).optional(),
+  plans: z.array(z.record(z.unknown())).max(1000).optional(),
+  stickies: z.array(z.record(z.unknown())).max(1000).optional(),
+  chatsByCard: z.record(z.array(z.record(z.unknown())).max(2000)).optional(),
+  annotations: z.array(syncAnnotationDocSchema).max(500).optional(),
+  deletions: z
+    .array(
+      z.object({
+        kind: syncEntityKindEnum,
+        id: z.string().min(1).max(200),
+        pluginId: z.string().min(1).max(120).optional(),
+        deletedAt: z.string().min(1).max(64),
+      }),
+    )
+    .max(1000)
+    .optional(),
+});
+
 export interface CreateAppOptions {
   webDistDir?: string | null;
   port?: number;
@@ -508,7 +550,23 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
   const webDistDir = resolveWebDistDir(options.webDistDir);
   const mcpManager = options.mcpManager ?? defaultMcpClientManager;
 
-  app.use('*', cors());
+  app.use(
+    '*',
+    cors({
+      origin: (origin) => origin || '*',
+      allowMethods: ['GET', 'HEAD', 'PUT', 'POST', 'DELETE', 'PATCH', 'OPTIONS'],
+      allowHeaders: [
+        'Content-Type',
+        'Authorization',
+        'X-MarkLoop-Token',
+        'Range',
+        'Accept',
+        'Cache-Control',
+      ],
+      exposeHeaders: ['Content-Length', 'Content-Range', 'Accept-Ranges'],
+      maxAge: 86400,
+    }),
+  );
 
   // Cloudflare Tunnel / Remote Access Token Auth Middleware
   // Local loopback passes freely; remote/proxied `/api/*` requests require Bearer or X-MarkLoop-Token
@@ -1126,6 +1184,43 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
   app.get('/api/search', (c) => {
     const q = c.req.query('q') ?? '';
     return c.json(store.searchCards(q));
+  });
+
+  // Bidirectional Multi-Device Delta Sync (inherits Remote Access Auth middleware)
+  app.get('/api/sync/snapshot', (c) => {
+    return c.json(store.getSyncSnapshot());
+  });
+
+  app.get('/api/sync/changes', (c) => {
+    const rawSince = c.req.query('sinceRev');
+    let sinceRev = 0;
+    if (rawSince !== undefined && rawSince.trim() !== '') {
+      if (!/^\d+$/.test(rawSince.trim())) {
+        return c.json({ error: 'sinceRev must be a non-negative integer' }, 400);
+      }
+      sinceRev = Number(rawSince.trim());
+    }
+    return c.json(store.getSyncChanges(sinceRev));
+  });
+
+  app.post('/api/sync/push', async (c) => {
+    let raw: unknown;
+    try {
+      raw = await c.req.json();
+    } catch {
+      return c.json({ error: 'Invalid JSON body' }, 400);
+    }
+    const parsed = syncPushSchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid sync push payload', issues: parsed.error.issues }, 400);
+    }
+    try {
+      const result = store.applySyncPush(parsed.data as unknown as SyncPushRequest);
+      return c.json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to apply sync push';
+      return c.json({ error: message }, 400);
+    }
   });
 
   // Vector Ink Annotations (vault/annotations/)

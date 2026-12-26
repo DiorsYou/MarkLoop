@@ -545,3 +545,70 @@ export interface DiagnosticsBundle {
     repoRoot?: string;
   };
 }
+
+export type SyncEntityKind = 'plugin' | 'card' | 'plan' | 'sticky' | 'chat' | 'annotation';
+
+export interface SyncTombstone {
+  kind: SyncEntityKind;
+  id: string;
+  pluginId?: string;
+  deletedAt: string;
+  rev: number;
+}
+
+export interface SyncSnapshotResponse {
+  serverRev: number;
+  generatedAt: string;
+  plugins: KnowledgePluginWithCards[];
+  plans: StudyPlanItem[];
+  stickies: StickyNote[];
+  chatsByCard: Record<string, ChatMessage[]>;
+  annotations: Record<string, InkAnnotationDoc>;
+}
+
+export interface SyncChangesResponse {
+  serverRev: number;
+  sinceRev: number;
+  fullResyncRequired: boolean;
+  plugins: KnowledgePluginManifest[];
+  cards: KnowledgeCard[];
+  plans: StudyPlanItem[];
+  stickies: StickyNote[];
+  chatsByCard: Record<string, ChatMessage[]>;
+  annotations: Record<string, InkAnnotationDoc>;
+  tombstones: SyncTombstone[];
+}
+
+export interface SyncPushDeletion {
+  kind: SyncEntityKind;
+  id: string;
+  pluginId?: string;
+  deletedAt: string;
+}
+
+export interface SyncPushRequest {
+  clientId?: string;
+  baseRev?: number;
+  plugins?: KnowledgePluginManifest[];
+  cards?: KnowledgeCard[];
+  plans?: StudyPlanItem[];
+  stickies?: StickyNote[];
+  chatsByCard?: Record<string, ChatMessage[]>;
+  annotations?: InkAnnotationDoc[];
+  deletions?: SyncPushDeletion[];
+}
+
+export interface SyncPushResponse {
+  serverRev: number;
+  applied: {
+    plugins: number;
+    cards: number;
+    plans: number;
+    stickies: number;
+    chats: number;
+    annotations: number;
+    deletions: number;
+  };
+  skippedStale: number;
+  mergedAnnotations: Record<string, InkAnnotationDoc>;
+}
