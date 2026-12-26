@@ -263,7 +263,7 @@ function summarizeWidgetStorage(
   };
 }
 
-function buildSandboxedHtml(
+export function buildSandboxedHtml(
   rawHtml: string,
   cardId: string,
   initialStorage: Record<string, string>
@@ -444,8 +444,9 @@ function buildSandboxedHtml(
             : null;
         if (!anchor) return;
         var rawHref = anchor.getAttribute('href') || '';
-        var resolvedHref = anchor.href || rawHref;
-        if (!/^https?:\/\//i.test(resolvedHref)) return;
+        var resolvedHref = String(anchor.href || rawHref || '').trim();
+        var lowerHref = resolvedHref.toLowerCase();
+        if (lowerHref.indexOf('http://') !== 0 && lowerHref.indexOf('https://') !== 0) return;
         ev.preventDefault();
         ev.stopPropagation();
         window.parent.postMessage(
