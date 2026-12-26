@@ -136,6 +136,13 @@ Summarize the 3 most common edge-case pitfalls from the current card and my high
 
 MarkLoop started from a simple everyday goal: keeping everything you want to learn in one local place instead of bouncing between readers, note apps, and chat tabs. When something new catches your interest, you can treat it as a controllable study Harness—asking AI to organize topics into your library, grow new interactive cards and reusable tools as needed, and help whenever you get stuck—or skip AI completely and just use it offline as a clean local study notebook. It is a living desk built side-by-side by a human and **Gemini Neon**, continuously evolving as we study with it—MIT open-source and ready for you to adapt to your own workflow.
 
+## Notice & Disclaimer
+
+- **Local Open-Source Tool & Test Builds**: MarkLoop runs without any official cloud server and collects no user data. Prebuilt packages on GitHub Releases (including debug-signed Android APKs) are provided **AS IS** for personal study and testing (Android's "unknown source" prompt when installing an APK outside an app store is expected).
+- **BYOK & Content Responsibility**: Model API keys, linked local files, imported webpages, and third-party MCP servers are configured by the user, who remains responsible for applicable copyright and compliance obligations. AI responses can be inaccurate—please verify important facts independently.
+- **Local Tools & Remote Access Security**: Always review the source code of any AI-drafted Python tool before approving it. If you expose your local server beyond your LAN, use a strong remote access password and HTTPS.
+- **Limitation of Liability**: This software is a personal study aid and does not provide legal, medical, financial, or other professional advice. The authors are not liable for any direct or indirect damages arising from its use or misconfiguration.
+
 ## License
 
 MIT
