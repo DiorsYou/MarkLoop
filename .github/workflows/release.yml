@@ -3,8 +3,6 @@ name: Build & Release (Windows + Android)
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
     tags:
       - 'v*'
 
@@ -104,6 +102,7 @@ jobs:
         with:
           name: MarkLoop-Android-APK
           path: apps/mobile/MarkLoop-Android.apk
+          retention-days: 1
           if-no-files-found: error
 
   build-windows:
@@ -157,6 +156,7 @@ jobs:
           path: |
             apps/desktop/release/MarkLoop-Windows-Setup.exe
             apps/desktop/release/MarkLoop-Windows-Portable.zip
+          retention-days: 1
           if-no-files-found: error
 
   publish-release:
