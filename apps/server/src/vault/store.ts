@@ -3474,7 +3474,7 @@ export class VaultStore {
     const current = this.getSettings();
     this.updateSettings({
       remoteAccess: {
-        enabled: current.remoteAccess?.enabled ?? false,
+        enabled: true,
         publicUrl: current.remoteAccess?.publicUrl ?? '',
         accessToken: token,
       },

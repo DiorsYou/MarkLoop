@@ -28,7 +28,7 @@ MarkLoop (圈圈划划) is a local-first study workspace with built-in Chinese /
 - `apps/web/src/locales/` & `apps/web/src/lib/i18n.ts`: Decoupled typed Chinese / English i18n dictionaries (`os` and `workbench` scopes).
 - `apps/web/src/components/workbench/renderers.ts`: Card renderer registry (`markdown`, `pdf-reader`, `interactive-html`, `video-companion`).
 - `apps/desktop/main.cjs`, `preload.cjs`, `sticky-preload.cjs`: Electron desktop shell with in-process server, system tray, close interception, native pickers, window capture, portable data mode, and floating stickies.
-- `apps/mobile/capacitor.config.ts` & `.github/workflows/android-apk.yml`: Capacitor Android wrapper and CI workflow producing `MarkLoop-Android.apk`.
+- `apps/mobile/capacitor.config.json` & `.github/workflows/android-apk.yml`: Capacitor Android wrapper and CI workflow producing `MarkLoop-Android.apk`.
 
 ## Common Commands
 - `npm install` — Install workspace dependencies

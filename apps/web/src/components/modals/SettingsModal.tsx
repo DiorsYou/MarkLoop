@@ -331,10 +331,15 @@ export function SettingsModal() {
     setRemoteNotice(null);
     setServerUrlDraft(api.getStoredServerBaseUrl());
     setServerUrlNotice(null);
-    setFreshGeneratedToken(null);
     setTestResults({});
     setConfirmDeleteToolId(null);
   }, [settingsOpen, settings]);
+
+  useEffect(() => {
+    if (!settingsOpen) {
+      setFreshGeneratedToken(null);
+    }
+  }, [settingsOpen]);
 
   useEffect(() => {
     if (!settingsOpen) return;
@@ -716,12 +721,12 @@ export function SettingsModal() {
     setRemoteNotice(null);
     try {
       const res = await api.generateRemoteToken();
+      const updated = res.settings ?? (await api.fetchSettings());
+      useOSStore.setState({ settings: updated });
       if (res.token) {
         setFreshGeneratedToken(res.token);
         setRemoteAccess((prev) => ({ ...prev, enabled: true, accessToken: '' }));
       }
-      const updated = await api.fetchSettings();
-      useOSStore.setState({ settings: updated });
       await loadNetwork();
       setRemoteNotice(t('settings.mobile.genPwdSuccess'));
     } catch (err) {

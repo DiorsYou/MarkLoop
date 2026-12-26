@@ -753,12 +753,16 @@ describe('VaultStore', () => {
     expect(store.getSettings().transcription?.apiKey).toBe('sk-whisper-secret-4321');
     expect(store.getSettings().remoteAccess?.accessToken).toBe('tok-manual-secret-9999');
 
-    // generateRemoteAccessToken creates a base64url token, persists it, and masks it publicly
+    // generateRemoteAccessToken creates a base64url token, auto-enables remoteAccess, persists it, and masks it publicly
+    store.updateSettings({ remoteAccess: { enabled: false } });
+    expect(store.getSettings().remoteAccess?.enabled).toBe(false);
     const generatedToken = store.generateRemoteAccessToken();
     expect(generatedToken).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(store.getSettings().remoteAccess?.enabled).toBe(true);
     expect(store.getSettings().remoteAccess?.accessToken).toBe(generatedToken);
     expect(store.getSettings().remoteAccess?.publicUrl).toBe('https://study.example.com');
     const pub3 = store.getPublicSettings();
+    expect(pub3.remoteAccess?.enabled).toBe(true);
     expect(pub3.remoteAccess?.hasAccessToken).toBe(true);
     expect(JSON.stringify(pub3)).not.toContain(generatedToken);
 
@@ -1372,7 +1376,7 @@ describe('VaultStore', () => {
     ]);
 
     // Deleting annotation creates tombstone that blocks older stale annotation push
-    const annDelAt = '2026-12-26T12:00:00.000Z';
+    const annDelAt = new Date(Date.now() + 180_000).toISOString();
     const annDelRes = store.applySyncPush({
       deletions: [{ kind: 'annotation', id: pageKey, deletedAt: annDelAt }],
     });
@@ -1384,7 +1388,7 @@ describe('VaultStore', () => {
         {
           targetKey: pageKey,
           strokes: [pcStroke],
-          updatedAt: '2026-12-26T11:00:00.000Z',
+          updatedAt: new Date(Date.now() + 120_000).toISOString(),
         },
       ],
     });
