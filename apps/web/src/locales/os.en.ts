@@ -661,6 +661,11 @@ export const osEn: OsMessages = {
   'store.skill.card.desc': 'Turn the current topic or @sources into a structured Markdown card',
   'store.skill.card.prompt':
     'Distill the core concept or @mentioned sources into 1 structured Markdown card with ==highlighted== key takeaways, and call create_card to save it into the active library.',
+  'store.skill.lab.name': 'Build Interactive Lab',
+  'store.skill.lab.desc':
+    'Freely design an offline sketch-style interactive lab (simulator, visualizer, debugger, or drill)',
+  'store.skill.lab.prompt':
+    'Design the most illuminating offline single-file HTML interactive lab for the current card, topic, or @sources (such as a step-by-step simulator, SVG/Canvas visualizer, fault-diagnosis lab, execution tracer, or interactive drill) using MarkLoop sketch tokens (#FAF6EC/#FFFDF7/#1E1D1B + soft pastels, 2px ink border & 3px offset shadow, zero external CDNs, localStorage + window.LearningBridge?.reportState), and call create_card(renderKind: "interactive-html") in the active library.',
   'store.skill.plan.name': 'Add Study Plan',
   'store.skill.plan.desc': 'Create 1–3 focused 5–15 min tasks in today’s study checklist',
   'store.skill.plan.prompt':

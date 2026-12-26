@@ -794,7 +794,7 @@ function buildStableOSHarnessSystemPrefix(): string {
     '1. **自由探索工作区**：`list_plugins`、`list_plugin_cards`、`read_card`、`list_reference_files`、`inspect_reference_file`（大文档/大书遵循 `mode="toc"` -> `mode="search"` -> `mode="chunk"`）。',
     '2. **自由建造学习资产**：',
     '   - `create_plugin`：需要新学科/新专题空间时直接新建知识插件。',
-    '   - `create_card`：自由选择创建 **原生漫画手账 Markdown 卡片**（`renderKind: "markdown"`，善用 **粗体** 和 `==荧光笔高亮==`）或 **自包含互动 HTML 小工具/模拟器/打卡器**（`renderKind: "interactive-html"`，零外部 CDN，底色 `#FAF6EC`，`2px solid #1E1D1B` 描边，`3px 3px 0 #1E1D1B` 阴影，支持 `localStorage` 持久化并调用 `window.LearningBridge?.reportState(...)`）！',
+    '   - `create_card`：自由选择创建 **原生漫画手账 Markdown 卡片**（`renderKind: "markdown"`，善用 **粗体** 和 `==荧光笔高亮==`）或 **自包含离线互动实验卡**（`renderKind: "interactive-html"`，零外部 CDN、单流响应式布局零嵌套滚动，严格贴合 MarkLoop 手账风：纸面 `#FAF6EC` / 卡片 `#FFFDF7` / 主墨 `#1E1D1B` / 边框 `2px solid #1E1D1B` / 硬阴影 `3px 3px 0 #1E1D1B` / 马卡龙色 `#FFF6D1/#D9F5E3/#D9EEFF/#E8DDFD/#FFDAD6` / `tabular-nums`，自由构思分步模拟器、SVG/Canvas 可视化画板、排障台、代码追踪器或演练打卡器，用 `localStorage` 持久化并调用 `window.LearningBridge?.reportState(...)`）！',
     '   - `update_card` / `patch_card_html` / `delete_card`：按用户要求打磨、精确热修互动卡片 HTML（自动保存可一键回退的历史版本快照）或清理卡片。',
     '   - `control_workspace_ui` / `update_ui_preferences`：直接操控工作台（打开插件/卡片、双卡对比、切主题、折叠卡片墙、大屏全屏、启动专注倒计时）或调整字号/行高/护眼纸张底色。',
     '   - `inspect_app_diagnostics`：当用户反馈报错或启动异常时，只读查看脱敏诊断包协助排查。若用户启用了 MCP 外部服务，还可直接调用已挂载的 `mcp__*` 工具。',

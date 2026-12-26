@@ -44,6 +44,8 @@ import {
   createHarnessTools,
 } from '../src/harness/tools.js';
 import {
+  MARKLOOP_INTERACTIVE_LAB_SPEC,
+  MARKLOOP_INTERACTIVE_LAB_SPEC_EN,
   SkillRegistry,
   createDefaultSkillRegistry,
 } from '../src/harness/skills.js';
@@ -3989,5 +3991,108 @@ code = compile("1 + 1", "<str>", "eval")
     expect(resumedOs.session.id).toBe(firstOsSessionId);
     expect(resumedOs.messages).toHaveLength(4);
     expect(resumedOs.messages[0].content).toBe('帮我安排今天 30 分钟复习重点');
+  });
+
+  it('exposes MarkLoop interactive lab design tokens, /lab built-in skill (zh-CN & en), and enriched create_card / patch_card_html tool specs', async () => {
+    const app = createApp(store);
+    const plugin = store.listPlugins()[0];
+
+    // 1. Single-source-of-truth MarkLoop sketch design specs (zh-CN & en)
+    for (const token of [
+      '#FAF6EC',
+      '#FFFDF7',
+      '#1E1D1B',
+      '#5A5448',
+      '#FFF6D1',
+      '#D9F5E3',
+      '#D9EEFF',
+      '#E8DDFD',
+      '#FFDAD6',
+      '3px 3px 0 #1E1D1B',
+      'tabular-nums',
+      'localStorage',
+      'LearningBridge',
+    ]) {
+      expect(MARKLOOP_INTERACTIVE_LAB_SPEC).toContain(token);
+      expect(MARKLOOP_INTERACTIVE_LAB_SPEC_EN).toContain(token);
+    }
+    expect(/[\u4e00-\u9fa5]/.test(MARKLOOP_INTERACTIVE_LAB_SPEC_EN)).toBe(false);
+
+    // 2. /lab built-in skill appears right after /card in both zh-CN and en
+    const zhSkills = (await (await app.request('/api/skills')).json()) as Array<{
+      id: string;
+      command: string;
+      name: string;
+      description: string;
+      category: string;
+      promptTemplate: string;
+    }>;
+    const enSkills = (await (await app.request('/api/skills?locale=en')).json()) as Array<{
+      id: string;
+      command: string;
+      name: string;
+      description: string;
+      category: string;
+      promptTemplate: string;
+    }>;
+
+    const zhCardIdx = zhSkills.findIndex((s) => s.command === '/card');
+    const zhLabIdx = zhSkills.findIndex((s) => s.command === '/lab');
+    expect(zhCardIdx).toBeGreaterThanOrEqual(0);
+    expect(zhLabIdx).toBe(zhCardIdx + 1);
+    expect(zhSkills[zhLabIdx]).toMatchObject({
+      id: 'skill-lab',
+      command: '/lab',
+      name: '做互动实验卡',
+      category: 'create',
+    });
+    expect(zhSkills[zhLabIdx].promptTemplate).toContain('#FAF6EC');
+    expect(zhSkills[zhLabIdx].promptTemplate).toContain('interactive-html');
+    expect(zhSkills[zhLabIdx].promptTemplate).toContain('LearningBridge');
+
+    const enCardIdx = enSkills.findIndex((s) => s.command === '/card');
+    const enLabIdx = enSkills.findIndex((s) => s.command === '/lab');
+    expect(enLabIdx).toBe(enCardIdx + 1);
+    expect(enSkills[enLabIdx]).toMatchObject({
+      id: 'skill-lab',
+      command: '/lab',
+      name: 'Build Interactive Lab',
+      category: 'create',
+    });
+    expect(enSkills[enLabIdx].promptTemplate).toContain('#FAF6EC');
+    expect(enSkills[enLabIdx].promptTemplate).toContain('LearningBridge');
+    expect(/[\u4e00-\u9fa5]/.test(enSkills[enLabIdx].name)).toBe(false);
+    expect(/[\u4e00-\u9fa5]/.test(enSkills[enLabIdx].description)).toBe(false);
+    expect(/[\u4e00-\u9fa5]/.test(enSkills[enLabIdx].promptTemplate)).toBe(false);
+
+    // 3. Stable system prefix includes interactive-html creative autonomy + MarkLoop palette deterministically
+    const prefixA = buildStableSystemPrefix(plugin);
+    const prefixB = buildStableSystemPrefix(plugin);
+    expect(prefixA).toBe(prefixB);
+    expect(prefixA).toContain('#FAF6EC');
+    expect(prefixA).toContain('#1E1D1B');
+    expect(prefixA).toContain('LearningBridge');
+
+    // 4. create_card & patch_card_html tool specs include MarkLoop sketch tokens & LearningBridge
+    const registry = createDefaultToolRegistry();
+    const createCardTool = registry.getTool('create_card');
+    const patchHtmlTool = registry.getTool('patch_card_html');
+    expect(createCardTool).toBeDefined();
+    expect(patchHtmlTool).toBeDefined();
+
+    for (const toolDef of [createCardTool!, patchHtmlTool!]) {
+      expect(toolDef.description).toContain('#FAF6EC');
+      expect(toolDef.description).toContain('#1E1D1B');
+      expect(toolDef.description).toContain('LearningBridge');
+    }
+
+    const createCardShape = (createCardTool!.parameters as z.ZodObject<Record<string, z.ZodTypeAny>>).shape;
+    const patchHtmlShape = (patchHtmlTool!.parameters as z.ZodObject<Record<string, z.ZodTypeAny>>).shape;
+    expect(createCardShape.content.description).toContain('#FAF6EC');
+    expect(createCardShape.content.description).toContain('#1E1D1B');
+    expect(createCardShape.content.description).toContain('LearningBridge');
+    expect(patchHtmlShape.newHtml.description).toContain('#FAF6EC');
+    expect(patchHtmlShape.newHtml.description).toContain('#1E1D1B');
+    expect(patchHtmlShape.newHtml.description).toContain('LearningBridge');
   });
 });

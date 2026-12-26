@@ -22,6 +22,22 @@ function normalizeCommand(raw: string): string {
   return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
 }
 
+export const MARKLOOP_INTERACTIVE_LAB_SPEC = [
+  'MarkLoop 手账风互动实验卡规范（必须严格遵守）：',
+  '- 视觉体系：纸面背景 `#FAF6EC`，卡片表面 `#FFFDF7`，主墨色 `#1E1D1B`，次墨色 `#5A5448`；马卡龙强调色：奶黄 `#FFF6D1`、薄荷 `#D9F5E3`、天蓝 `#D9EEFF`、淡紫 `#E8DDFD`、珊瑚 `#FFDAD6`；边框 `2px solid #1E1D1B`，圆角 `12px–14px`，硬偏移阴影 `3px 3px 0 #1E1D1B`，按钮按下态 `transform: translate(1.5px, 1.5px); box-shadow: 1px 1px 0 #1E1D1B`；数字与指标统一启用 `font-variant-numeric: tabular-nums`。',
+  '- 布局与离线要求：单流响应式布局（绝不制造嵌套滚动条/多层 overflow 滚框），100% 离线自包含单文件 HTML+CSS+JS（禁止加载任何外部 CDN 字体、脚本或样式）。',
+  '- 创作自主权：根据学科与主题自由挑选最具启发性的互动形态——不限于滑块，可以是分步模拟器（Step / Play / Reset，如算法/内存/调度推演）、实时 SVG/Canvas 可视化画板（曲线、热力图、注意力/分布图、时延拆解）、互动排障台（定位瓶颈与根因）、代码执行追踪器或互动演练打卡台。',
+  '- Harness 联动：通过 `localStorage` 自动持久化用户进度（宿主已透明桥接），并在关键交互后调用 `window.LearningBridge?.reportState({ ... })` 上报核心状态，方便 AI 导师实时感知你的实验数值。',
+].join('\n');
+
+export const MARKLOOP_INTERACTIVE_LAB_SPEC_EN = [
+  'MarkLoop Sketch-Style Interactive Lab Spec (follow strictly):',
+  '- Visual tokens: paper canvas `#FAF6EC`, card surface `#FFFDF7`, ink `#1E1D1B`, muted ink `#5A5448`; pastel accents: cream `#FFF6D1`, mint `#D9F5E3`, sky `#D9EEFF`, lilac `#E8DDFD`, coral `#FFDAD6`; `2px solid #1E1D1B` borders, `12px–14px` border-radius, hard offset shadow `3px 3px 0 #1E1D1B`, button press `transform: translate(1.5px, 1.5px); box-shadow: 1px 1px 0 #1E1D1B`, and `font-variant-numeric: tabular-nums` on numbers.',
+  '- Layout & offline contract: clean responsive single-flow layout (zero nested scrollboxes), 100% offline self-contained single-file HTML+CSS+JS with zero external CDN fonts, scripts, or stylesheets.',
+  '- Creative autonomy: choose the most illuminating interactive form for the topic — not limited to sliders: step-by-step simulators (Step / Play / Reset), live SVG/Canvas visual playgrounds (curves, heatmaps, attention/distribution plots, latency breakdowns), interactive fault-diagnosis/debugging labs, code execution tracers, or interactive drills/checklists.',
+  '- Harness bridge: persist learner state via `localStorage` (host-bridged automatically) and call `window.LearningBridge?.reportState({ ... })` on key interactions so the AI Mentor sees live experiments.',
+].join('\n');
+
 export const BUILTIN_LEARNING_SKILLS: LearningSkillDefinition[] = [
   {
     id: 'skill-card',
@@ -31,6 +47,14 @@ export const BUILTIN_LEARNING_SKILLS: LearningSkillDefinition[] = [
     category: 'create',
     promptTemplate:
       '请调用 `create_card` 工具，把当前正在学习的核心主题（若有 @ 提及的参考资料，请先用 `inspect_reference_file` 读取关键片段）浓缩成一张高密度的**原生漫画手账风 Markdown 卡片**（`renderKind: "markdown"`，善用 **粗体** 和 `==荧光笔高亮==` 标注最核心考点与代码/公式模板，控制在 250-450 字）。创建完成后向用户简明汇报新卡片标题与核心亮点。',
+  },
+  {
+    id: 'skill-lab',
+    command: '/lab',
+    name: '做互动实验卡',
+    description: '自主构思并生成手账风离线互动实验卡（模拟器、可视化画板、排障台或演练工具）',
+    category: 'create',
+    promptTemplate: `请围绕当前卡片、讨论主题或用户 @ 提及的资料（如有 @ 资料，先用 \`inspect_reference_file\` 读取关键内容），自主构思最能讲透底层机制的互动实验形态，并调用 \`create_card\` 创建一张互动实验卡（\`renderKind: "interactive-html"\`，\`bentoSpan: "wide"\` 或 \`"feature"\`）。\n\n${MARKLOOP_INTERACTIVE_LAB_SPEC}\n\n创建完成后，用 2–3 句话简明告诉用户这张实验卡模拟了什么，以及推荐先动手试哪 1–2 个操作！`,
   },
   {
     id: 'skill-plan',
@@ -136,6 +160,12 @@ const EN_BUILTIN_SKILL_COPY: Record<
     description: 'Distill this discussion or @source into a crisp Markdown card in this workspace',
     promptTemplate:
       'Call `create_card` to distill the active topic (and any @-mentioned sources read via `inspect_reference_file`) into a high-density Markdown study card (`renderKind: "markdown"`), using **bold** and 1–3 `==highlight==` markers for key takeaways and formulas/code templates (~200–350 words). Report the new card title briefly once created.',
+  },
+  'skill-lab': {
+    name: 'Build Interactive Lab',
+    description:
+      'Freely design an offline sketch-style interactive lab (simulator, visualizer, debugger, or drill)',
+    promptTemplate: `Design the most illuminating hands-on interactive artifact for the active card, discussion topic, or @-mentioned sources (read referenced excerpts via \`inspect_reference_file\` first if needed), then call \`create_card\` with \`renderKind: "interactive-html"\` and \`bentoSpan: "wide"\` or \`"feature"\`.\n\n${MARKLOOP_INTERACTIVE_LAB_SPEC_EN}\n\nOnce created, tell the learner in 2–3 concise sentences what the lab explores and 1–2 concrete experiments to try first.`,
   },
   'skill-plan': {
     name: 'Add to Today Plan',

@@ -637,6 +637,10 @@ export const osZhCN = {
   'store.skill.card.desc': '把当前主题或 @资料 整理为结构化的 Markdown 卡片',
   'store.skill.card.prompt':
     '请把当前核心知识点或 @提及的参考资料整理为 1 张结构清晰、带 ==高亮== 重点的 Markdown 卡片，并调用 create_card 写入当前插件。',
+  'store.skill.lab.name': '做互动实验卡',
+  'store.skill.lab.desc': '自主构思并生成手账风离线互动实验卡（模拟器、可视化画板、排障台或演练工具）',
+  'store.skill.lab.prompt':
+    '请结合当前卡片、主题或 @参考资料，自主构思最有助于动手理解的离线单文件 HTML 互动实验卡（如步进模拟器、SVG/Canvas 可视化画板、故障排障台、代码追踪器或交互演练工具），遵循 MarkLoop 暖纸手账铅笔墨水风格（#FAF6EC/#FFFDF7/#1E1D1B + 彩铅柔和色，2px 描边与 3px 硬阴影，无外部 CDN，接入 localStorage 与 window.LearningBridge?.reportState），并调用 create_card(renderKind: "interactive-html") 写入当前插件。',
   'store.skill.plan.name': '排入今日计划',
   'store.skill.plan.desc': '生成 1-3 条 5-15 分钟可执行碎片学习任务写入桌面清单',
   'store.skill.plan.prompt':

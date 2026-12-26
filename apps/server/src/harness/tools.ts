@@ -766,7 +766,7 @@ export function createDefaultToolRegistry(): ToolRegistry {
     tier: 1,
     source: 'builtin',
     description:
-      '在指定或当前学科插件中创建一张新的知识卡片：支持原生漫画手账 Markdown (`markdown`，可用 ==荧光笔== 高亮)、自包含互动微应用 (`interactive-html`，零外部 CDN，底色 #FAF6EC / 2px #1E1D1B 描边，支持 localStorage 持久化与 window.LearningBridge?.reportState) 或快测卡 (`quiz`)，自动审计并同步前端 Bento 墙。',
+      '在指定或当前学科插件中创建一张新的知识卡片：支持原生漫画手账 Markdown (`markdown`，可用 ==荧光笔== 高亮)、自包含离线互动实验卡 (`interactive-html`，零外链 CDN、单流布局零嵌套滚动；MarkLoop 手账视觉：纸面 #FAF6EC / 卡片 #FFFDF7 / 主墨 #1E1D1B / 次墨 #5A5448 / 边框 2px solid #1E1D1B / 硬阴影 3px 3px 0 #1E1D1B / 马卡龙色 #FFF6D1/#D9F5E3/#D9EEFF/#E8DDFD/#FFDAD6 / tabular-nums；可自由创作分步模拟器、SVG/Canvas 可视化画板、故障排障台、代码追踪器或演练打卡器，支持 localStorage 持久化与 window.LearningBridge?.reportState) 或快测卡 (`quiz`)，自动审计并同步前端 Bento 墙。',
     parameters: z.object({
       pluginId: z.string().optional().describe('目标插件 ID（在首页 OS 模式下请明确传入目标插件 ID）'),
       title: z.string().min(1).describe('卡片标题'),
@@ -776,7 +776,12 @@ export function createDefaultToolRegistry(): ToolRegistry {
         .enum(['markdown', 'interactive-html', 'quiz'])
         .default('markdown')
         .describe('渲染类型：markdown / interactive-html / quiz'),
-      content: z.string().min(1).describe('卡片正文（Markdown 或完整自包含 HTML+CSS+JS 源码）'),
+      content: z
+        .string()
+        .min(1)
+        .describe(
+          '卡片正文（Markdown，或 100% 离线单文件 HTML+CSS+JS：纸面 #FAF6EC、卡片 #FFFDF7、2px solid #1E1D1B、3px 3px 0 #1E1D1B、马卡龙色 #FFF6D1/#D9F5E3/#D9EEFF/#E8DDFD/#FFDAD6、单流无嵌套滚动、支持 SVG/Canvas 可视化、localStorage 与 window.LearningBridge?.reportState）',
+        ),
       accent: accentSchema.default('paper').describe('手账卡片底色'),
       bentoSpan: bentoSpanSchema.default('square').describe('Bento 网格占位'),
       estimatedMinutes: z.number().int().min(1).max(60).default(5).describe('预计学习分钟数'),
@@ -1376,13 +1381,19 @@ export function createDefaultToolRegistry(): ToolRegistry {
     tier: 1,
     source: 'builtin',
     description:
-      '对互动卡片（interactive-html）或知识卡片执行带版本快照的热修：修改前自动保存可一键回退的 CardRevision 快照，支持精确局部替换（findText -> replaceText）或整卡重写（newHtml），保存后实时同步前端刷新（Tier 1）。',
+      '对互动实验卡（interactive-html）或知识卡片执行带版本快照的热修：修改前自动保存可一键回退的 CardRevision 快照，支持精确局部替换（findText -> replaceText）或整卡重写（newHtml；保持零外链 CDN、单流零嵌套滚动与 MarkLoop 手账视觉 #FAF6EC/#FFFDF7/2px solid #1E1D1B/3px 3px 0 #1E1D1B/马卡龙色 #FFF6D1/#D9F5E3/#D9EEFF/#E8DDFD/#FFDAD6，支持 SVG/Canvas、localStorage 与 window.LearningBridge?.reportState），保存后实时同步前端刷新（Tier 1）。',
     parameters: z.object({
       pluginId: z.string().optional().describe('目标插件 ID，默认当前插件'),
       cardId: z.string().optional().describe('目标卡片 ID，默认当前卡片'),
       findText: z.string().min(1).optional().describe('局部替换模式：要查找的原始精确文本片段'),
       replaceText: z.string().optional().describe('局部替换模式：替换后的新文本片段'),
-      newHtml: z.string().min(1).optional().describe('整卡重写模式：完整的自包含 HTML/CSS/JS 或正文内容'),
+      newHtml: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          '整卡重写模式：100% 离线自包含 HTML/CSS/JS（保持 MarkLoop 手账视觉 #FAF6EC/#FFFDF7/#1E1D1B/马卡龙色、单流布局、SVG/Canvas、localStorage 与 window.LearningBridge?.reportState）或正文内容',
+        ),
       reason: z.string().max(120).optional().describe('本次修改说明（记录于历史版本列表中）'),
     }),
     execute: async (ctx, args) => {

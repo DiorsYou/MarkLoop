@@ -274,6 +274,14 @@ function getDefaultSkills(locale: AppLocale): LearningSkillDefinition[] {
       promptTemplate: tOs(locale, 'store.skill.card.prompt'),
     },
     {
+      id: 'builtin-lab',
+      command: '/lab',
+      name: tOs(locale, 'store.skill.lab.name'),
+      description: tOs(locale, 'store.skill.lab.desc'),
+      category: 'create',
+      promptTemplate: tOs(locale, 'store.skill.lab.prompt'),
+    },
+    {
       id: 'builtin-plan',
       command: '/plan',
       name: tOs(locale, 'store.skill.plan.name'),
