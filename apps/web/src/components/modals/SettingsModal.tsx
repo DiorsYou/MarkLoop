@@ -1797,6 +1797,109 @@ export function SettingsModal() {
                     </div>
                   )}
 
+                  {/* Mobile / APK / Web Client: Cross-Device Target Server URL & Offline Delta Sync (shown at top, hidden on PC Host!) */}
+                  {!isDesktopApp() && (
+                    <form
+                      onSubmit={handleSaveServerUrl}
+                      className="rounded-xl border-2 border-[var(--ink)] fill-mint p-3 space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <h4 className="text-sm font-black flex items-center gap-1.5">
+                            <RefreshCw
+                              className={`w-4 h-4 shrink-0 ${
+                                syncState.status === 'syncing' ? 'animate-spin' : ''
+                              }`}
+                            />
+                            <span>{t('settings.mobile.syncTitle')}</span>
+                          </h4>
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-[var(--ink-soft)]">
+                            <span>
+                              {syncState.status === 'offline'
+                                ? t('settings.mobile.syncStatusOffline')
+                                : syncState.status === 'error'
+                                  ? t('settings.mobile.syncStatusError', {
+                                      msg: syncState.lastError ?? '',
+                                    })
+                                  : syncState.serverRev > 0
+                                    ? t('settings.mobile.syncStatusSynced', {
+                                        rev: syncState.serverRev,
+                                      })
+                                    : t('settings.mobile.syncStatusIdle')}
+                            </span>
+                            <span>·</span>
+                            <span>
+                              {t('settings.mobile.syncPending', {
+                                count: syncState.pendingCount,
+                              })}
+                            </span>
+                            <span>·</span>
+                            <span>
+                              {syncState.lastSyncedAt
+                                ? t('settings.mobile.syncLastAt', {
+                                    time: new Date(syncState.lastSyncedAt).toLocaleTimeString(),
+                                  })
+                                : t('settings.mobile.syncNever')}
+                            </span>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={syncState.status === 'syncing'}
+                          onClick={() => void syncNow()}
+                          className="ink-btn fill-cream px-2.5 py-1 text-xs shrink-0"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${
+                              syncState.status === 'syncing' ? 'animate-spin' : ''
+                            }`}
+                          />
+                          <span>
+                            {syncState.status === 'syncing'
+                              ? t('settings.mobile.syncingBtn')
+                              : t('settings.mobile.syncNowBtn')}
+                          </span>
+                        </button>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-black">
+                          {t('settings.mobile.serverUrlLabel')}
+                        </label>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            value={serverUrlDraft}
+                            onChange={(e) => setServerUrlDraft(e.target.value)}
+                            placeholder={t('settings.mobile.serverUrlPlaceholder')}
+                            className="ink-input flex-1 min-w-[200px] px-2.5 py-1.5 text-xs"
+                          />
+                          <button
+                            type="submit"
+                            className="ink-btn fill-sky px-2.5 py-1.5 text-xs shrink-0"
+                          >
+                            {t('settings.mobile.serverUrlSave')}
+                          </button>
+                          {serverUrlDraft && (
+                            <button
+                              type="button"
+                              onClick={() => void handleResetServerUrl()}
+                              className="ink-btn bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs shrink-0"
+                            >
+                              {t('settings.mobile.serverUrlReset')}
+                            </button>
+                          )}
+                        </div>
+                        {serverUrlNotice && (
+                          <p className="text-[11px] font-black text-[var(--ink)]">
+                            {serverUrlNotice}
+                          </p>
+                        )}
+                      </div>
+                    </form>
+                  )}
+
                   {/* QR Code & Access URLs */}
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
                     <div className="sm:col-span-5 flex flex-col items-center justify-center rounded-2xl border-2 border-[var(--ink)] bg-white p-3.5 shadow-[3px_3px_0_var(--shadow-ink)]">
@@ -2046,107 +2149,6 @@ export function SettingsModal() {
                       {t('settings.mobile.ipadDesc')}
                     </p>
                   </div>
-
-                  {/* Cross-Device Target Server URL & Offline Delta Sync Panel */}
-                  <form
-                    onSubmit={handleSaveServerUrl}
-                    className="rounded-xl border-2 border-[var(--ink)] fill-mint p-3 space-y-2.5"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="space-y-0.5">
-                        <h4 className="text-sm font-black flex items-center gap-1.5">
-                          <RefreshCw
-                            className={`w-4 h-4 shrink-0 ${
-                              syncState.status === 'syncing' ? 'animate-spin' : ''
-                            }`}
-                          />
-                          <span>{t('settings.mobile.syncTitle')}</span>
-                        </h4>
-                        <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-[var(--ink-soft)]">
-                          <span>
-                            {syncState.status === 'offline'
-                              ? t('settings.mobile.syncStatusOffline')
-                              : syncState.status === 'error'
-                                ? t('settings.mobile.syncStatusError', {
-                                    msg: syncState.lastError ?? '',
-                                  })
-                                : syncState.serverRev > 0
-                                  ? t('settings.mobile.syncStatusSynced', {
-                                      rev: syncState.serverRev,
-                                    })
-                                  : t('settings.mobile.syncStatusIdle')}
-                          </span>
-                          <span>·</span>
-                          <span>
-                            {t('settings.mobile.syncPending', {
-                              count: syncState.pendingCount,
-                            })}
-                          </span>
-                          <span>·</span>
-                          <span>
-                            {syncState.lastSyncedAt
-                              ? t('settings.mobile.syncLastAt', {
-                                  time: new Date(syncState.lastSyncedAt).toLocaleTimeString(),
-                                })
-                              : t('settings.mobile.syncNever')}
-                          </span>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        disabled={syncState.status === 'syncing'}
-                        onClick={() => void syncNow()}
-                        className="ink-btn fill-cream px-2.5 py-1 text-xs shrink-0"
-                      >
-                        <RefreshCw
-                          className={`w-3.5 h-3.5 ${
-                            syncState.status === 'syncing' ? 'animate-spin' : ''
-                          }`}
-                        />
-                        <span>
-                          {syncState.status === 'syncing'
-                            ? t('settings.mobile.syncingBtn')
-                            : t('settings.mobile.syncNowBtn')}
-                        </span>
-                      </button>
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="block text-[11px] font-black">
-                        {t('settings.mobile.serverUrlLabel')}
-                      </label>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          type="text"
-                          value={serverUrlDraft}
-                          onChange={(e) => setServerUrlDraft(e.target.value)}
-                          placeholder={t('settings.mobile.serverUrlPlaceholder')}
-                          className="ink-input flex-1 min-w-[200px] px-2.5 py-1.5 text-xs"
-                        />
-                        <button
-                          type="submit"
-                          className="ink-btn fill-sky px-2.5 py-1.5 text-xs shrink-0"
-                        >
-                          {t('settings.mobile.serverUrlSave')}
-                        </button>
-                        {serverUrlDraft && (
-                          <button
-                            type="button"
-                            onClick={() => void handleResetServerUrl()}
-                            className="ink-btn bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs shrink-0"
-                          >
-                            {t('settings.mobile.serverUrlReset')}
-                          </button>
-                        )}
-                      </div>
-                      {serverUrlNotice && (
-                        <p className="text-[11px] font-black text-[var(--ink)]">
-                          {serverUrlNotice}
-                        </p>
-                      )}
-                    </div>
-                  </form>
                 </div>
               )}
 
