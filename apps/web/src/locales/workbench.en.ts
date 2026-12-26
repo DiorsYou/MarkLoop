@@ -644,4 +644,129 @@ The final piece is the Permission Gate: before an Agent modifies your workspace 
   'wall.refFolderBadge': 'Folder',
   'wall.creatorModalTitle': 'Add Study Cards',
   'wall.closeCreatorModalAria': 'Close card creator dialog',
+  'wall.tabVideoCompanion': 'Video Companion',
+  'wall.videoStepLocalTitle': 'Option 1 · Local Video (Zero-Copy Stream)',
+  'wall.videoNoRefsHint':
+    'No video files (.mp4 / .webm / .mkv / .mov / .avi) mounted yet. Mount one above to stream directly.',
+  'wall.videoTitleLabel': 'Card title (optional, defaults to filename)',
+  'wall.videoTitlePlaceholder': 'e.g. Lecture 3 Backprop Derivation',
+  'wall.videoCreateLocalBtn': 'Create Local Video Card',
+  'wall.videoStepCaptureTitle': 'Option 2 · Live Course Window Capture',
+  'wall.videoStepCaptureDesc':
+    'Watch cloud players, Bilibili, or browser courses directly with live frame circling & auto notes.',
+  'wall.videoCreateCaptureBtn': 'Create Live Window Companion',
+  'wall.videoCaptureDefaultTitle': 'Live Lecture Companion',
+  'wall.videoCaptureDefaultSummary':
+    'Live lecture window capture with frame circling & timestamp notes',
+  'wall.videoLocalDefaultSummary':
+    'Zero-copy video companion bound to "{name}"',
+  'wall.videoTag': 'Video',
+  'wall.videoOpenCompanionBtn': 'Watch',
+  'wall.videoOpenCompanionTitle':
+    'Open or create a Video Companion card bound to this video',
+  'wall.videoCardOpenedNotice': 'Opened video companion card "{title}"',
+  'wall.videoCardCreatedNotice':
+    'Created & opened video companion card for "{name}"',
+
+  // Vector ink overlay (InkAnnotationOverlay.tsx)
+  'ink.collapsedTitle':
+    'Open ink dock (shortcut D) · Drag to snap to any edge',
+  'ink.collapsedLabel': 'Ink',
+  'ink.dragDockTitle': 'Drag to snap to left, right, top, or bottom edge',
+  'ink.snapHintLeft': 'Snap to left edge',
+  'ink.snapHintRight': 'Snap to right edge',
+  'ink.snapHintTop': 'Snap to top edge',
+  'ink.snapHintBottom': 'Snap to bottom edge',
+  'ink.tool.pencil': 'Pencil',
+  'ink.tool.pen': 'Pen',
+  'ink.tool.highlighter': 'Highlighter',
+  'ink.tool.shapes': 'Shapes',
+  'ink.tool.line': 'Line',
+  'ink.tool.arrow': 'Arrow',
+  'ink.tool.ellipse': 'Ellipse',
+  'ink.tool.rect': 'Rectangle',
+  'ink.tool.eraser': 'Eraser',
+  'ink.colorWidthTitle': 'Color & stroke width',
+  'ink.color.charcoal': 'Charcoal',
+  'ink.color.crimson': 'Crimson',
+  'ink.color.cobalt': 'Cobalt',
+  'ink.color.forest': 'Forest',
+  'ink.color.yellow': 'Yellow',
+  'ink.width.thin': 'Thin',
+  'ink.width.medium': 'Medium',
+  'ink.width.bold': 'Bold',
+  'ink.undo': 'Undo (Ctrl+Z)',
+  'ink.redo': 'Redo (Ctrl+Shift+Z)',
+  'ink.hideInk': 'Hide ink',
+  'ink.showInk': 'Show ink',
+  'ink.clear': 'Clear strokes',
+  'ink.clearConfirm': 'Clear?',
+  'ink.clearConfirmTitle': 'Click again to confirm clearing all strokes',
+  'ink.collapse': 'Collapse',
+  'ink.collapseTitle': 'Collapse dock and return to Read mode (Esc)',
+  'ink.aiAwareTitle':
+    'AI automatically perceives {count} ink stroke(s) — just ask naturally',
+  'ink.aiAwareShort': 'AI aware · {count}',
+
+  // Upgraded Markdown floating highlights & margin notes
+  'markdown.style.highlight': 'Highlight',
+  'markdown.style.underline': 'Underline',
+  'markdown.style.wavy': 'Wavy',
+  'markdown.addNoteBtn': 'Note',
+  'markdown.askAiBtn': 'Ask AI',
+  'markdown.pinStickyBtn': 'Sticky',
+  'markdown.pinnedStickyDone': 'Pinned',
+  'markdown.notePlaceholder': 'Write your insight, question, or takeaway…',
+  'markdown.noteSave': 'Save Note',
+  'markdown.noteCancel': 'Cancel',
+  'markdown.noteEditTitle': 'Edit highlight & note',
+  'markdown.noteEmpty': 'No note yet — add one below…',
+  'markdown.noteDelete': 'Delete',
+  'markdown.askAiPrompt':
+    'Please explain this highlighted passage from the current card: "{text}"',
+  'markdown.askAiPromptWithNote':
+    'Please explain this highlighted passage: "{text}" (My note: {note})',
+  'markdown.fixedWidth': 'Fixed Width',
+  'markdown.fixedWidthTitle':
+    'Lock a 680px centered reading column to minimize text reflow while sketching',
+  'markdown.highlightsPill': '{count} mark(s)',
+  'markdown.highlightsPillTitle': 'Toggle saved highlights & notes list',
+  'markdown.hasNoteTooltip': 'Note: {note}',
+
+  // Interactive HTML ink toggle
+  'sandbox.inkToggle': 'Ink',
+  'sandbox.inkActive': 'Inking',
+  'sandbox.inkToggleTitle':
+    'Toggle freehand ink overlay over the interactive card (off by default; shortcut D)',
+
+  // Video companion stream & frame circling
+  'video.boundRefBadge': 'Linked Stream · {name}',
+  'video.pauseAndCircleBtn': 'Pause & Circle Frame',
+  'video.pauseAndCircleTitle':
+    'Pause and freeze the current frame to draw circles/arrows before sending to AI',
+  'video.frameEditorTitle': 'Annotate Video Frame @ {time}',
+  'video.frameEditorHint':
+    'Circle formulas or diagrams with pen/arrows, then send straight to the Agent',
+  'video.frameSaveNoteToggle': 'Also save as timestamped focus note',
+  'video.frameNoteTitlePlaceholder': 'Focus note title (optional)',
+  'video.frameDefaultNoteTitle': 'Circled Frame @ {time}',
+  'video.frameDefaultNoteSummary':
+    'Captured and annotated frame at {time}. Click to jump back or ask AI.',
+  'video.frameSendToAiBtn': 'Send Circled Frame to AI',
+  'video.frameSending': 'Compositing…',
+  'video.frameExitBtn': 'Exit',
+  'video.frameSentAttached': 'Attached circled frame @ {time} to Agent composer',
+  'video.frameSuggestedPrompt':
+    'Please explain the circled region in this video frame at {time}, focusing on core concepts and common pitfalls.',
+  'video.frameAttachmentLabel': 'Circled Frame @ {time}',
+  'video.frameSnapshotFailed':
+    'Could not snapshot frame yet — ensure the video has loaded',
+
+  // Agent pane tool label & attachment preview
+  'agent.tool.read_card_annotations': 'Read Card Annotations',
+  'agent.attachmentLabel': 'Annotated snapshot attached',
+  'agent.attachmentRemoveAria': 'Remove attached image',
+  'agent.attachmentDefaultPrompt':
+    'Please explain the circled area in this attached image.',
+  'agent.attachmentTimestamp': 'Video @ {time}',
 };

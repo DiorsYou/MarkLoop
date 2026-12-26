@@ -7,6 +7,7 @@ import type {
   CardRenderKind,
   CustomToolDefinition,
   HarnessTraceEvent,
+  InkAnnotationDoc,
   KnowledgeCard,
   PendingToolProposal,
   PluginIconKind,
@@ -1526,6 +1527,106 @@ export function createDefaultToolRegistry(): ToolRegistry {
         filename: reference.name,
         title: cleanTitle,
         reference,
+      };
+    },
+  });
+
+  registry.registerTool({
+    name: 'read_card_annotations',
+    tier: 0,
+    source: 'builtin',
+    description:
+      '读取指定卡片或整个插件中用户保存的文本划重点（含颜色、下划线/波浪线样式与批注 note）以及手绘圈画元数据（笔画数、工具、颜色、归一化位置边界框与更新时间，只读 Tier 0）。',
+    parameters: z.object({
+      pluginId: z.string().optional().describe('目标插件 ID，默认当前插件'),
+      cardId: z
+        .string()
+        .optional()
+        .describe('可选卡片 ID；传入则读取该卡片的完整批注与圈画详情，留空则汇总整个插件中所有含批注或圈画的卡片'),
+    }),
+    execute: async (ctx, args) => {
+      const targetPluginId = args.pluginId || ctx.pluginId;
+      if (!targetPluginId) {
+        return { ok: false, error: '请提供目标 pluginId。' };
+      }
+      const plugin = ctx.store.getPlugin(targetPluginId);
+      if (!plugin) {
+        return { ok: false, error: `插件不存在: ${targetPluginId}` };
+      }
+
+      const summarizeDoc = (doc: InkAnnotationDoc) => {
+        const toolsUsed = Array.from(new Set(doc.strokes.map((s) => s.tool)));
+        const colorsUsed = Array.from(new Set(doc.strokes.map((s) => s.color)));
+        const bboxes = doc.strokes.slice(0, 40).map((s) => {
+          let minX = 1;
+          let minY = 1;
+          let maxX = 0;
+          let maxY = 0;
+          for (const pt of s.points) {
+            if (pt[0] < minX) minX = pt[0];
+            if (pt[1] < minY) minY = pt[1];
+            if (pt[0] > maxX) maxX = pt[0];
+            if (pt[1] > maxY) maxY = pt[1];
+          }
+          return {
+            strokeId: s.id,
+            tool: s.tool,
+            color: s.color,
+            anchorKind: s.anchor.kind,
+            bbox: [
+              Number(minX.toFixed(3)),
+              Number(minY.toFixed(3)),
+              Number(maxX.toFixed(3)),
+              Number(maxY.toFixed(3)),
+            ] as [number, number, number, number],
+          };
+        });
+        return {
+          strokeCount: doc.strokes.length,
+          toolsUsed,
+          colorsUsed,
+          updatedAt: doc.updatedAt,
+          bboxes,
+        };
+      };
+
+      if (args.cardId?.trim()) {
+        const card = ctx.store.getCard(targetPluginId, args.cardId.trim());
+        if (!card) {
+          return { ok: false, error: `未找到卡片 ${args.cardId}` };
+        }
+        const doc = ctx.store.getAnnotationDoc(`card:${card.id}`);
+        return {
+          ok: true,
+          pluginId: targetPluginId,
+          cardId: card.id,
+          title: card.title,
+          highlights: card.highlights ?? [],
+          ink: summarizeDoc(doc),
+        };
+      }
+
+      const annotatedCards = plugin.cards
+        .map((card) => {
+          const highlights = card.highlights ?? [];
+          const ink = summarizeDoc(ctx.store.getAnnotationDoc(`card:${card.id}`));
+          if (highlights.length === 0 && ink.strokeCount === 0) return null;
+          return {
+            cardId: card.id,
+            title: card.title,
+            highlightCount: highlights.length,
+            highlights,
+            ink,
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null);
+
+      return {
+        ok: true,
+        pluginId: targetPluginId,
+        totalCards: plugin.cards.length,
+        annotatedCardCount: annotatedCards.length,
+        cards: annotatedCards,
       };
     },
   });

@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type {
   AppLocale,
   DesktopCaptureSource,
+  InkStroke,
   KnowledgeCard,
+  KnowledgePluginWithCards,
   VideoHighlightNote,
 } from '@learning-os/shared';
 import ReactMarkdown from 'react-markdown';
@@ -15,28 +18,35 @@ import {
   Clock,
   Eye,
   FileVideo,
+  HardDrive,
   Loader2,
   MessageSquare,
   Mic,
   Monitor,
+  Pencil,
   Play,
   RefreshCw,
+  Send,
   Sparkles,
   Square,
   StickyNote,
   Upload,
+  X,
   Zap,
 } from 'lucide-react';
-import { transcribeMedia } from '../../lib/api';
+import { getReferenceRawUrl, transcribeMedia } from '../../lib/api';
 import {
   isDesktopApp,
   listDesktopCaptureSources,
   selectDesktopCaptureSource,
 } from '../../lib/desktop';
+import { captureAnnotatedRegionDataUrl } from '../../lib/inkEngine';
 import { useOSStore } from '../../store/useOSStore';
+import { InkAnnotationOverlay } from './InkAnnotationOverlay';
 import { tWorkbench, useWorkbenchI18n } from './workbenchI18n';
 
 interface VideoCompanionSurfaceProps {
+  plugin?: KnowledgePluginWithCards;
   card: KnowledgeCard;
   onOpenAgentMobile?: () => void;
 }
@@ -180,15 +190,18 @@ function buildDemoTimelineFrame(
 }
 
 export function VideoCompanionSurface({
+  plugin,
   card,
   onOpenAgentMobile,
 }: VideoCompanionSurfaceProps) {
   const { locale, t } = useWorkbenchI18n();
   const desktopMode = useMemo(() => isDesktopApp(), []);
+  const pluginId = plugin?.id ?? card.pluginId;
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const captureVideoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const frameImgRef = useRef<HTMLImageElement | null>(null);
   const blobUrlRef = useRef<string | null>(null);
 
   // Live capture stream + diff/audio refs
@@ -239,7 +252,19 @@ export function VideoCompanionSurface({
   const [notesMarkdownOpen, setNotesMarkdownOpen] = useState(false);
   const [pinnedNoteId, setPinnedNoteId] = useState<string | null>(null);
 
+  // Interactive Paused-Frame Circling Editor state
+  const [frameEditor, setFrameEditor] = useState<{
+    snapshotUrl: string;
+    timeSec: number;
+    timeLabel: string;
+  } | null>(null);
+  const [frameStrokes, setFrameStrokes] = useState<InkStroke[]>([]);
+  const [saveFrameAsNote, setSaveFrameAsNote] = useState(true);
+  const [frameNoteTitle, setFrameNoteTitle] = useState('');
+  const [sendingCircledFrame, setSendingCircledFrame] = useState(false);
+
   const sendAgentMessage = useOSStore((s) => s.sendAgentMessage);
+  const setPendingAgentAttachment = useOSStore((s) => s.setPendingAgentAttachment);
   const chunkVideoIntoNotes = useOSStore((s) => s.chunkVideoIntoNotes);
   const updateCard = useOSStore((s) => s.updateCard);
   const addSticky = useOSStore((s) => s.addSticky);
@@ -257,7 +282,14 @@ export function VideoCompanionSurface({
     return [...list].sort((a, b) => a.timestampSec - b.timestampSec);
   }, [card.videoMeta?.notes]);
 
-  const effectiveVideoSrc = localVideoUrl || card.videoMeta?.sourceUrl || null;
+  const boundRefRawUrl = useMemo(() => {
+    const refName = card.videoMeta?.sourceRefName;
+    if (!refName) return null;
+    return getReferenceRawUrl(pluginId, refName);
+  }, [pluginId, card.videoMeta?.sourceRefName]);
+
+  const effectiveVideoSrc =
+    localVideoUrl || boundRefRawUrl || card.videoMeta?.sourceUrl || null;
 
   const stopAudioTranscriptionLoop = useCallback(() => {
     if (audioLoopTimerRef.current !== null) {
@@ -313,7 +345,23 @@ export function VideoCompanionSurface({
 
   useEffect(() => {
     setDurationSec(card.videoMeta?.durationSec ?? 600);
+    setFrameEditor(null);
+    setFrameStrokes([]);
   }, [card.id, card.videoMeta?.durationSec]);
+
+  // Capture-phase Escape closes the frame circling editor cleanly
+  useEffect(() => {
+    if (!frameEditor) return;
+    const onCaptureKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        e.stopPropagation();
+        setFrameEditor(null);
+      }
+    };
+    window.addEventListener('keydown', onCaptureKey, true);
+    return () => window.removeEventListener('keydown', onCaptureKey, true);
+  }, [frameEditor]);
 
   // Attach active capture stream to <video> whenever mounted in capture mode
   useEffect(() => {
@@ -689,6 +737,107 @@ export function VideoCompanionSurface({
     }
   };
 
+  const handleOpenFrameCircling = () => {
+    const activeVideoEl =
+      sourceMode === 'capture' ? captureVideoRef.current : videoRef.current;
+    const isRealLiveCapture =
+      sourceMode === 'capture' && isCapturing && Boolean(activeVideoEl);
+    const isRealLocalVideo =
+      sourceMode === 'local' &&
+      Boolean(effectiveVideoSrc) &&
+      Boolean(activeVideoEl);
+
+    if (isRealLocalVideo && activeVideoEl && !activeVideoEl.paused) {
+      activeVideoEl.pause();
+    }
+
+    const timeSec = isRealLiveCapture
+      ? captureElapsedRef.current
+      : isRealLocalVideo &&
+          activeVideoEl &&
+          Number.isFinite(activeVideoEl.currentTime)
+        ? Math.floor(activeVideoEl.currentTime)
+        : Math.floor(currentTimeSec);
+    const timeLabel = formatSeconds(timeSec);
+
+    let snapshotUrl: string | undefined;
+    if ((isRealLiveCapture || isRealLocalVideo) && activeVideoEl) {
+      snapshotUrl = captureVideoElementJpeg(activeVideoEl);
+    } else {
+      snapshotUrl = buildDemoTimelineFrame(
+        card.title,
+        timeLabel,
+        activeNote,
+        locale
+      );
+    }
+
+    if (!snapshotUrl) {
+      setCaptureFeedback(t('video.frameSnapshotFailed'));
+      return;
+    }
+
+    setFrameStrokes([]);
+    setFrameNoteTitle('');
+    setSaveFrameAsNote(true);
+    setFrameEditor({ snapshotUrl, timeSec, timeLabel });
+  };
+
+  const handleSendCircledFrameToAi = async () => {
+    if (!frameEditor || sendingCircledFrame) return;
+    setSendingCircledFrame(true);
+    try {
+      const compositeUrl =
+        (await captureAnnotatedRegionDataUrl({
+          mediaEl: frameImgRef.current,
+          strokes: frameStrokes,
+          title: card.title,
+          maxDimension: 1280,
+        })) || frameEditor.snapshotUrl;
+
+      const timeLabel = frameEditor.timeLabel;
+      const timeSec = frameEditor.timeSec;
+
+      setPendingAgentAttachment({
+        dataUrl: compositeUrl,
+        suggestedPrompt: t('video.frameSuggestedPrompt', { time: timeLabel }),
+        label: t('video.frameAttachmentLabel', { time: timeLabel }),
+        videoTimestampSec: timeSec,
+      });
+
+      if (saveFrameAsNote) {
+        const nextNote: VideoHighlightNote = {
+          id: `vnote-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          timestampSec: timeSec,
+          timeLabel,
+          title:
+            frameNoteTitle.trim() ||
+            t('video.frameDefaultNoteTitle', { time: timeLabel }),
+          summary: t('video.frameDefaultNoteSummary', { time: timeLabel }),
+          frameDataUrl: compositeUrl,
+        };
+        await updateCard(pluginId, card.id, {
+          videoMeta: {
+            ...(card.videoMeta ?? { notes: [] }),
+            notes: [...(card.videoMeta?.notes ?? []), nextNote],
+          },
+        });
+      }
+
+      setLastCapture({
+        dataUrl: compositeUrl,
+        timeLabel,
+        isDemo: false,
+      });
+      setCaptureFeedback(t('video.frameSentAttached', { time: timeLabel }));
+      setFrameEditor(null);
+      setFrameStrokes([]);
+      onOpenAgentMobile?.();
+    } finally {
+      setSendingCircledFrame(false);
+    }
+  };
+
   const handleCaptureFrame = () => {
     const activeVideoEl = sourceMode === 'capture' ? captureVideoRef.current : videoRef.current;
     const isRealLiveCapture = sourceMode === 'capture' && isCapturing && Boolean(activeVideoEl);
@@ -1052,7 +1201,17 @@ export function VideoCompanionSurface({
               </div>
             )
           ) : effectiveVideoSrc ? (
-            <div className="rounded-xl border-2 border-current overflow-hidden bg-black">
+            <div className="rounded-xl border-2 border-current overflow-hidden bg-black relative">
+              {card.videoMeta?.sourceRefName && !localVideoUrl && (
+                <div className="px-2.5 py-1 bg-[var(--fill-cream)] text-[var(--ink)] border-b-2 border-current flex items-center gap-1.5 text-[10.5px] font-black">
+                  <HardDrive className="w-3 h-3 shrink-0" />
+                  <span className="truncate">
+                    {t('video.boundRefBadge', {
+                      name: card.videoMeta.sourceRefName,
+                    })}
+                  </span>
+                </div>
+              )}
               <video
                 ref={videoRef}
                 src={effectiveVideoSrc}
@@ -1240,7 +1399,7 @@ export function VideoCompanionSurface({
               )}
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <input
                 type="text"
                 value={frameQuestion}
@@ -1252,8 +1411,17 @@ export function VideoCompanionSurface({
                   }
                 }}
                 placeholder={t('video.frameQuestionPlaceholder')}
-                className="flex-1 min-w-0 rounded-lg border-[1.5px] border-current fill-paper px-2 py-1 text-xs font-bold focus:outline-none"
+                className="flex-1 min-w-[140px] rounded-lg border-[1.5px] border-current fill-paper px-2 py-1 text-xs font-bold focus:outline-none"
               />
+              <button
+                type="button"
+                onClick={handleOpenFrameCircling}
+                title={t('video.pauseAndCircleTitle')}
+                className="ink-btn fill-cream px-2.5 py-1.5 text-xs font-black inline-flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                {t('video.pauseAndCircleBtn')}
+              </button>
               <button
                 type="button"
                 onClick={handleCaptureFrame}
@@ -1390,6 +1558,121 @@ export function VideoCompanionSurface({
           )}
         </div>
       )}
+      {/* Paused Video Frame Circling Modal (Clean Portal — Zero Nested Scrollbox) */}
+      {frameEditor &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            onClick={() => setFrameEditor(null)}
+            style={{ backgroundColor: 'var(--backdrop)' }}
+            className="fixed inset-0 z-[62] flex items-center justify-center p-3 sm:p-5"
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              onClick={(e) => e.stopPropagation()}
+              className="ink-box fill-paper w-full max-w-3xl flex flex-col overflow-hidden"
+            >
+              {/* Modal Header */}
+              <div className="px-4 py-2.5 border-b-2 border-current fill-cream flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-sm font-black inline-flex items-center gap-1.5">
+                    <Pencil className="w-4 h-4 shrink-0" />
+                    {t('video.frameEditorTitle', {
+                      time: frameEditor.timeLabel,
+                    })}
+                  </div>
+                  <div className="text-[11px] font-bold opacity-75 truncate">
+                    {t('video.frameEditorHint')}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFrameEditor(null)}
+                  aria-label={t('video.frameExitBtn')}
+                  className="ink-btn fill-paper p-1.5 cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Frozen Frame Wrapped Directly in InkAnnotationOverlay */}
+              <div className="p-3 bg-[var(--bg-muted)] flex items-center justify-center">
+                <InkAnnotationOverlay
+                  defaultDrawMode
+                  anchorKind="frame"
+                  mediaElRef={frameImgRef}
+                  onStrokesChange={setFrameStrokes}
+                  enableShortcuts={false}
+                  className="w-full max-w-full rounded-xl border-2 border-current overflow-hidden bg-black"
+                >
+                  <img
+                    ref={frameImgRef}
+                    src={frameEditor.snapshotUrl}
+                    alt={t('video.capturedFrameAlt', {
+                      time: frameEditor.timeLabel,
+                    })}
+                    draggable={false}
+                    className="w-full max-h-[58dvh] object-contain block select-none"
+                  />
+                </InkAnnotationOverlay>
+              </div>
+
+              {/* Footer: Optional Save Note + Send Circled Frame to AI */}
+              <div className="px-4 py-3 border-t-2 border-current/20 fill-paper flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                  <label className="inline-flex items-center gap-1.5 text-xs font-black cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={saveFrameAsNote}
+                      onChange={(e) => setSaveFrameAsNote(e.target.checked)}
+                      className="accent-current w-3.5 h-3.5"
+                    />
+                    {t('video.frameSaveNoteToggle')}
+                  </label>
+                  {saveFrameAsNote && (
+                    <input
+                      type="text"
+                      value={frameNoteTitle}
+                      onChange={(e) => setFrameNoteTitle(e.target.value)}
+                      placeholder={t('video.frameNoteTitlePlaceholder')}
+                      className="flex-1 min-w-[160px] rounded-lg border-[1.5px] border-current fill-paper px-2.5 py-1 text-xs font-bold focus:outline-none"
+                    />
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setFrameEditor(null)}
+                    className="ink-btn fill-paper px-3 py-1.5 text-xs font-bold cursor-pointer"
+                  >
+                    {t('video.frameExitBtn')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sendingCircledFrame}
+                    onClick={() => void handleSendCircledFrameToAi()}
+                    className="ink-btn fill-lilac px-3.5 py-1.5 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {sendingCircledFrame ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        {t('video.frameSending')}
+                      </>
+                    ) : (
+                      <>
+                        <Send className="w-3.5 h-3.5" />
+                        {t('video.frameSendToAiBtn')}
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

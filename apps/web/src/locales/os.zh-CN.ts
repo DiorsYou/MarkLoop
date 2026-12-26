@@ -358,6 +358,9 @@ export const osZhCN = {
   // SketchMarkdown
   'markdown.sourceTooltip': '来源引用 [{num}]: {source}',
 
+  // Vector Ink Snapshot fallback
+  'ink.interactiveSnapshotNote': '互动卡片视图（请结合圈画标注与当前卡片上下文进行讲解）',
+
   // Settings Modal
   'settings.tabApi': '模型与外观',
   'settings.tabMobile': '手机与外出连接',

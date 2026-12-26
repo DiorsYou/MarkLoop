@@ -4,6 +4,7 @@ import {
   createContext,
   isValidElement,
   memo,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -11,51 +12,96 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import type { KnowledgeCard, KnowledgePluginWithCards } from '@learning-os/shared';
+import type {
+  AppLocale,
+  CardHighlight,
+  HighlightStyle,
+  KnowledgeCard,
+  KnowledgePluginWithCards,
+} from '@learning-os/shared';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Highlighter, X } from 'lucide-react';
+import {
+  AlignCenter,
+  ChevronDown,
+  ChevronUp,
+  Highlighter,
+  MessageSquare,
+  X,
+} from 'lucide-react';
 import { useOSStore } from '../../store/useOSStore';
-import { useWorkbenchI18n, type WorkbenchMessageKey } from './workbenchI18n';
+import { InkAnnotationOverlay } from './InkAnnotationOverlay';
+import {
+  HighlightInspectorPopover,
+  SelectionHighlightBubble,
+  type FloatingBubbleCoords,
+  type HighlightColor,
+} from './SelectionHighlightBubble';
+import { tWorkbench, useWorkbenchI18n } from './workbenchI18n';
 
 export interface MarkdownCardSurfaceProps {
   plugin: KnowledgePluginWithCards;
   card: KnowledgeCard;
   onSelectionChange?: (selectedText: string) => void;
+  onOpenAgentMobile?: () => void;
 }
 
-type HighlightItem = NonNullable<KnowledgeCard['highlights']>[number];
-type HighlightList = NonNullable<KnowledgeCard['highlights']>;
-type HighlightColor = 'yellow' | 'mint' | 'coral' | 'sky';
+type HighlightList = CardHighlight[];
+
+interface HighlightsContextValue {
+  highlights: HighlightList;
+  locale: AppLocale;
+  onHighlightClick: (highlight: CardHighlight, el: HTMLElement) => void;
+}
 
 const EMPTY_HIGHLIGHTS: HighlightList = [];
-const HighlightsContext = createContext<HighlightList>(EMPTY_HIGHLIGHTS);
+const NOOP_HIGHLIGHT_CLICK = () => {};
+const HighlightsContext = createContext<HighlightsContextValue>({
+  highlights: EMPTY_HIGHLIGHTS,
+  locale: 'zh-CN',
+  onHighlightClick: NOOP_HIGHLIGHT_CLICK,
+});
 
-const HIGHLIGHT_PENS: Array<{
-  color: HighlightColor;
-  labelKey: WorkbenchMessageKey;
-  dot: string;
-  btnFill: string;
-}> = [
-  { color: 'yellow', labelKey: 'markdown.pen.yellow', dot: '🟡', btnFill: 'fill-cream' },
-  { color: 'mint', labelKey: 'markdown.pen.mint', dot: '🟢', btnFill: 'fill-mint' },
-  { color: 'coral', labelKey: 'markdown.pen.coral', dot: '🟠', btnFill: 'fill-coral' },
-  { color: 'sky', labelKey: 'markdown.pen.sky', dot: '🔵', btnFill: 'fill-sky' },
-];
-
-const HIGHLIGHT_CLASS_MAP: Record<HighlightColor, string> = {
+const HIGHLIGHT_FILL_MAP: Record<HighlightColor, string> = {
   yellow: 'hl-yellow',
   mint: 'hl-mint',
   coral: 'hl-coral',
   sky: 'hl-sky',
 };
 
-function getHighlightsSignature(highlights: HighlightList): string {
-  if (highlights.length === 0) return '';
-  return highlights.map((h) => `${h.id}:${h.color}:${h.text}`).join('\u001f');
+const UNDERLINE_COLOR_MAP: Record<HighlightColor, string> = {
+  yellow: 'decoration-[#D97706]',
+  mint: 'decoration-[#059669]',
+  coral: 'decoration-[#DC2626]',
+  sky: 'decoration-[#2563EB]',
+};
+
+function getHighlightMarkClass(h: CardHighlight): string {
+  const style: HighlightStyle = h.style ?? 'highlight';
+  if (style === 'underline') {
+    return `bg-transparent text-inherit underline decoration-2 underline-offset-4 ${UNDERLINE_COLOR_MAP[h.color]} font-black cursor-pointer hover:opacity-80`;
+  }
+  if (style === 'wavy') {
+    return `bg-transparent text-inherit underline decoration-wavy decoration-2 underline-offset-4 ${UNDERLINE_COLOR_MAP[h.color]} font-black cursor-pointer hover:opacity-80`;
+  }
+  return `${HIGHLIGHT_FILL_MAP[h.color]} px-0.5 rounded-sm font-black cursor-pointer hover:brightness-95`;
 }
 
-function highlightSavedText(text: string, highlights: HighlightList): ReactNode {
+function getHighlightsSignature(highlights: HighlightList): string {
+  if (highlights.length === 0) return '';
+  return highlights
+    .map(
+      (h) =>
+        `${h.id}:${h.color}:${h.style ?? 'highlight'}:${h.note ?? ''}:${h.text}`
+    )
+    .join('\u001f');
+}
+
+function highlightSavedText(
+  text: string,
+  ctx: HighlightsContextValue
+): ReactNode {
+  const { highlights, locale, onHighlightClick } = ctx;
   if (!text || highlights.length === 0) return text;
 
   const sorted = [...highlights]
@@ -70,7 +116,7 @@ function highlightSavedText(text: string, highlights: HighlightList): ReactNode 
 
   while (cursor < text.length) {
     let bestStart = -1;
-    let bestHighlight: HighlightItem | null = null;
+    let bestHighlight: CardHighlight | null = null;
 
     for (const h of sorted) {
       const found = text.indexOf(h.text, cursor);
@@ -78,7 +124,8 @@ function highlightSavedText(text: string, highlights: HighlightList): ReactNode 
         found !== -1 &&
         (bestStart === -1 ||
           found < bestStart ||
-          (found === bestStart && h.text.length > (bestHighlight?.text.length ?? 0)))
+          (found === bestStart &&
+            h.text.length > (bestHighlight?.text.length ?? 0)))
       ) {
         bestStart = found;
         bestHighlight = h;
@@ -95,12 +142,30 @@ function highlightSavedText(text: string, highlights: HighlightList): ReactNode 
     }
 
     const matchEnd = bestStart + bestHighlight.text.length;
+    const matched = bestHighlight;
     segments.push(
       <mark
-        key={`hl-${bestHighlight.id}-${keyIdx++}`}
-        className={`${HIGHLIGHT_CLASS_MAP[bestHighlight.color]} px-0.5 rounded-sm font-black`}
+        key={`hl-${matched.id}-${keyIdx++}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onHighlightClick(matched, e.currentTarget);
+        }}
+        title={
+          matched.note
+            ? tWorkbench(locale, 'markdown.hasNoteTooltip', {
+                note: matched.note,
+              })
+            : undefined
+        }
+        className={getHighlightMarkClass(matched)}
       >
         {text.slice(bestStart, matchEnd)}
+        {matched.note && (
+          <span
+            aria-hidden="true"
+            className="inline-block w-1.5 h-1.5 rounded-full bg-[#C82829] ml-0.5 align-super"
+          />
+        )}
       </mark>
     );
     cursor = matchEnd;
@@ -109,11 +174,14 @@ function highlightSavedText(text: string, highlights: HighlightList): ReactNode 
   return segments.length === 1 ? segments[0] : segments;
 }
 
-function highlightTextString(text: string, highlights: HighlightList): ReactNode {
+function highlightTextString(
+  text: string,
+  ctx: HighlightsContextValue
+): ReactNode {
   if (!text) return text;
   const inlineRegex = /==([^=\n]{1,160})==/g;
   if (!inlineRegex.test(text)) {
-    return highlightSavedText(text, highlights);
+    return highlightSavedText(text, ctx);
   }
   inlineRegex.lastIndex = 0;
   const parts: ReactNode[] = [];
@@ -123,7 +191,7 @@ function highlightTextString(text: string, highlights: HighlightList): ReactNode
 
   while (match !== null) {
     if (match.index > lastIdx) {
-      parts.push(highlightSavedText(text.slice(lastIdx, match.index), highlights));
+      parts.push(highlightSavedText(text.slice(lastIdx, match.index), ctx));
     }
     parts.push(
       <mark
@@ -138,15 +206,18 @@ function highlightTextString(text: string, highlights: HighlightList): ReactNode
   }
 
   if (lastIdx < text.length) {
-    parts.push(highlightSavedText(text.slice(lastIdx), highlights));
+    parts.push(highlightSavedText(text.slice(lastIdx), ctx));
   }
   return parts;
 }
 
-function applyHighlights(node: ReactNode, highlights: HighlightList): ReactNode {
+function applyHighlights(
+  node: ReactNode,
+  ctx: HighlightsContextValue
+): ReactNode {
   return Children.map(node, (child) => {
     if (typeof child === 'string') {
-      return highlightTextString(child, highlights);
+      return highlightTextString(child, ctx);
     }
     if (isValidElement<{ children?: ReactNode }>(child)) {
       if (child.type === 'code' || child.type === 'pre') {
@@ -154,7 +225,7 @@ function applyHighlights(node: ReactNode, highlights: HighlightList): ReactNode 
       }
       if (child.props.children !== undefined) {
         return cloneElement(child, {
-          children: applyHighlights(child.props.children, highlights),
+          children: applyHighlights(child.props.children, ctx),
         });
       }
     }
@@ -162,42 +233,41 @@ function applyHighlights(node: ReactNode, highlights: HighlightList): ReactNode 
   });
 }
 
-// Static module-level Markdown element renderers reading highlights from context.
-// Keeping component identities constant guarantees React never unmounts/remounts
-// <p>/<li> DOM nodes and never wipes active text selection.
+// Static module-level Markdown renderers reading highlights from context so React never
+// unmounts/remounts DOM nodes and never drops active text selection.
 function MdH1({ children }: { children?: ReactNode }) {
-  const highlights = useContext(HighlightsContext);
+  const ctx = useContext(HighlightsContext);
   return (
     <h1 className="text-lg sm:text-xl font-black tracking-tight mt-3 mb-2 border-b-2 border-current pb-1">
-      {applyHighlights(children, highlights)}
+      {applyHighlights(children, ctx)}
     </h1>
   );
 }
 
 function MdH2({ children }: { children?: ReactNode }) {
-  const highlights = useContext(HighlightsContext);
+  const ctx = useContext(HighlightsContext);
   return (
     <h2 className="text-base sm:text-lg font-black tracking-tight mt-4 mb-1.5 flex items-center gap-1.5">
       <span className="inline-block w-2 h-4 rounded-sm border-[1.5px] border-current fill-cream shrink-0" />
-      <span>{applyHighlights(children, highlights)}</span>
+      <span>{applyHighlights(children, ctx)}</span>
     </h2>
   );
 }
 
 function MdH3({ children }: { children?: ReactNode }) {
-  const highlights = useContext(HighlightsContext);
+  const ctx = useContext(HighlightsContext);
   return (
     <h3 className="text-sm sm:text-[15px] font-black mt-3 mb-1">
-      {applyHighlights(children, highlights)}
+      {applyHighlights(children, ctx)}
     </h3>
   );
 }
 
 function MdP({ children }: { children?: ReactNode }) {
-  const highlights = useContext(HighlightsContext);
+  const ctx = useContext(HighlightsContext);
   return (
     <p className="text-[14px] leading-[1.72] font-medium my-2">
-      {applyHighlights(children, highlights)}
+      {applyHighlights(children, ctx)}
     </p>
   );
 }
@@ -219,24 +289,22 @@ function MdOl({ children }: { children?: ReactNode }) {
 }
 
 function MdLi({ children }: { children?: ReactNode }) {
-  const highlights = useContext(HighlightsContext);
-  return <li className="pl-0.5">{applyHighlights(children, highlights)}</li>;
+  const ctx = useContext(HighlightsContext);
+  return <li className="pl-0.5">{applyHighlights(children, ctx)}</li>;
 }
 
 function MdStrong({ children }: { children?: ReactNode }) {
-  const highlights = useContext(HighlightsContext);
+  const ctx = useContext(HighlightsContext);
   return (
-    <strong className="font-black">
-      {applyHighlights(children, highlights)}
-    </strong>
+    <strong className="font-black">{applyHighlights(children, ctx)}</strong>
   );
 }
 
 function MdBlockquote({ children }: { children?: ReactNode }) {
-  const highlights = useContext(HighlightsContext);
+  const ctx = useContext(HighlightsContext);
   return (
     <blockquote className="my-2.5 pl-3 pr-2.5 py-2 border-l-4 border-current rounded-r-xl fill-cream text-[13.5px] font-bold">
-      {applyHighlights(children, highlights)}
+      {applyHighlights(children, ctx)}
     </blockquote>
   );
 }
@@ -281,19 +349,19 @@ function MdTable({ children }: { children?: ReactNode }) {
 }
 
 function MdTh({ children }: { children?: ReactNode }) {
-  const highlights = useContext(HighlightsContext);
+  const ctx = useContext(HighlightsContext);
   return (
     <th className="border-b-2 border-r border-current last:border-r-0 px-2.5 py-1.5 text-left font-black fill-cream">
-      {applyHighlights(children, highlights)}
+      {applyHighlights(children, ctx)}
     </th>
   );
 }
 
 function MdTd({ children }: { children?: ReactNode }) {
-  const highlights = useContext(HighlightsContext);
+  const ctx = useContext(HighlightsContext);
   return (
     <td className="border-b border-r border-current/35 last:border-r-0 px-2.5 py-1.5 font-medium">
-      {applyHighlights(children, highlights)}
+      {applyHighlights(children, ctx)}
     </td>
   );
 }
@@ -327,6 +395,8 @@ interface MemoizedMarkdownBodyProps {
   emptyPlaceholder: string;
   highlights: HighlightList;
   highlightsKey: string;
+  locale: AppLocale;
+  onHighlightClick: (highlight: CardHighlight, el: HTMLElement) => void;
 }
 
 const MemoizedMarkdownBody = memo(
@@ -334,9 +404,15 @@ const MemoizedMarkdownBody = memo(
     content,
     emptyPlaceholder,
     highlights,
+    locale,
+    onHighlightClick,
   }: MemoizedMarkdownBodyProps) {
+    const ctxValue = useMemo<HighlightsContextValue>(
+      () => ({ highlights, locale, onHighlightClick }),
+      [highlights, locale, onHighlightClick]
+    );
     return (
-      <HighlightsContext.Provider value={highlights}>
+      <HighlightsContext.Provider value={ctxValue}>
         <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={MD_COMPONENTS}>
           {content || emptyPlaceholder}
         </ReactMarkdown>
@@ -346,21 +422,60 @@ const MemoizedMarkdownBody = memo(
   (prev, next) =>
     prev.content === next.content &&
     prev.emptyPlaceholder === next.emptyPlaceholder &&
-    prev.highlightsKey === next.highlightsKey
+    prev.highlightsKey === next.highlightsKey &&
+    prev.locale === next.locale &&
+    prev.onHighlightClick === next.onHighlightClick
 );
+
+function computeAnchoredBubbleCoords(
+  targetRect: DOMRect,
+  hostRect: DOMRect
+): FloatingBubbleCoords {
+  const relTop = targetRect.top - hostRect.top;
+  const relBottom = targetRect.bottom - hostRect.top;
+  const centerX = (targetRect.left + targetRect.right) / 2 - hostRect.left;
+  const marginX = Math.min(165, Math.max(80, hostRect.width / 2 - 8));
+  const clampedLeft = Math.min(
+    Math.max(marginX, centerX),
+    Math.max(marginX, hostRect.width - marginX)
+  );
+  if (relTop > 96) {
+    return { top: relTop - 8, left: clampedLeft, placement: 'above' };
+  }
+  return { top: relBottom + 8, left: clampedLeft, placement: 'below' };
+}
 
 export function MarkdownCardSurface({
   plugin,
   card,
   onSelectionChange,
+  onOpenAgentMobile,
 }: MarkdownCardSurfaceProps) {
-  const { t } = useWorkbenchI18n();
+  const { locale, t } = useWorkbenchI18n();
+  const surfaceHostRef = useRef<HTMLDivElement | null>(null);
   const markdownContainerRef = useRef<HTMLDivElement | null>(null);
+
   const [selectedText, setSelectedText] = useState('');
+  const [selectionCoords, setSelectionCoords] =
+    useState<FloatingBubbleCoords | null>(null);
+  const [preferredStyle, setPreferredStyle] =
+    useState<HighlightStyle>('highlight');
+  const [inspectingHighlight, setInspectingHighlight] = useState<{
+    id: string;
+    coords: FloatingBubbleCoords;
+  } | null>(null);
+  const [highlightsTrayOpen, setHighlightsTrayOpen] = useState(false);
+  const [fixedWidth, setFixedWidth] = useState(false);
+
   const updateCard = useOSStore((s) => s.updateCard);
+  const addSticky = useOSStore((s) => s.addSticky);
+  const setPendingAgentDraft = useOSStore((s) => s.setPendingAgentDraft);
 
   useEffect(() => {
     setSelectedText('');
+    setSelectionCoords(null);
+    setInspectingHighlight(null);
+    setHighlightsTrayOpen(false);
   }, [card.id]);
 
   const highlights = card.highlights ?? EMPTY_HIGHLIGHTS;
@@ -369,20 +484,45 @@ export function MarkdownCardSurface({
     [highlights]
   );
 
-  const updateSelected = (next: string) => {
-    setSelectedText((prev) => (prev === next ? prev : next));
-    onSelectionChange?.(next);
-  };
+  const inspectedHighlightObj = useMemo(() => {
+    if (!inspectingHighlight) return null;
+    return highlights.find((h) => h.id === inspectingHighlight.id) ?? null;
+  }, [highlights, inspectingHighlight]);
 
-  const handleCaptureSelection = () => {
+  const clearSelectionPopup = useCallback(() => {
+    setSelectedText('');
+    setSelectionCoords(null);
+    onSelectionChange?.('');
+  }, [onSelectionChange]);
+
+  // Dismiss inspector popover on outside click or Escape
+  useEffect(() => {
+    if (!inspectingHighlight) return;
+    const onDocClick = () => setInspectingHighlight(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setInspectingHighlight(null);
+      }
+    };
+    window.addEventListener('click', onDocClick);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', onDocClick);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [inspectingHighlight]);
+
+  const handleCaptureSelection = useCallback(() => {
     const sel = window.getSelection();
-    if (!sel || sel.isCollapsed) {
-      updateSelected('');
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      clearSelectionPopup();
       return;
     }
     const container = markdownContainerRef.current;
+    const host = surfaceHostRef.current;
     if (
       container &&
+      host &&
       sel.anchorNode &&
       sel.focusNode &&
       container.contains(sel.anchorNode) &&
@@ -390,128 +530,240 @@ export function MarkdownCardSurface({
     ) {
       const cleaned = sel.toString().replace(/\s+/g, ' ').trim();
       if (cleaned.length >= 2 && cleaned.length <= 240) {
-        updateSelected(cleaned);
-        return;
+        const range = sel.getRangeAt(0);
+        const selRect = range.getBoundingClientRect();
+        const hostRect = host.getBoundingClientRect();
+        if (selRect.width > 0 || selRect.height > 0) {
+          setInspectingHighlight(null);
+          setSelectedText(cleaned);
+          setSelectionCoords(computeAnchoredBubbleCoords(selRect, hostRect));
+          onSelectionChange?.(cleaned);
+          return;
+        }
       }
     }
-    updateSelected('');
-  };
+    clearSelectionPopup();
+  }, [clearSelectionPopup, onSelectionChange]);
 
-  const handleAddHighlight = async (color: HighlightColor) => {
+  const handleApplyHighlight = async (
+    color: HighlightColor,
+    style: HighlightStyle,
+    note?: string
+  ) => {
     const text = selectedText.trim();
     if (!text) return;
-    const exists = highlights.some((h) => h.text === text && h.color === color);
-    if (exists) {
-      updateSelected('');
-      window.getSelection()?.removeAllRanges();
-      return;
-    }
+    const existing = highlights.find((h) => h.text === text);
+    const nextItem: CardHighlight = {
+      id:
+        existing?.id ??
+        `hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      text,
+      color,
+      style,
+      note: note ?? existing?.note,
+      createdAt: existing?.createdAt ?? new Date().toISOString(),
+    };
     const nextHighlights = [
       ...highlights.filter((h) => h.text !== text),
-      {
-        id: `hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        text,
-        color,
-      },
+      nextItem,
     ];
-    updateSelected('');
+    clearSelectionPopup();
     window.getSelection()?.removeAllRanges();
     await updateCard(plugin.id, card.id, { highlights: nextHighlights });
   };
 
+  const handleUpdateHighlight = async (
+    highlightId: string,
+    patch: Partial<Pick<CardHighlight, 'color' | 'style' | 'note'>>
+  ) => {
+    const nextHighlights = highlights.map((h) =>
+      h.id === highlightId ? { ...h, ...patch } : h
+    );
+    await updateCard(plugin.id, card.id, { highlights: nextHighlights });
+  };
+
   const handleRemoveHighlight = async (highlightId: string) => {
+    if (inspectingHighlight?.id === highlightId) {
+      setInspectingHighlight(null);
+    }
     const nextHighlights = highlights.filter((h) => h.id !== highlightId);
     await updateCard(plugin.id, card.id, { highlights: nextHighlights });
   };
 
+  const handleHighlightMarkClick = useCallback(
+    (highlight: CardHighlight, el: HTMLElement) => {
+      const host = surfaceHostRef.current;
+      if (!host) return;
+      clearSelectionPopup();
+      const coords = computeAnchoredBubbleCoords(
+        el.getBoundingClientRect(),
+        host.getBoundingClientRect()
+      );
+      setInspectingHighlight({ id: highlight.id, coords });
+    },
+    [clearSelectionPopup]
+  );
+
+  const handleAskAiAboutQuote = (text: string, note?: string) => {
+    const draft = note
+      ? t('markdown.askAiPromptWithNote', { text, note })
+      : t('markdown.askAiPrompt', { text });
+    setPendingAgentDraft(draft);
+    clearSelectionPopup();
+    setInspectingHighlight(null);
+    window.getSelection()?.removeAllRanges();
+    onOpenAgentMobile?.();
+  };
+
+  const handlePinQuoteSticky = (text: string) => {
+    void addSticky(card.title, text, card.accent, plugin.id, card.id);
+  };
+
   return (
-    <div className="flex flex-col gap-2.5 flex-1">
-      {/* Highlighter Pen Toolbar */}
-      <div className="sticky top-0 z-10 rounded-xl border-2 border-current fill-paper px-2.5 py-1.5 shadow-[2px_2px_0_var(--shadow-ink)] flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <Highlighter className="w-3.5 h-3.5 shrink-0" />
-          {selectedText ? (
-            <span className="text-xs font-black truncate max-w-[220px]">
-              {t('markdown.selectedText', { text: selectedText })}
-            </span>
-          ) : (
-            <span className="text-[11px] font-bold opacity-70 truncate">
-              {t('markdown.selectHint')}
-            </span>
+    <InkAnnotationOverlay
+      targetKey={`card:${card.id}`}
+      awarenessCardId={card.id}
+      anchorKind="card"
+      captureTitle={card.title}
+      captureExcerptText={card.content}
+      className={`flex flex-col w-full ${fixedWidth ? 'max-w-[680px] mx-auto' : ''}`}
+    >
+      <div
+        ref={surfaceHostRef}
+        className="relative flex-1 flex flex-col w-full"
+      >
+        {/* Minimal Non-Sticky Utility Corner Strip (Zero Obstruction to Reading!) */}
+        <div
+          data-ink-overlay="true"
+          className="flex items-center justify-end gap-1.5 mb-1"
+        >
+          {highlights.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setHighlightsTrayOpen((v) => !v)}
+              title={t('markdown.highlightsPillTitle')}
+              className={`px-2 py-0.5 rounded-full border border-current/55 text-[10.5px] font-black inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                highlightsTrayOpen
+                  ? 'fill-cream'
+                  : 'fill-paper opacity-75 hover:opacity-100'
+              }`}
+            >
+              <Highlighter className="w-3 h-3 shrink-0" />
+              {t('markdown.highlightsPill', { count: highlights.length })}
+              {highlightsTrayOpen ? (
+                <ChevronUp className="w-3 h-3" />
+              ) : (
+                <ChevronDown className="w-3 h-3" />
+              )}
+            </button>
           )}
+          <button
+            type="button"
+            onClick={() => setFixedWidth((v) => !v)}
+            title={t('markdown.fixedWidthTitle')}
+            className={`px-2 py-0.5 rounded-full border border-current/55 text-[10.5px] font-black inline-flex items-center gap-1 cursor-pointer transition-colors ${
+              fixedWidth
+                ? 'fill-sky'
+                : 'fill-paper opacity-70 hover:opacity-100'
+            }`}
+          >
+            <AlignCenter className="w-3 h-3 shrink-0" />
+            {t('markdown.fixedWidth')}
+          </button>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
-          {HIGHLIGHT_PENS.map((pen) => {
-            const penLabel = t(pen.labelKey);
-            return (
-              <button
-                key={pen.color}
-                type="button"
-                disabled={!selectedText}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => void handleAddHighlight(pen.color)}
-                className={`px-2 py-0.5 rounded-lg border-[1.5px] border-current text-[11px] font-black transition-all ${
-                  pen.btnFill
-                } ${
-                  selectedText
-                    ? 'cursor-pointer hover:-translate-y-[1px] shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                    : 'opacity-45 cursor-not-allowed'
-                }`}
+        {/* Collapsible Saved Highlights & Notes List (Collapsed by Default) */}
+        {highlightsTrayOpen && highlights.length > 0 && (
+          <div
+            data-ink-overlay="true"
+            className="mb-2 rounded-xl border-[1.5px] border-current/70 fill-paper p-2 flex flex-wrap items-center gap-1.5"
+          >
+            {highlights.map((h) => (
+              <div
+                key={h.id}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleHighlightMarkClick(h, e.currentTarget);
+                }}
+                className={`${HIGHLIGHT_FILL_MAP[h.color]} inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-current/50 text-[11px] font-extrabold max-w-[240px] cursor-pointer`}
                 title={
-                  selectedText
-                    ? t('markdown.highlightTitle', { color: penLabel })
-                    : t('markdown.selectFirstTitle')
+                  h.note
+                    ? t('markdown.hasNoteTooltip', { note: h.note })
+                    : h.text
                 }
               >
-                {pen.dot} {penLabel}
-              </button>
-            );
-          })}
+                <span className="truncate">{h.text}</span>
+                {h.note && (
+                  <MessageSquare className="w-2.5 h-2.5 shrink-0 opacity-80" />
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleRemoveHighlight(h.id);
+                  }}
+                  aria-label={t('markdown.removeHighlight')}
+                  className="hover:opacity-100 opacity-65 cursor-pointer shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Floating Selection Action Bubble (Appears Only While Text Is Selected) */}
+        {selectedText && selectionCoords && (
+          <SelectionHighlightBubble
+            selectedText={selectedText}
+            coords={selectionCoords}
+            activeStyle={preferredStyle}
+            onStyleChange={setPreferredStyle}
+            onApplyHighlight={(color, style, note) =>
+              void handleApplyHighlight(color, style, note)
+            }
+            onAskAi={(text) => handleAskAiAboutQuote(text)}
+            onPinSticky={handlePinQuoteSticky}
+            onClose={() => {
+              clearSelectionPopup();
+              window.getSelection()?.removeAllRanges();
+            }}
+          />
+        )}
+
+        {/* Clickable Saved Highlight / Margin Note Inspector Popover */}
+        {inspectedHighlightObj && inspectingHighlight && (
+          <HighlightInspectorPopover
+            highlight={inspectedHighlightObj}
+            coords={inspectingHighlight.coords}
+            onUpdate={(patch) =>
+              void handleUpdateHighlight(inspectedHighlightObj.id, patch)
+            }
+            onDelete={() => void handleRemoveHighlight(inspectedHighlightObj.id)}
+            onAskAi={(h) => handleAskAiAboutQuote(h.text, h.note)}
+            onClose={() => setInspectingHighlight(null)}
+          />
+        )}
+
+        {/* Clean Unobstructed Markdown Content Body */}
+        <div
+          ref={markdownContainerRef}
+          onMouseUp={handleCaptureSelection}
+          onKeyUp={handleCaptureSelection}
+          onTouchEnd={handleCaptureSelection}
+          className="pb-10 select-text"
+        >
+          <MemoizedMarkdownBody
+            content={card.content}
+            emptyPlaceholder={t('markdown.emptyContent')}
+            highlights={highlights}
+            highlightsKey={highlightsKey}
+            locale={locale}
+            onHighlightClick={handleHighlightMarkClick}
+          />
         </div>
       </div>
-
-      {/* Saved Highlights Quick Strip */}
-      {highlights.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] font-black opacity-70">
-            {t('markdown.savedHighlights', { count: highlights.length })}
-          </span>
-          {highlights.map((h) => (
-            <span
-              key={h.id}
-              className={`${HIGHLIGHT_CLASS_MAP[h.color]} inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-current/40 text-[11px] font-extrabold max-w-[220px]`}
-            >
-              <span className="truncate">{h.text}</span>
-              <button
-                type="button"
-                onClick={() => void handleRemoveHighlight(h.id)}
-                aria-label={t('markdown.removeHighlight')}
-                className="hover:opacity-100 opacity-70 cursor-pointer shrink-0"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
-
-      {/* Memoized Markdown Content Body */}
-      <div
-        ref={markdownContainerRef}
-        onMouseUp={handleCaptureSelection}
-        onKeyUp={handleCaptureSelection}
-        onTouchEnd={handleCaptureSelection}
-        className="pb-6 select-text"
-      >
-        <MemoizedMarkdownBody
-          content={card.content}
-          emptyPlaceholder={t('markdown.emptyContent')}
-          highlights={highlights}
-          highlightsKey={highlightsKey}
-        />
-      </div>
-    </div>
+    </InkAnnotationOverlay>
   );
 }
 

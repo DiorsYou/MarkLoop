@@ -34,6 +34,64 @@ export interface VideoHighlightNote {
   frameDataUrl?: string;
 }
 
+export type HighlightStyle = 'highlight' | 'underline' | 'wavy';
+
+export interface CardHighlight {
+  id: string;
+  text: string;
+  color: 'yellow' | 'mint' | 'coral' | 'sky';
+  style?: HighlightStyle;
+  note?: string;
+  createdAt?: string;
+}
+
+export type InkToolKind =
+  | 'pencil'
+  | 'pen'
+  | 'highlighter'
+  | 'line'
+  | 'arrow'
+  | 'rect'
+  | 'ellipse';
+
+export type InkAnchorKind = 'card' | 'block' | 'page' | 'frame';
+
+export interface InkStrokeAnchor {
+  kind: InkAnchorKind;
+  targetId?: string;
+  refWidth?: number;
+}
+
+export interface InkStroke {
+  id: string;
+  tool: InkToolKind;
+  color: string;
+  width: number;
+  opacity: number;
+  anchor: InkStrokeAnchor;
+  points: Array<[number, number, number]>;
+  createdAt: string;
+}
+
+export interface InkAnnotationDoc {
+  targetKey: string;
+  strokes: InkStroke[];
+  updatedAt: string;
+}
+
+export interface InkRegionContext {
+  strokeCount: number;
+  toolsUsed: InkToolKind[];
+  colorsUsed: string[];
+  circledExcerpts: Array<{
+    text: string;
+    tools: InkToolKind[];
+    colors: string[];
+    bbox: [number, number, number, number];
+  }>;
+  updatedAt: string;
+}
+
 export interface KnowledgeCard {
   id: string;
   pluginId: string;
@@ -45,13 +103,10 @@ export interface KnowledgeCard {
   summary: string;
   renderKind: CardRenderKind;
   content: string; // Markdown text OR full sandboxed HTML source for interactive-html
-  highlights?: Array<{
-    id: string;
-    text: string;
-    color: 'yellow' | 'mint' | 'coral' | 'sky';
-  }>;
+  highlights?: CardHighlight[];
   videoMeta?: {
     sourceUrl?: string;
+    sourceRefName?: string;
     durationSec?: number;
     transcript?: Array<{ startSec: number; endSec: number; text: string }>;
     notes: VideoHighlightNote[];
@@ -307,6 +362,8 @@ export interface AgentChatRequest {
   reasoningEffort?: 'low' | 'medium' | 'high';
   /** Active UI locale for response language alignment */
   locale?: AppLocale;
+  /** Live perception of user's ink annotations on the active card */
+  inkContext?: InkRegionContext;
 }
 
 export interface OSCommandRequest {

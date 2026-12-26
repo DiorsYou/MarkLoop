@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import type {
@@ -12,12 +12,15 @@ import {
   Check,
   Clock,
   FileCode2,
+  FileVideo,
   FolderPlus,
   HardDrive,
   Loader2,
+  Monitor,
   Paperclip,
   Plus,
   Sparkles,
+  Video,
   Wand2,
   X,
 } from 'lucide-react';
@@ -30,7 +33,20 @@ import {
   type WorkbenchMessageKey,
 } from './workbenchI18n';
 
-export type CardCreatorTab = 'ai-extract' | 'manual';
+export type CardCreatorTab = 'ai-extract' | 'video-companion' | 'manual';
+
+const VIDEO_EXTS = new Set(['.mp4', '.webm', '.mkv', '.mov', '.avi']);
+
+function isVideoRefFile(ref: ReferenceFileItem): boolean {
+  const raw = (ref.ext || ref.name || ref.filename || '').toLowerCase();
+  const dot = raw.lastIndexOf('.');
+  return dot >= 0 && VIDEO_EXTS.has(raw.slice(dot));
+}
+
+function stripExt(name: string): string {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? name.slice(0, dot) : name;
+}
 
 export interface CardCreatorModalProps {
   open: boolean;
@@ -154,7 +170,12 @@ export function CardCreatorModal({
   const [extracting, setExtracting] = useState(false);
   const [extractError, setExtractError] = useState<string | null>(null);
 
-  // Tab 2: Manual Card State
+  // Tab 2: Video Companion State
+  const [selectedVideoRefName, setSelectedVideoRefName] = useState<string>('');
+  const [videoCardTitle, setVideoCardTitle] = useState('');
+  const [creatingVideo, setCreatingVideo] = useState(false);
+
+  // Tab 3: Manual Card State
   const [title, setTitle] = useState('');
   const [tag, setTag] = useState('');
   const [summary, setSummary] = useState('');
@@ -164,6 +185,27 @@ export function CardCreatorModal({
   const [estimatedMinutes, setEstimatedMinutes] = useState(5);
   const [content, setContent] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  const videoReferences = useMemo(
+    () => references.filter((r) => isVideoRefFile(r)),
+    [references]
+  );
+
+  // Keep selectedVideoRefName synced cleanly with mounted video files
+  useEffect(() => {
+    if (videoReferences.length === 0) {
+      setSelectedVideoRefName('');
+      return;
+    }
+    const valid = videoReferences.some(
+      (r) => (r.name || r.filename) === selectedVideoRefName
+    );
+    if (!valid) {
+      setSelectedVideoRefName(
+        videoReferences[0].name || videoReferences[0].filename
+      );
+    }
+  }, [videoReferences, selectedVideoRefName]);
 
   // Sync tab & clean transient notices whenever the modal opens
   useEffect(() => {
@@ -321,6 +363,68 @@ export function CardCreatorModal({
     }
   };
 
+  const handleCreateLocalVideoCard = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedVideoRefName || creatingVideo) return;
+    setCreatingVideo(true);
+    try {
+      const derivedTitle =
+        videoCardTitle.trim() || stripExt(selectedVideoRefName);
+      const created = await addCard(plugin.id, {
+        title: derivedTitle,
+        tag: t('wall.videoTag'),
+        summary: t('wall.videoLocalDefaultSummary', {
+          name: selectedVideoRefName,
+        }),
+        renderKind: 'video-companion',
+        content: '',
+        accent: 'lilac',
+        bentoSpan: 'feature',
+        estimatedMinutes: 30,
+        videoMeta: {
+          sourceRefName: selectedVideoRefName,
+          notes: [],
+        },
+      });
+      if (created) {
+        setVideoCardTitle('');
+        onCardCreated(created.id);
+        onClose();
+      }
+    } finally {
+      setCreatingVideo(false);
+    }
+  };
+
+  const handleCreateCaptureVideoCard = async () => {
+    if (creatingVideo) return;
+    setCreatingVideo(true);
+    try {
+      const derivedTitle =
+        videoCardTitle.trim() || t('wall.videoCaptureDefaultTitle');
+      const created = await addCard(plugin.id, {
+        title: derivedTitle,
+        tag: t('wall.videoTag'),
+        summary: t('wall.videoCaptureDefaultSummary'),
+        renderKind: 'video-companion',
+        content: '',
+        accent: 'lilac',
+        bentoSpan: 'feature',
+        estimatedMinutes: 30,
+        videoMeta: {
+          notes: [],
+        },
+      });
+      if (created) {
+        setVideoCardTitle('');
+        onCardCreated(created.id);
+        onClose();
+      }
+    } finally {
+      setCreatingVideo(false);
+    }
+  };
+
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim() || submitting) return;
@@ -427,30 +531,42 @@ export function CardCreatorModal({
               </div>
             </div>
 
-            {/* Clean 2-Tab Switcher */}
-            <div className="px-4 pt-3 pb-2.5 border-b border-dashed border-current/25 flex items-center gap-2 shrink-0">
+            {/* Clean 3-Tab Switcher (AI Extract | Video Companion | Manual) */}
+            <div className="px-4 pt-3 pb-2.5 border-b border-dashed border-current/25 flex flex-wrap items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setActiveTab('ai-extract')}
-                className={`flex-1 py-2 px-3 rounded-xl border-[1.5px] border-current text-xs sm:text-[13px] font-black inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                className={`flex-1 min-w-[140px] py-2 px-2.5 rounded-xl border-[1.5px] border-current text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                   activeTab === 'ai-extract'
                     ? 'fill-lilac shadow-[2px_2px_0_var(--shadow-ink)]'
                     : 'fill-paper opacity-75 hover:opacity-100'
                 }`}
               >
-                <Wand2 className="w-4 h-4 shrink-0" />
+                <Wand2 className="w-3.5 h-3.5 shrink-0" />
                 {t('wall.tabAiExtract')}
               </button>
               <button
                 type="button"
+                onClick={() => setActiveTab('video-companion')}
+                className={`py-2 px-3 rounded-xl border-[1.5px] border-current text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer shrink-0 ${
+                  activeTab === 'video-companion'
+                    ? 'fill-sky shadow-[2px_2px_0_var(--shadow-ink)]'
+                    : 'fill-paper opacity-75 hover:opacity-100'
+                }`}
+              >
+                <Video className="w-3.5 h-3.5 shrink-0" />
+                {t('wall.tabVideoCompanion')}
+              </button>
+              <button
+                type="button"
                 onClick={() => setActiveTab('manual')}
-                className={`py-2 px-4 rounded-xl border-[1.5px] border-current text-xs sm:text-[13px] font-black inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer shrink-0 ${
+                className={`py-2 px-3 rounded-xl border-[1.5px] border-current text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer shrink-0 ${
                   activeTab === 'manual'
                     ? 'fill-cream shadow-[2px_2px_0_var(--shadow-ink)]'
                     : 'fill-paper opacity-75 hover:opacity-100'
                 }`}
               >
-                <Plus className="w-4 h-4 shrink-0" />
+                <Plus className="w-3.5 h-3.5 shrink-0" />
                 {t('wall.tabManual')}
               </button>
             </div>
@@ -698,8 +814,201 @@ export function CardCreatorModal({
                   </button>
                 </div>
               </form>
+            ) : activeTab === 'video-companion' ? (
+              /* TAB 2: Video Companion (Mounted Local Video or Live Window Capture) */
+              <form
+                onSubmit={(e) => void handleCreateLocalVideoCard(e)}
+                className="flex-1 min-h-0 flex flex-col"
+              >
+                <div className="flex-1 min-h-0 overflow-y-auto ink-scroll px-4 py-3.5 space-y-3.5">
+                  {/* Optional custom card title */}
+                  <div className="space-y-1">
+                    <label className="text-xs font-black block">
+                      {t('wall.videoTitleLabel')}
+                    </label>
+                    <input
+                      type="text"
+                      value={videoCardTitle}
+                      onChange={(e) => setVideoCardTitle(e.target.value)}
+                      placeholder={t('wall.videoTitlePlaceholder')}
+                      className="w-full rounded-xl border-[1.5px] border-current fill-paper px-3 py-2 text-xs sm:text-[13px] font-bold focus:outline-none"
+                    />
+                  </div>
+
+                  {/* Option 1: Mounted Local Video */}
+                  <div className="rounded-xl border-2 border-current fill-paper p-3 space-y-2.5 shadow-[2px_2px_0_var(--shadow-ink)]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-black inline-flex items-center gap-1.5">
+                        <FileVideo className="w-4 h-4 shrink-0" />
+                        {t('wall.videoStepLocalTitle')}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {desktopMode ? (
+                          <button
+                            type="button"
+                            disabled={linkingLocal}
+                            onClick={() => void onPickFiles()}
+                            className="px-2 py-1 rounded-lg border border-current fill-cream hover:brightness-95 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <HardDrive className="w-3 h-3" />
+                            {t('wall.addFilesShort')}
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              disabled={uploadingRef}
+                              onClick={onTriggerUpload}
+                              className="px-2 py-1 rounded-lg border border-current fill-sky hover:brightness-95 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            >
+                              <Paperclip className="w-3 h-3" />
+                              {t('wall.uploadShort')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setInlineLinkOpen((v) => !v)}
+                              className={`px-2 py-1 rounded-lg border border-current text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
+                                inlineLinkOpen ? 'fill-coral' : 'fill-cream'
+                              }`}
+                            >
+                              <HardDrive className="w-3 h-3" />
+                              {t('wall.linkPathShort')}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {!desktopMode && inlineLinkOpen && (
+                      <div className="rounded-xl border-[1.5px] border-current fill-cream p-2 flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={inlineLinkPath}
+                          onChange={(e) => setInlineLinkPath(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleInlineLinkSubmit();
+                            }
+                          }}
+                          placeholder={t('wall.linkPlaceholder')}
+                          className="flex-1 min-w-0 rounded-lg border-[1.5px] border-current fill-paper px-2.5 py-1.5 text-xs font-mono font-bold focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={linkingLocal || !inlineLinkPath.trim()}
+                          onClick={() => void handleInlineLinkSubmit()}
+                          className="ink-btn fill-mint px-2.5 py-1.5 text-xs font-black shrink-0 cursor-pointer disabled:opacity-50"
+                        >
+                          {linkingLocal ? t('wall.linking') : t('wall.linkNow')}
+                        </button>
+                      </div>
+                    )}
+
+                    {videoReferences.length === 0 ? (
+                      <div className="rounded-xl border-2 border-dashed border-current/40 fill-cream p-3.5 text-center text-xs font-bold opacity-85">
+                        {t('wall.videoNoRefsHint')}
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border-[1.5px] border-current/55 bg-[var(--bg-muted)] p-1.5 max-h-[155px] overflow-y-auto ink-scroll space-y-1">
+                        {videoReferences.map((ref) => {
+                          const refName = ref.name || ref.filename;
+                          const selected = selectedVideoRefName === refName;
+                          return (
+                            <label
+                              key={ref.id}
+                              className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border cursor-pointer transition-colors ${
+                                selected
+                                  ? 'border-current fill-lilac font-black shadow-[1px_1px_0_var(--shadow-ink)]'
+                                  : 'border-transparent hover:border-current/30 opacity-80 font-bold'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2 min-w-0 text-xs">
+                                <input
+                                  type="radio"
+                                  name="video-companion-source"
+                                  checked={selected}
+                                  onChange={() => setSelectedVideoRefName(refName)}
+                                  className="sr-only"
+                                />
+                                <span
+                                  className={`w-3.5 h-3.5 rounded-full border-[1.5px] border-current flex items-center justify-center shrink-0 ${
+                                    selected ? 'fill-mint' : 'fill-paper'
+                                  }`}
+                                >
+                                  {selected && (
+                                    <span className="w-1.5 h-1.5 rounded-full bg-current" />
+                                  )}
+                                </span>
+                                <span
+                                  className="truncate"
+                                  title={ref.localPath || refName}
+                                >
+                                  {refName}
+                                </span>
+                              </span>
+                              <span className="text-[10px] font-black opacity-75 shrink-0">
+                                {ref.source === 'linked'
+                                  ? t('wall.refLinkedShort')
+                                  : formatFileSize(ref.sizeBytes || ref.size)}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={creatingVideo || !selectedVideoRefName}
+                        className="ink-btn fill-lilac px-3.5 py-1.5 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+                      >
+                        {creatingVideo ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <FileVideo className="w-3.5 h-3.5" />
+                        )}
+                        {t('wall.videoCreateLocalBtn')}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Option 2: 1-Click Live Course Window Capture Companion */}
+                  <div className="rounded-xl border-2 border-current fill-mint p-3 flex flex-col gap-2 shadow-[2px_2px_0_var(--shadow-ink)]">
+                    <div className="text-xs font-black inline-flex items-center gap-1.5">
+                      <Monitor className="w-4 h-4 shrink-0" />
+                      {t('wall.videoStepCaptureTitle')}
+                    </div>
+                    <p className="text-[11.5px] font-bold opacity-85 leading-relaxed m-0">
+                      {t('wall.videoStepCaptureDesc')}
+                    </p>
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={creatingVideo}
+                        onClick={() => void handleCreateCaptureVideoCard()}
+                        className="ink-btn fill-paper px-3.5 py-1.5 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Monitor className="w-3.5 h-3.5" />
+                        {t('wall.videoCreateCaptureBtn')}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="px-4 py-3 border-t-2 border-current/15 bg-[var(--bg-surface)] flex items-center justify-end gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="ink-btn fill-paper px-3 py-1.5 text-xs font-bold cursor-pointer"
+                  >
+                    {t('wall.cancel')}
+                  </button>
+                </div>
+              </form>
             ) : (
-              /* TAB 2: Manual Card Creation */
+              /* TAB 3: Manual Card Creation */
               <form
                 onSubmit={(e) => void handleCreateSubmit(e)}
                 className="flex-1 min-h-0 flex flex-col"

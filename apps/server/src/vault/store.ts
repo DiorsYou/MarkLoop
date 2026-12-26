@@ -13,6 +13,8 @@ import type {
   DesktopCloseBehavior,
   DiagnosticErrorEntry,
   FSRSCardState,
+  InkAnnotationDoc,
+  InkStroke,
   KnowledgeCard,
   KnowledgePluginManifest,
   KnowledgePluginWithCards,
@@ -164,7 +166,9 @@ const STARTER_PLUGIN_ORDER: Record<string, number> = {
 };
 
 const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,119}$/;
+const SAFE_TARGET_KEY_RE = /^[a-zA-Z0-9._:-]{1,160}$/;
 const SAFE_TOOL_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_-]{1,63}$/;
+const MAX_ANNOTATION_STROKES = 2000;
 const SAFE_EXT_RE = /^\.[a-z0-9]{1,12}$/;
 const CLEAR_KEY_SENTINEL = '__CLEAR__';
 const OPENCODE_DEFAULT_BASE_URL = 'https://opencode.ai/zen/go/v1';
@@ -382,6 +386,25 @@ function assertSafeId(id: string, label: string): string {
   return trimmed;
 }
 
+export function assertSafeAnnotationKey(targetKey: string): string {
+  if (typeof targetKey !== 'string') {
+    throw new Error('Invalid annotation targetKey: expected string');
+  }
+  const trimmed = targetKey.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('.') ||
+    trimmed.includes('..') ||
+    trimmed.includes('/') ||
+    trimmed.includes('\\') ||
+    trimmed.includes('\0') ||
+    !SAFE_TARGET_KEY_RE.test(trimmed)
+  ) {
+    throw new Error(`Invalid annotation targetKey: "${targetKey}"`);
+  }
+  return trimmed;
+}
+
 function slugifyId(prefix: string, raw: string): string {
   const ascii = raw
     .toLowerCase()
@@ -556,6 +579,7 @@ export class VaultStore {
   private readonly chatsDir: string;
   private readonly snapshotsDir: string;
   private readonly revisionsDir: string;
+  private readonly annotationsDir: string;
   private readonly referencesDir: string;
   private readonly toolsDir: string;
   private readonly plansFile: string;
@@ -583,6 +607,7 @@ export class VaultStore {
     this.chatsDir = path.join(this.vaultDir, 'chats');
     this.snapshotsDir = path.join(this.vaultDir, 'snapshots');
     this.revisionsDir = path.join(this.vaultDir, 'revisions');
+    this.annotationsDir = path.join(this.vaultDir, 'annotations');
     this.referencesDir = path.join(this.vaultDir, 'references');
     this.toolsDir = path.join(this.vaultDir, 'tools');
     this.plansFile = path.join(this.vaultDir, 'plans.json');
@@ -608,6 +633,7 @@ export class VaultStore {
     fs.mkdirSync(this.chatsDir, { recursive: true });
     fs.mkdirSync(this.snapshotsDir, { recursive: true });
     fs.mkdirSync(this.revisionsDir, { recursive: true });
+    fs.mkdirSync(this.annotationsDir, { recursive: true });
     fs.mkdirSync(this.referencesDir, { recursive: true });
     fs.mkdirSync(this.toolsDir, { recursive: true });
   }
@@ -1176,8 +1202,71 @@ export class VaultStore {
       fs.unlinkSync(filePath);
     }
     this.removeCardFromIndex(existing.id);
+    try {
+      this.deleteAnnotationDoc(`card:${existing.id}`);
+    } catch {
+      // Fail-soft on optional annotation cleanup.
+    }
     this.touchPluginUpdatedAt(existing.pluginId, new Date().toISOString());
     return true;
+  }
+
+  // -------------------- Vector Ink Annotations (vault/annotations/) --------------------
+
+  private annotationFilePath(targetKey: string): string {
+    const safeKey = assertSafeAnnotationKey(targetKey);
+    const safeFilename = `${encodeURIComponent(safeKey)}.json`;
+    const filePath = path.join(this.annotationsDir, safeFilename);
+    if (!isPathInsideDir(filePath, this.annotationsDir)) {
+      throw new Error(`Invalid annotation targetKey: "${targetKey}"`);
+    }
+    return filePath;
+  }
+
+  getAnnotationDoc(targetKey: string): InkAnnotationDoc {
+    const safeKey = assertSafeAnnotationKey(targetKey);
+    const filePath = this.annotationFilePath(safeKey);
+    const raw = readJsonFile<InkAnnotationDoc>(filePath);
+    if (!raw || !Array.isArray(raw.strokes)) {
+      return {
+        targetKey: safeKey,
+        strokes: [],
+        updatedAt: '',
+      };
+    }
+    return {
+      targetKey: safeKey,
+      strokes: raw.strokes.slice(-MAX_ANNOTATION_STROKES),
+      updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
+    };
+  }
+
+  saveAnnotationDoc(targetKey: string, strokes: InkStroke[]): InkAnnotationDoc {
+    const safeKey = assertSafeAnnotationKey(targetKey);
+    this.ensureDirs();
+    const filePath = this.annotationFilePath(safeKey);
+    const validStrokes = (Array.isArray(strokes) ? strokes : [])
+      .filter((s) => s && typeof s.id === 'string' && Array.isArray(s.points))
+      .slice(-MAX_ANNOTATION_STROKES);
+    const doc: InkAnnotationDoc = {
+      targetKey: safeKey,
+      strokes: validStrokes,
+      updatedAt: new Date().toISOString(),
+    };
+    writeJsonFile(filePath, doc);
+    return doc;
+  }
+
+  deleteAnnotationDoc(targetKey: string): boolean {
+    const safeKey = assertSafeAnnotationKey(targetKey);
+    const filePath = this.annotationFilePath(safeKey);
+    if (!fs.existsSync(filePath)) return false;
+    try {
+      fs.unlinkSync(filePath);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   searchCards(query: string): KnowledgeCard[] {

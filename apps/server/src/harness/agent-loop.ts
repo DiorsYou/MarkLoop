@@ -296,6 +296,17 @@ function buildOfflineSimulationReply(params: {
     lines.push(`📊 **已读取你的互动卡片实时参数**：${telemetryPairs}。你刚才的调节已经实时同步进上下文，接入在线模型后可直接基于这些数值做动态诊断！`);
   }
 
+  if (req.inkContext && req.inkContext.strokeCount > 0) {
+    const excerptPreview = req.inkContext.circledExcerpts
+      .slice(0, 2)
+      .map((e) => `「${e.text.slice(0, 36)}」`)
+      .join('、');
+    lines.push('');
+    lines.push(
+      `✏️ **已自动感知左侧圈画标注**（共 ${req.inkContext.strokeCount} 笔${excerptPreview ? `，命中：${excerptPreview}` : ''}）。接入在线模型后将自动围绕你圈出的区域做精准解答！`,
+    );
+  }
+
   if (compareCard) {
     lines.push('');
     lines.push(`🔀 **双卡跨概念对比**：**《${card.title}》** vs **《${compareCard.title}》**`);
@@ -437,6 +448,11 @@ export async function runAgentLoop(
   const offlineMode = resolved === null;
   const modelUsed = resolved ? `${resolved.provider}/${resolved.modelName}` : 'offline-demo-simulator';
 
+  const fallbackAnnotationDoc =
+    !req.inkContext || req.inkContext.strokeCount === 0
+      ? store.getAnnotationDoc(`card:${card.id}`)
+      : null;
+
   await emitTrace({
     type: 'loop_start',
     summary: offlineMode
@@ -459,6 +475,10 @@ export async function runAgentLoop(
       steeredFromInterrupt: Boolean(req.interruptedPreviousText),
       hasCompareCard: Boolean(compareCard),
       hasWidgetTelemetry: Boolean(req.widgetTelemetry && Object.keys(req.widgetTelemetry).length > 0),
+      hasInkContext: Boolean(
+        (req.inkContext && req.inkContext.strokeCount > 0) ||
+          (fallbackAnnotationDoc && fallbackAnnotationDoc.strokes.length > 0),
+      ),
       hasFrame: Boolean(req.frameDataUrl),
       videoTimestampSec: req.videoTimestampSec,
     },
@@ -528,6 +548,8 @@ export async function runAgentLoop(
     locale: effectiveLocale,
     reasoningEffort: req.reasoningEffort,
     widgetTelemetry: req.widgetTelemetry,
+    inkContext: req.inkContext,
+    fallbackAnnotationDoc,
     videoTimestampSec: req.videoTimestampSec,
     visionDescription,
     hasAttachedFrame: Boolean(req.frameDataUrl),

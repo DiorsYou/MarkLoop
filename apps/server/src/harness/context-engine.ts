@@ -6,6 +6,9 @@ import type {
   ChatMessage,
   ContextBudgetSnapshot,
   HarnessTraceEvent,
+  InkAnnotationDoc,
+  InkRegionContext,
+  InkStroke,
   KnowledgeCard,
   KnowledgePluginManifest,
   LearningSkillDefinition,
@@ -76,7 +79,7 @@ export function buildStableSystemPrefix(plugin: KnowledgePluginManifest): string
     '',
     '## 全局教学与 Harness 准则（Stable Prefix）',
     '1. 表达清晰直接、重点突出，按手账笔记格式排版：短小清晰的标题与分点清单，在最关键的 1–3 处核心结论上克制使用 `==荧光笔重点==` 标记；代码示例标注语言标签（如 ```python），概念对比优先用简洁表格，避免空泛说教。',
-    '2. 当用户操作了「互动卡片组件（Widget Telemetry）」时，先结合他们当前调节的具体数值进行诊断与解释。',
+    '2. 当用户操作了「互动卡片组件（Widget Telemetry）」或在左侧卡片上做了「划重点批注 / 手绘圈画（Ink Awareness）」时，优先结合他们当前调节的具体数值、圈出的原文片段与批注进行针对性讲解与诊断；如需跨卡查看用户在整个插件里圈画/批注了哪些重点，可调用 `read_card_annotations`。',
     '3. 当用户拖入「对比卡片（Compare Card）」时，明确对比两张知识卡片的异同、适用边界与联结关系。',
     '4. 当涉及网课时间戳与画面解析时，紧扣当前时间点前后字幕与 Vision Bridge 提取的视觉信息。',
     '5. 当插件存在用户上传或本地零拷贝挂载的参考资料（PDF/EPUB/Word/Excel/HTML/Markdown/SRT/图片/音视频）时，先调用 `inspect_reference_file` 的 `mode="toc"` 获取目录与元数据，再按需用 `mode="search"` 定位关键词所在页/章节/偏移，最后用 `mode="chunk"`（指定 `pageStart`/`pageEnd` 或 `offset`/`maxChars`）只读取目标片段。读取完成后可自主组合 `create_card`、`update_card`、`create_plan_item`、`pin_sticky_note` 整理知识。',
@@ -118,12 +121,77 @@ export interface ReferenceContextItem {
   enabled?: boolean;
 }
 
+function computeStrokeBbox(stroke: InkStroke): [number, number, number, number] {
+  let minX = 1;
+  let minY = 1;
+  let maxX = 0;
+  let maxY = 0;
+  for (const pt of stroke.points) {
+    const x = pt[0];
+    const y = pt[1];
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+  return [
+    Number(minX.toFixed(3)),
+    Number(minY.toFixed(3)),
+    Number(maxX.toFixed(3)),
+    Number(maxY.toFixed(3)),
+  ];
+}
+
+function buildInkContextSection(
+  inkContext?: InkRegionContext | null,
+  fallbackAnnotationDoc?: InkAnnotationDoc | null,
+): string | null {
+  if (inkContext && inkContext.strokeCount > 0) {
+    const lines: string[] = [
+      '## 用户左侧圈画区域（Live Ink Awareness）',
+      `- 总笔画数: ${inkContext.strokeCount} | 工具: ${inkContext.toolsUsed.join(', ') || 'pen'} | 颜色: ${inkContext.colorsUsed.join(', ') || 'default'}`,
+    ];
+    if (inkContext.circledExcerpts.length > 0) {
+      lines.push('- 圈画命中的正文片段：');
+      for (const item of inkContext.circledExcerpts.slice(0, 12)) {
+        const bboxStr = item.bbox.map((v) => v.toFixed(2)).join(',');
+        lines.push(
+          `  - [${item.tools.join('/')} · ${item.colors.join('/')} · 位置(${bboxStr})] ${truncateText(item.text.replace(/\s+/g, ' ').trim(), 220)}`,
+        );
+      }
+    } else {
+      lines.push('- 用户在当前卡片画面上做了手绘圈画标注（可结合附带截图或卡片正文回应）。');
+    }
+    return lines.join('\n');
+  }
+
+  if (fallbackAnnotationDoc && fallbackAnnotationDoc.strokes.length > 0) {
+    const toolsUsed = Array.from(new Set(fallbackAnnotationDoc.strokes.map((s) => s.tool)));
+    const colorsUsed = Array.from(new Set(fallbackAnnotationDoc.strokes.map((s) => s.color)));
+    const regions = fallbackAnnotationDoc.strokes
+      .slice(-8)
+      .map((s) => {
+        const bbox = computeStrokeBbox(s).map((v) => v.toFixed(2)).join(',');
+        return `  - [${s.tool} · ${s.color} · 归一化位置(${bbox})]`;
+      });
+    return [
+      '## 用户左侧圈画记录（Persisted Ink Annotations）',
+      `- 已保存笔画数: ${fallbackAnnotationDoc.strokes.length} | 工具: ${toolsUsed.join(', ')} | 颜色: ${colorsUsed.join(', ')}`,
+      ...regions,
+    ].join('\n');
+  }
+
+  return null;
+}
+
 function buildCardContextBlock(params: {
   card: KnowledgeCard;
   mode: AgentChatRequest['mode'];
   locale?: AppLocale;
   reasoningEffort?: AgentChatRequest['reasoningEffort'];
   widgetTelemetry?: Record<string, unknown>;
+  inkContext?: InkRegionContext | null;
+  fallbackAnnotationDoc?: InkAnnotationDoc | null;
   videoTimestampSec?: number;
   visionDescription?: string | null;
   hasAttachedFrame?: boolean;
@@ -141,6 +209,8 @@ function buildCardContextBlock(params: {
     locale,
     reasoningEffort,
     widgetTelemetry,
+    inkContext,
+    fallbackAnnotationDoc,
     videoTimestampSec,
     visionDescription,
     hasAttachedFrame,
@@ -191,8 +261,17 @@ function buildCardContextBlock(params: {
   );
 
   if (card.highlights && card.highlights.length > 0) {
-    const hlLines = card.highlights.slice(-10).map((h) => `- [${h.color}] ${h.text}`);
-    parts.push(`## 用户荧光笔划重点\n${hlLines.join('\n')}`);
+    const hlLines = card.highlights.slice(-15).map((h) => {
+      const styleTag = h.style && h.style !== 'highlight' ? ` · ${h.style}` : '';
+      const notePart = h.note?.trim() ? ` —— 批注: ${truncateText(h.note.trim(), 200)}` : '';
+      return `- [${h.color}${styleTag}] ${truncateText(h.text, 220)}${notePart}`;
+    });
+    parts.push(`## 用户划重点与批注（Highlights & Notes）\n${hlLines.join('\n')}`);
+  }
+
+  const inkSection = buildInkContextSection(inkContext, fallbackAnnotationDoc);
+  if (inkSection) {
+    parts.push(inkSection);
   }
 
   if (widgetTelemetry && Object.keys(widgetTelemetry).length > 0) {
@@ -468,6 +547,8 @@ export interface BuildContextInput {
   userMessage: string;
   mode: AgentChatRequest['mode'];
   widgetTelemetry?: Record<string, unknown>;
+  inkContext?: InkRegionContext | null;
+  fallbackAnnotationDoc?: InkAnnotationDoc | null;
   videoTimestampSec?: number;
   visionDescription?: string | null;
   hasAttachedFrame?: boolean;
@@ -509,6 +590,8 @@ export class ContextEngine {
       locale,
       reasoningEffort,
       widgetTelemetry,
+      inkContext,
+      fallbackAnnotationDoc,
       videoTimestampSec,
       visionDescription,
       hasAttachedFrame,
@@ -535,6 +618,8 @@ export class ContextEngine {
       locale,
       reasoningEffort,
       widgetTelemetry,
+      inkContext,
+      fallbackAnnotationDoc,
       videoTimestampSec,
       visionDescription,
       hasAttachedFrame,

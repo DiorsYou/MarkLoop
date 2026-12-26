@@ -13,6 +13,7 @@ import type {
   ExtractCardsResponse,
   ForgePluginRequest,
   HarnessTraceEvent,
+  InkRegionContext,
   KnowledgeCard,
   KnowledgePluginWithCards,
   LearningSkillDefinition,
@@ -73,6 +74,19 @@ export interface CompactChatResult {
   beforeTokens: number;
   afterTokens: number;
   compactedCount: number;
+}
+
+export interface PendingAgentAttachment {
+  dataUrl: string;
+  suggestedPrompt?: string;
+  label?: string;
+  videoTimestampSec?: number;
+}
+
+export interface CardInkAwarenessEntry {
+  context: InkRegionContext;
+  captureSnapshot?: () => Promise<string | null>;
+  dirtyForVision: boolean;
 }
 
 export const DEFAULT_UI_PREFERENCES: UIPreferences = {
@@ -672,6 +686,7 @@ export interface OSStoreState {
   customTools: CustomToolDefinition[];
   pendingToolProposals: PendingToolProposal[];
   widgetTelemetry: Record<string, Record<string, unknown>>;
+  cardInkAwareness: Record<string, CardInkAwarenessEntry>;
   traces: HarnessTraceEvent[];
   contextBudget: ContextBudgetSnapshot | null;
   settings: PublicSettings | null;
@@ -680,6 +695,7 @@ export interface OSStoreState {
   uiFullscreenCard: { open: boolean; seq: number } | null;
   focusTimer: FocusTimerState | null;
   pendingAgentDraft: { text: string; seq: number } | null;
+  pendingAgentAttachment: PendingAgentAttachment | null;
   xrayOpen: boolean;
   settingsOpen: boolean;
   settingsTab: SettingsTab;
@@ -693,6 +709,7 @@ export interface OSStoreState {
   selectCard: (cardId: string) => Promise<void>;
   setCompareCard: (cardId: string | null) => void;
   setWidgetTelemetry: (cardId: string, payload: Record<string, unknown>) => void;
+  setCardInkAwareness: (cardId: string, entry: CardInkAwarenessEntry | null) => void;
   abortAgentStream: (mode?: 'stop' | 'steer') => AbortAgentStreamResult;
   enqueueAgentMessage: (opts: SendAgentMessageOpts, cardId?: string) => void;
   clearQueuedAgentMessage: () => void;
@@ -713,6 +730,7 @@ export interface OSStoreState {
       accent: AccentToken;
       bentoSpan?: BentoSpan;
       estimatedMinutes?: number;
+      videoMeta?: KnowledgeCard['videoMeta'];
     },
   ) => Promise<KnowledgeCard | null>;
   updateCard: (
@@ -757,6 +775,7 @@ export interface OSStoreState {
   syncCloseBehaviorFromDesktop: (behavior: DesktopCloseBehavior) => void;
   applyUIAction: (action: UIActionEvent) => void;
   setPendingAgentDraft: (text: string | null) => void;
+  setPendingAgentAttachment: (att: PendingAgentAttachment | null) => void;
   startFocusTimer: (minutes: number, label?: string) => void;
   toggleFocusTimerRunning: () => void;
   tickFocusTimer: () => void;
@@ -802,6 +821,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   customTools: [],
   pendingToolProposals: [],
   widgetTelemetry: {},
+  cardInkAwareness: {},
   traces: [],
   contextBudget: null,
   settings: null,
@@ -810,6 +830,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   uiFullscreenCard: null,
   focusTimer: null,
   pendingAgentDraft: null,
+  pendingAgentAttachment: null,
   xrayOpen: false,
   settingsOpen: false,
   settingsTab: 'api',
@@ -938,6 +959,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     set({
       level: 'home',
       compareCardId: null,
+      pendingAgentAttachment: null,
     });
   },
 
@@ -1006,6 +1028,23 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         },
       },
     }));
+  },
+
+  setCardInkAwareness: (cardId, entry) => {
+    set((state) => {
+      if (!entry) {
+        if (!(cardId in state.cardInkAwareness)) return state;
+        const next = { ...state.cardInkAwareness };
+        delete next[cardId];
+        return { cardInkAwareness: next };
+      }
+      return {
+        cardInkAwareness: {
+          ...state.cardInkAwareness,
+          [cardId]: entry,
+        },
+      };
+    });
   },
 
   abortOSCommand: (mode = 'stop') => {
@@ -1515,6 +1554,46 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     let streamErrored = false;
     let shouldRefreshVault = false;
 
+    const awareness = get().cardInkAwareness[cardId];
+    const inkContext = awareness?.context;
+    let effectiveFrameDataUrl = opts.frameDataUrl;
+    const currentSettings = get().settings;
+    const visionCapable = Boolean(
+      currentSettings?.primarySupportsVision || currentSettings?.vision.enabled,
+    );
+
+    if (
+      !effectiveFrameDataUrl &&
+      awareness?.dirtyForVision &&
+      visionCapable &&
+      typeof awareness.captureSnapshot === 'function'
+    ) {
+      try {
+        const captured = await awareness.captureSnapshot();
+        if (captured) {
+          effectiveFrameDataUrl = captured;
+        }
+      } catch {
+        // Fail soft: still forward inkContext text excerpts if snapshot capture fails
+      }
+      set((s) => {
+        const existing = s.cardInkAwareness[cardId];
+        if (!existing || existing.context.updatedAt !== awareness.context.updatedAt) {
+          return s;
+        }
+        return {
+          cardInkAwareness: {
+            ...s.cardInkAwareness,
+            [cardId]: { ...existing, dirtyForVision: false },
+          },
+        };
+      });
+    }
+
+    if (myGen !== activeStreamGeneration || controller.signal.aborted) {
+      return;
+    }
+
     try {
       await api.streamAgentChat(
         {
@@ -1524,7 +1603,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           mode: opts.mode,
           compareCardId: effectiveCompareId,
           widgetTelemetry: get().widgetTelemetry[cardId],
-          frameDataUrl: opts.frameDataUrl,
+          inkContext,
+          frameDataUrl: effectiveFrameDataUrl,
           videoTimestampSec: opts.videoTimestampSec,
           skillCommand: opts.skillCommand,
           mentionedRefNames:
@@ -1885,6 +1965,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     set((s) => {
       const nextChats = { ...s.chatsByCard };
       delete nextChats[cardId];
+      const nextInkAwareness = { ...s.cardInkAwareness };
+      delete nextInkAwareness[cardId];
       return {
         error: null,
         plugins: s.plugins.map((p) =>
@@ -1893,6 +1975,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         activeCardId: nextActiveCardId,
         compareCardId: s.compareCardId === cardId ? null : s.compareCardId,
         chatsByCard: nextChats,
+        cardInkAwareness: nextInkAwareness,
       };
     });
 
@@ -2328,6 +2411,14 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         seq: nextUiSignalSeq(),
       },
     });
+  },
+
+  setPendingAgentAttachment: (att) => {
+    if (!att || !att.dataUrl) {
+      set({ pendingAgentAttachment: null });
+      return;
+    }
+    set({ pendingAgentAttachment: att });
   },
 
   startFocusTimer: (minutes, label) => {

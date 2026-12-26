@@ -366,6 +366,10 @@ export const osEn: OsMessages = {
   // SketchMarkdown
   'markdown.sourceTooltip': 'Source [{num}]: {source}',
 
+  // Vector Ink Snapshot fallback
+  'ink.interactiveSnapshotNote':
+    'Interactive card view (explain using the drawn annotations and active card context)',
+
   // Settings Modal
   'settings.tabApi': 'Models & Display',
   'settings.tabMobile': 'Mobile & Remote',

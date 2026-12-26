@@ -135,7 +135,15 @@ const TOOL_LABEL_KEY_MAP: Record<string, WorkbenchMessageKey> = {
   append_video_note: 'agent.tool.append_video_note',
   vision_bridge: 'agent.tool.vision_bridge',
   save_reference_note: 'agent.tool.save_reference_note',
+  read_card_annotations: 'agent.tool.read_card_annotations',
 };
+
+function formatAttachmentTime(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 function formatToolLabel(name: string, locale: AppLocale): string {
   const mappedKey = TOOL_LABEL_KEY_MAP[name];
@@ -269,6 +277,8 @@ export function AgentPane({
   const pendingToolProposals = useOSStore((s) => s.pendingToolProposals);
   const pendingAgentDraft = useOSStore((s) => s.pendingAgentDraft);
   const setPendingAgentDraft = useOSStore((s) => s.setPendingAgentDraft);
+  const pendingAgentAttachment = useOSStore((s) => s.pendingAgentAttachment);
+  const setPendingAgentAttachment = useOSStore((s) => s.setPendingAgentAttachment);
   const sendAgentMessage = useOSStore((s) => s.sendAgentMessage);
   const abortAgentStream = useOSStore((s) => s.abortAgentStream);
   const enqueueAgentMessage = useOSStore((s) => s.enqueueAgentMessage);
@@ -524,6 +534,25 @@ export function AgentPane({
     }
   }, [streamingReasoning, thinkingExpanded]);
 
+  // Auto-prefill composer prompt when a paused video frame attachment arrives
+  useEffect(() => {
+    if (!pendingAgentAttachment) return;
+    const ta = textareaRef.current;
+    if (!ta || ta.getClientRects().length === 0) return;
+    const suggested = pendingAgentAttachment.suggestedPrompt?.trim();
+    if (suggested) {
+      setInput((curr) => (curr.trim() ? curr : suggested));
+      setCaretPos(suggested.length);
+    }
+    window.requestAnimationFrame(() => {
+      const node = textareaRef.current;
+      if (node && node.getClientRects().length > 0) {
+        node.focus();
+        node.setSelectionRange(node.value.length, node.value.length);
+      }
+    });
+  }, [pendingAgentAttachment]);
+
   // Global Esc to abort active stream cleanly (when popover is closed)
   const detectedTrigger = useMemo(
     () => detectInputTrigger(input, caretPos),
@@ -770,6 +799,14 @@ export function AgentPane({
       });
     }
 
+    const attachmentToSend = !overrideMessage ? pendingAgentAttachment : null;
+
+    if (!effectiveMessage && attachmentToSend) {
+      effectiveMessage =
+        attachmentToSend.suggestedPrompt?.trim() ||
+        t('agent.attachmentDefaultPrompt');
+    }
+
     if (!effectiveMessage) return null;
 
     const effectiveMode =
@@ -797,12 +834,17 @@ export function AgentPane({
       setMentionedStickyIds([]);
       setManualMenu(null);
       setDismissedTriggerKey(null);
+      if (attachmentToSend) {
+        setPendingAgentAttachment(null);
+      }
     }
 
     return {
       message: effectiveMessage,
       mode: effectiveMode,
       compareCardId: compareCard?.id,
+      frameDataUrl: attachmentToSend?.dataUrl,
+      videoTimestampSec: attachmentToSend?.videoTimestampSec,
       skillCommand: skillCmd,
       mentionedRefNames: refsToSend,
       mentionedStickyIds: stickiesToSend,
@@ -1092,7 +1134,10 @@ export function AgentPane({
     setReasoningEffort(next.id);
   };
 
-  const hasDraftToSend = input.trim().length > 0 || activeSkill !== null;
+  const hasDraftToSend =
+    input.trim().length > 0 ||
+    activeSkill !== null ||
+    pendingAgentAttachment !== null;
 
   const renderToolActivityStrip = (live: boolean) => {
     if (activeToolActivities.length === 0) return null;
@@ -1940,6 +1985,41 @@ export function AgentPane({
               onClick={clearQueuedAgentMessage}
               aria-label={t('agent.queuedClearAria')}
               className="p-0.5 rounded hover:bg-black/10 cursor-pointer shrink-0"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        )}
+
+        {/* Attached Circled Frame / Visual Snapshot Preview Strip */}
+        {pendingAgentAttachment && (
+          <div className="mb-1.5 rounded-xl border-[1.5px] border-current fill-lilac p-1.5 flex items-center justify-between gap-2 shadow-[1.5px_1.5px_0_var(--shadow-ink)]">
+            <div className="flex items-center gap-2 min-w-0">
+              <img
+                src={pendingAgentAttachment.dataUrl}
+                alt={pendingAgentAttachment.label || t('agent.attachmentLabel')}
+                className="w-12 h-8 object-cover rounded-md border-[1.5px] border-current bg-black shrink-0"
+              />
+              <div className="min-w-0">
+                <div className="text-[11px] font-black truncate">
+                  {pendingAgentAttachment.label || t('agent.attachmentLabel')}
+                </div>
+                {typeof pendingAgentAttachment.videoTimestampSec === 'number' && (
+                  <div className="text-[9.5px] font-mono font-extrabold opacity-80">
+                    {t('agent.attachmentTimestamp', {
+                      time: formatAttachmentTime(
+                        pendingAgentAttachment.videoTimestampSec
+                      ),
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPendingAgentAttachment(null)}
+              aria-label={t('agent.attachmentRemoveAria')}
+              className="p-1 rounded-lg border border-current/45 fill-paper hover:bg-[var(--fill-coral)] cursor-pointer shrink-0"
             >
               <X className="w-3 h-3" />
             </button>

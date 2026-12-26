@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { serve } from '@hono/node-server';
@@ -20,6 +21,7 @@ import type {
   CustomToolDefinition,
   ExtractCardsRequest,
   ForgePluginRequest,
+  InkStroke,
   KnowledgeCard,
   McpServerConfig,
   NetworkInfoResponse,
@@ -187,6 +189,66 @@ const IMAGE_PREVIEW_MIME: Record<string, string> = {
 };
 const MAX_IMAGE_PREVIEW_BYTES = Math.floor(1.5 * 1024 * 1024);
 
+const RAW_MEDIA_MIME: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
+  '.mov': 'video/quicktime',
+  '.avi': 'video/x-msvideo',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.flac': 'audio/flac',
+  '.pdf': 'application/pdf',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+};
+
+const SAFE_ANNOTATION_KEY_RE = /^[a-zA-Z0-9._:-]{1,160}$/;
+
+function isValidAnnotationKey(targetKey: string): boolean {
+  if (!targetKey || !SAFE_ANNOTATION_KEY_RE.test(targetKey)) return false;
+  if (targetKey.startsWith('.') || targetKey.includes('..')) return false;
+  return true;
+}
+
+function isQueryTokenMediaPath(reqPath: string): boolean {
+  return /^\/api\/plugins\/[^/]+\/references\/(?:raw|[^/]+\/preview)$/.test(reqPath);
+}
+
+function parseSingleByteRange(
+  rangeHeader: string,
+  fileSize: number,
+): { ok: true; start: number; end: number } | { ok: false } {
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!match || fileSize <= 0) return { ok: false };
+  const [, rawStart, rawEnd] = match;
+  if (!rawStart && !rawEnd) return { ok: false };
+
+  let start: number;
+  let end: number;
+
+  if (!rawStart) {
+    // Suffix byte range: bytes=-500 (last 500 bytes)
+    const suffix = Number(rawEnd);
+    if (!Number.isInteger(suffix) || suffix <= 0) return { ok: false };
+    start = Math.max(0, fileSize - suffix);
+    end = fileSize - 1;
+  } else {
+    start = Number(rawStart);
+    end = rawEnd ? Number(rawEnd) : fileSize - 1;
+    if (!Number.isInteger(start) || !Number.isInteger(end)) return { ok: false };
+    if (start < 0 || start >= fileSize || end < start) return { ok: false };
+    end = Math.min(end, fileSize - 1);
+  }
+
+  return { ok: true, start, end };
+}
+
 function constantTimeTokenEquals(provided: string, expected: string): boolean {
   const a = crypto.createHash('sha256').update(provided, 'utf8').digest();
   const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
@@ -262,6 +324,33 @@ export async function getNetworkInfo(
   };
 }
 
+const inkToolEnum = z.enum([
+  'pencil',
+  'pen',
+  'highlighter',
+  'line',
+  'arrow',
+  'rect',
+  'ellipse',
+]);
+
+const inkContextSchema = z.object({
+  strokeCount: z.number().int().min(0),
+  toolsUsed: z.array(inkToolEnum),
+  colorsUsed: z.array(z.string().max(40)),
+  circledExcerpts: z
+    .array(
+      z.object({
+        text: z.string().max(1000),
+        tools: z.array(inkToolEnum),
+        colors: z.array(z.string().max(40)),
+        bbox: z.tuple([z.number(), z.number(), z.number(), z.number()]),
+      }),
+    )
+    .max(40),
+  updatedAt: z.string().max(64),
+});
+
 const agentChatSchema = z.object({
   pluginId: z.string().min(1),
   cardId: z.string().min(1),
@@ -279,6 +368,7 @@ const agentChatSchema = z.object({
   strictGrounding: z.boolean().optional(),
   reasoningEffort: z.enum(['low', 'medium', 'high']).optional(),
   locale: z.enum(['zh-CN', 'en']).optional(),
+  inkContext: inkContextSchema.optional(),
 });
 
 const osCommandSchema = z.object({
@@ -346,6 +436,28 @@ const chunkNotesSchema = z.object({
   chunkMinutes: z.number().min(5).max(20).optional(),
 });
 
+const inkStrokeSchema = z.object({
+  id: z.string().min(1).max(120),
+  tool: inkToolEnum,
+  color: z.string().min(1).max(40),
+  width: z.number().positive().max(100),
+  opacity: z.number().min(0).max(1),
+  anchor: z.object({
+    kind: z.enum(['card', 'block', 'page', 'frame']),
+    targetId: z.string().max(160).optional(),
+    refWidth: z.number().positive().finite().optional(),
+  }),
+  points: z
+    .array(z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]))
+    .min(1)
+    .max(20_000),
+  createdAt: z.string().min(1).max(64),
+});
+
+const saveAnnotationSchema = z.object({
+  strokes: z.array(inkStrokeSchema).max(2000),
+});
+
 export interface CreateAppOptions {
   webDistDir?: string | null;
   port?: number;
@@ -379,7 +491,11 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
       return next();
     }
 
-    const provided = extractRequestAuthToken(c);
+    const queryToken =
+      c.req.method === 'GET' && isQueryTokenMediaPath(reqPath)
+        ? c.req.query('token')?.trim() || ''
+        : '';
+    const provided = extractRequestAuthToken(c) || queryToken;
     if (!provided || !constantTimeTokenEquals(provided, remote.accessToken.trim())) {
       return c.json({ error: '需要远程访问口令', authRequired: true }, 401);
     }
@@ -763,6 +879,79 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
     });
   });
 
+  // Zero-Copy Local Media Streaming (supports HTTP 206 Range requests for <video>/<audio>/PDF)
+  app.get('/api/plugins/:pluginId/references/raw', (c) => {
+    const pluginId = c.req.param('pluginId');
+    if (!store.getPlugin(pluginId)) {
+      return c.json({ error: 'Plugin not found' }, 404);
+    }
+    const refName = (c.req.query('name') || '').trim();
+    if (!refName) {
+      return c.json({ error: 'Query parameter "name" is required' }, 400);
+    }
+    const resolved = store.resolveReferenceFile(pluginId, refName);
+    if (!resolved) {
+      return c.json({ error: 'Reference file not found' }, 404);
+    }
+
+    const ext = path.extname(resolved.absPath).toLowerCase();
+    const mimeType = RAW_MEDIA_MIME[ext];
+    if (!mimeType) {
+      return c.json({ error: `Unsupported media type for raw streaming (${ext || 'unknown'})` }, 415);
+    }
+
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(resolved.absPath);
+      if (!stat.isFile()) {
+        return c.json({ error: 'Reference target is not a file' }, 404);
+      }
+    } catch {
+      return c.json({ error: 'Reference file not accessible' }, 404);
+    }
+
+    const fileSize = stat.size;
+    const rangeHeader = c.req.header('range');
+    if (rangeHeader) {
+      const parsedRange = parseSingleByteRange(rangeHeader, fileSize);
+      if (!parsedRange.ok) {
+        return new Response(null, {
+          status: 416,
+          headers: {
+            'Accept-Ranges': 'bytes',
+            'Content-Range': `bytes */${fileSize}`,
+          },
+        });
+      }
+      const { start, end } = parsedRange;
+      const chunkLength = end - start + 1;
+      const nodeStream = fs.createReadStream(resolved.absPath, { start, end });
+      const webStream = Readable.toWeb(nodeStream) as ReadableStream;
+      return new Response(webStream, {
+        status: 206,
+        headers: {
+          'Content-Type': mimeType,
+          'Accept-Ranges': 'bytes',
+          'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+          'Content-Length': String(chunkLength),
+          'Cache-Control': 'private, max-age=300',
+        },
+      });
+    }
+
+    const nodeStream = fs.createReadStream(resolved.absPath);
+    const webStream = Readable.toWeb(nodeStream) as ReadableStream;
+    return new Response(webStream, {
+      status: 200,
+      headers: {
+        'Content-Type': mimeType,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': String(fileSize),
+        'Cache-Control': 'private, max-age=300',
+      },
+    });
+  });
+
   // Image Reference Preview (capped <= 1.5 MB)
   app.get('/api/plugins/:pluginId/references/:name/preview', (c) => {
     const pluginId = c.req.param('pluginId');
@@ -877,6 +1066,73 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
   app.get('/api/search', (c) => {
     const q = c.req.query('q') ?? '';
     return c.json(store.searchCards(q));
+  });
+
+  // Vector Ink Annotations (vault/annotations/)
+  app.get('/api/annotations/:targetKey', (c) => {
+    let targetKey = c.req.param('targetKey');
+    try {
+      targetKey = decodeURIComponent(targetKey);
+    } catch {
+      return c.json({ error: 'Invalid annotation targetKey encoding' }, 400);
+    }
+    if (!isValidAnnotationKey(targetKey)) {
+      return c.json({ error: 'Invalid annotation targetKey' }, 400);
+    }
+    try {
+      return c.json(store.getAnnotationDoc(targetKey));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Invalid annotation targetKey';
+      return c.json({ error: message }, 400);
+    }
+  });
+
+  app.put('/api/annotations/:targetKey', async (c) => {
+    let targetKey = c.req.param('targetKey');
+    try {
+      targetKey = decodeURIComponent(targetKey);
+    } catch {
+      return c.json({ error: 'Invalid annotation targetKey encoding' }, 400);
+    }
+    if (!isValidAnnotationKey(targetKey)) {
+      return c.json({ error: 'Invalid annotation targetKey' }, 400);
+    }
+    let raw: unknown;
+    try {
+      raw = await c.req.json();
+    } catch {
+      return c.json({ error: 'Invalid JSON body' }, 400);
+    }
+    const parsed = saveAnnotationSchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid annotation strokes payload', issues: parsed.error.issues }, 400);
+    }
+    try {
+      const saved = store.saveAnnotationDoc(targetKey, parsed.data.strokes as InkStroke[]);
+      return c.json(saved);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to save annotation doc';
+      return c.json({ error: message }, 400);
+    }
+  });
+
+  app.delete('/api/annotations/:targetKey', (c) => {
+    let targetKey = c.req.param('targetKey');
+    try {
+      targetKey = decodeURIComponent(targetKey);
+    } catch {
+      return c.json({ error: 'Invalid annotation targetKey encoding' }, 400);
+    }
+    if (!isValidAnnotationKey(targetKey)) {
+      return c.json({ error: 'Invalid annotation targetKey' }, 400);
+    }
+    try {
+      const deleted = store.deleteAnnotationDoc(targetKey);
+      return c.json({ ok: true, deleted });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Invalid annotation targetKey';
+      return c.json({ error: message }, 400);
+    }
   });
 
   // Plans

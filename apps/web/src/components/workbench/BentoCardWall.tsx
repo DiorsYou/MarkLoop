@@ -925,6 +925,41 @@ export function BentoCardWall({
     }
   };
 
+  const handleOpenVideoCompanion = async (ref: ReferenceFileItem) => {
+    const refName = ref.name || ref.filename;
+    if (!refName) return;
+    const existing = plugin.cards.find(
+      (c) =>
+        c.renderKind === 'video-companion' &&
+        c.videoMeta?.sourceRefName === refName
+    );
+    if (existing) {
+      onSelectCard(existing.id);
+      setRefNotice(t('wall.videoCardOpenedNotice', { title: existing.title }));
+      return;
+    }
+    const dot = refName.lastIndexOf('.');
+    const baseTitle = dot > 0 ? refName.slice(0, dot) : refName;
+    const created = await addCard(plugin.id, {
+      title: baseTitle,
+      tag: t('wall.videoTag'),
+      summary: t('wall.videoLocalDefaultSummary', { name: refName }),
+      renderKind: 'video-companion',
+      content: '',
+      accent: 'lilac',
+      bentoSpan: 'feature',
+      estimatedMinutes: 30,
+      videoMeta: {
+        sourceRefName: refName,
+        notes: [],
+      },
+    });
+    if (created) {
+      onSelectCard(created.id);
+      setRefNotice(t('wall.videoCardCreatedNotice', { name: refName }));
+    }
+  };
+
   const handleAskAgentToDigestRefs = () => {
     if (references.length === 0 || streamingCardId !== null) return;
     const names = references
@@ -1271,6 +1306,7 @@ export function BentoCardWall({
         onReindex={() => void handleReindexLibrary()}
         onOpenExtract={() => openCreatorModal('ai-extract')}
         onAskAgentDigest={handleAskAgentToDigestRefs}
+        onOpenVideoCompanion={(ref) => void handleOpenVideoCompanion(ref)}
       />
 
       {/* Spacious Centered Card Creator Modal (Zero Column Cramping) */}

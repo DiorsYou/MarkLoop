@@ -14,6 +14,8 @@ import type {
   ExtractCardsResponse,
   ForgePluginRequest,
   HarnessTraceEvent,
+  InkAnnotationDoc,
+  InkStroke,
   KnowledgeCard,
   KnowledgePluginWithCards,
   LearningSkillDefinition,
@@ -39,6 +41,7 @@ export interface CreateCardInput {
   accent: AccentToken;
   bentoSpan?: BentoSpan;
   estimatedMinutes?: number;
+  videoMeta?: KnowledgeCard['videoMeta'];
 }
 
 export interface CreatePlanInput {
@@ -816,6 +819,48 @@ export async function reindexPluginLibrary(
 export async function listReferenceFiles(pluginId: string): Promise<ReferenceFileItem[]> {
   const res = await listPluginReferences(pluginId);
   return res.files;
+}
+
+export function getReferenceRawUrl(pluginId: string, refName: string): string {
+  const base = `${API_BASE}/plugins/${encodeURIComponent(pluginId)}/references/raw?name=${encodeURIComponent(refName)}`;
+  const token = getStoredRemoteToken();
+  return token ? `${base}&token=${encodeURIComponent(token)}` : base;
+}
+
+export async function fetchAnnotationDoc(targetKey: string): Promise<InkAnnotationDoc> {
+  const data = await requestJson<Partial<InkAnnotationDoc>>(
+    `/annotations/${encodeURIComponent(targetKey)}`,
+  );
+  return {
+    targetKey: typeof data?.targetKey === 'string' ? data.targetKey : targetKey,
+    strokes: Array.isArray(data?.strokes) ? data.strokes : [],
+    updatedAt: typeof data?.updatedAt === 'string' ? data.updatedAt : '',
+  };
+}
+
+export async function saveAnnotationDoc(
+  targetKey: string,
+  strokes: InkStroke[],
+): Promise<InkAnnotationDoc> {
+  const data = await requestJson<Partial<InkAnnotationDoc>>(
+    `/annotations/${encodeURIComponent(targetKey)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ strokes }),
+    },
+  );
+  return {
+    targetKey: typeof data?.targetKey === 'string' ? data.targetKey : targetKey,
+    strokes: Array.isArray(data?.strokes) ? data.strokes : strokes,
+    updatedAt:
+      typeof data?.updatedAt === 'string' ? data.updatedAt : new Date().toISOString(),
+  };
+}
+
+export async function deleteAnnotationDoc(targetKey: string): Promise<void> {
+  await requestJson<unknown>(`/annotations/${encodeURIComponent(targetKey)}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function uploadReferenceFile(

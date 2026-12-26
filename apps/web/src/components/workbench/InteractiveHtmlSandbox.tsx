@@ -9,6 +9,7 @@ import {
   Activity,
   Maximize2,
   Minimize2,
+  Pencil,
   RefreshCw,
   Save,
   Sparkles,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useOSStore } from '../../store/useOSStore';
 import { CardRevisionPopover } from './CardRevisionPopover';
+import { InkAnnotationOverlay } from './InkAnnotationOverlay';
 import { tWorkbench, useWorkbenchI18n } from './workbenchI18n';
 
 interface InteractiveHtmlSandboxProps {
@@ -514,6 +516,7 @@ export function InteractiveHtmlSandbox({
   const [storageBadgeHint, setStorageBadgeHint] = useState<string | null>(null);
   const [storageJustSaved, setStorageJustSaved] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [inkDrawMode, setInkDrawMode] = useState(false);
 
   const telemetry = useOSStore((s) => s.widgetTelemetry[card.id]);
   const sendAgentMessage = useOSStore((s) => s.sendAgentMessage);
@@ -538,6 +541,7 @@ export function InteractiveHtmlSandbox({
 
   // Sync saved count & initial progress telemetry whenever switching cards
   useEffect(() => {
+    setInkDrawMode(false);
     const saved = readHostWidgetStorage(card.id);
     const count = Object.keys(saved).length;
     setStorageSavedCount(count);
@@ -555,17 +559,17 @@ export function InteractiveHtmlSandbox({
     }
   }, [card.id, problemLabels, locale]);
 
-  // Allow Escape key to exit Focus/Expand mode
+  // Allow Escape key to exit Focus/Expand mode (after inkDrawMode exits first)
   useEffect(() => {
     if (!expanded) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !inkDrawMode) {
         setExpanded(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [expanded]);
+  }, [expanded, inkDrawMode]);
 
   // Hydrate initial localStorage snapshot ONLY on card change or explicit reload (iframeKey),
   // never on every live save so the iframe never reloads mid-interaction.
@@ -769,6 +773,17 @@ export function InteractiveHtmlSandbox({
           />
           <button
             type="button"
+            onClick={() => setInkDrawMode((v) => !v)}
+            className={`ink-btn px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
+              inkDrawMode ? 'fill-coral' : 'fill-paper'
+            }`}
+            title={t('sandbox.inkToggleTitle')}
+          >
+            <Pencil className="w-3 h-3" />
+            {inkDrawMode ? t('sandbox.inkActive') : t('sandbox.inkToggle')}
+          </button>
+          <button
+            type="button"
             onClick={() => setIframeKey((k) => k + 1)}
             className="ink-btn fill-paper px-2 py-1 text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
             title={t('sandbox.reloadTitle')}
@@ -803,9 +818,17 @@ export function InteractiveHtmlSandbox({
         </div>
       </div>
 
-      {/* Sandboxed Interactive HTML Frame */}
-      <div
-        className={`relative flex-1 rounded-xl border-2 border-current overflow-hidden bg-[#FAF6EC] ${
+      {/* Sandboxed Interactive HTML Frame with On-Demand Vector Ink Overlay */}
+      <InkAnnotationOverlay
+        targetKey={`card:${card.id}`}
+        awarenessCardId={card.id}
+        anchorKind="card"
+        drawMode={inkDrawMode}
+        onDrawModeChange={setInkDrawMode}
+        hideCollapsedTab={!inkDrawMode}
+        captureTitle={card.title}
+        captureExcerptText={card.summary}
+        className={`flex-1 rounded-xl border-2 border-current overflow-hidden bg-[#FAF6EC] ${
           expanded ? 'min-h-0 h-full' : 'min-h-[640px]'
         }`}
       >
@@ -819,7 +842,7 @@ export function InteractiveHtmlSandbox({
             expanded ? 'h-full' : 'h-full min-h-[640px]'
           }`}
         />
-      </div>
+      </InkAnnotationOverlay>
     </div>
   );
 

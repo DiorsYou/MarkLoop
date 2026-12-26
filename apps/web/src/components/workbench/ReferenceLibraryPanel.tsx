@@ -8,6 +8,7 @@ import {
   FileText,
   FolderOpen,
   HardDrive,
+  Play,
   RefreshCw,
   Sparkles,
   Unlink,
@@ -22,6 +23,13 @@ const VIDEO_EXTS = new Set(['.mp4', '.avi', '.mkv', '.mov', '.webm']);
 
 function normalizePathKey(p?: string): string {
   return (p || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+function isVideoReference(ref: ReferenceFileItem): boolean {
+  const rawName = (ref.ext || ref.name || ref.filename || '').toLowerCase();
+  const dotIdx = rawName.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? rawName.slice(dotIdx) : '';
+  return VIDEO_EXTS.has(ext);
 }
 
 function getMediaSourceBadge(
@@ -83,6 +91,7 @@ export interface ReferenceLibraryPanelProps {
   onReindex: () => void;
   onOpenExtract: () => void;
   onAskAgentDigest: () => void;
+  onOpenVideoCompanion?: (ref: ReferenceFileItem) => void;
 }
 
 export function ReferenceLibraryPanel({
@@ -102,6 +111,7 @@ export function ReferenceLibraryPanel({
   onReindex,
   onOpenExtract,
   onAskAgentDigest,
+  onOpenVideoCompanion,
 }: ReferenceLibraryPanelProps) {
   const { locale, t } = useWorkbenchI18n();
 
@@ -275,6 +285,7 @@ export function ReferenceLibraryPanel({
                 const isEnabled = ref.enabled !== false;
                 const webBadge = getWebSourceBadge(ref, locale);
                 const mediaBadge = getMediaSourceBadge(ref, locale);
+                const isVideo = isVideoReference(ref);
                 const revealTarget = matchedLink?.localPath || ref.localPath;
 
                 return (
@@ -308,6 +319,17 @@ export function ReferenceLibraryPanel({
                     </label>
 
                     <div className="flex items-center gap-1 shrink-0">
+                      {isVideo && onOpenVideoCompanion && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenVideoCompanion(ref)}
+                          title={t('wall.videoOpenCompanionTitle')}
+                          className="px-1.5 py-[1.5px] rounded-md border border-current fill-lilac hover:brightness-95 text-[9.5px] font-black inline-flex items-center gap-0.5 cursor-pointer"
+                        >
+                          <Play className="w-2.5 h-2.5 fill-current shrink-0" />
+                          {t('wall.videoOpenCompanionBtn')}
+                        </button>
+                      )}
                       {mediaBadge && (
                         <span
                           className={`px-1 py-[1px] rounded border border-current/55 text-[9px] font-black leading-none ${mediaBadge.fill}`}

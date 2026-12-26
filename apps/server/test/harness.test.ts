@@ -3153,4 +3153,313 @@ code = compile("1 + 1", "<str>", "eval")
       }),
     ).rejects.toThrow('Upstream gateway 502');
   });
+
+  it('serves GET/PUT/DELETE /api/annotations/:targetKey with strict validation and streams GET /api/plugins/:id/references/raw with HTTP 200/206/416 + remote ?token= auth', async () => {
+    const app = createApp(store);
+    const plugin = store.listPlugins()[0];
+    const card = plugin.cards[0];
+
+    // 1. Annotation CRUD + invalid key rejection
+    const badKeyRes = await app.request('/api/annotations/..%2Fsecret');
+    expect(badKeyRes.status).toBe(400);
+
+    const badLeadingDot = await app.request('/api/annotations/.hidden');
+    expect(badLeadingDot.status).toBe(400);
+
+    const targetKey = `card:${card.id}`;
+    const emptyGet = await app.request(`/api/annotations/${encodeURIComponent(targetKey)}`);
+    expect(emptyGet.status).toBe(200);
+    const emptyDoc = (await emptyGet.json()) as { targetKey: string; strokes: unknown[] };
+    expect(emptyDoc.targetKey).toBe(targetKey);
+    expect(emptyDoc.strokes).toEqual([]);
+
+    const sampleStrokes = [
+      {
+        id: 'stroke-1',
+        tool: 'pencil',
+        color: '#1E1D1B',
+        width: 2.5,
+        opacity: 0.82,
+        anchor: { kind: 'card', refWidth: 680 },
+        points: [
+          [0.1, 0.2, 0.5],
+          [0.25, 0.35, 0.7],
+          [0.4, 0.3, 0.6],
+        ],
+        createdAt: new Date().toISOString(),
+      },
+      {
+        id: 'stroke-2',
+        tool: 'pen',
+        color: '#C82829',
+        width: 4.5,
+        opacity: 1,
+        anchor: { kind: 'card', refWidth: 680 },
+        points: [
+          [0.2, 0.2, 0.5],
+          [0.4, 0.4, 0.8],
+        ],
+        createdAt: new Date().toISOString(),
+      },
+    ];
+
+    const putRes = await app.request(`/api/annotations/${encodeURIComponent(targetKey)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ strokes: sampleStrokes }),
+    });
+    expect(putRes.status).toBe(200);
+    const putDoc = (await putRes.json()) as { targetKey: string; strokes: Array<{ id: string }>; updatedAt: string };
+    expect(putDoc.strokes).toHaveLength(2);
+    expect(putDoc.strokes[0].id).toBe('stroke-1');
+    expect(putDoc.updatedAt).toBeTruthy();
+
+    const badPutRes = await app.request(`/api/annotations/${encodeURIComponent(targetKey)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ strokes: [{ id: '', tool: 'invalid' }] }),
+    });
+    expect(badPutRes.status).toBe(400);
+
+    const loadedRes = await app.request(`/api/annotations/${encodeURIComponent(targetKey)}`);
+    expect(loadedRes.status).toBe(200);
+    const loadedDoc = (await loadedRes.json()) as { strokes: Array<{ id: string }> };
+    expect(loadedDoc.strokes).toHaveLength(2);
+
+    const delRes = await app.request(`/api/annotations/${encodeURIComponent(targetKey)}`, {
+      method: 'DELETE',
+    });
+    expect(delRes.status).toBe(200);
+    const delJson = (await delRes.json()) as { ok: boolean; deleted: boolean };
+    expect(delJson.ok).toBe(true);
+    expect(delJson.deleted).toBe(true);
+
+    // 2. Zero-copy local media streaming: 200 full, 206 partial Range, 416 out-of-range, 404 traversal
+    const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'markloop-raw-media-'));
+    const mp4File = path.join(mediaDir, 'lecture-demo.mp4');
+    const payload = Buffer.from('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', 'ascii');
+    fs.writeFileSync(mp4File, payload);
+    try {
+      store.addLinkedReference(plugin.id, mp4File);
+
+      // 200 OK full stream
+      const fullRes = await app.request(
+        `/api/plugins/${plugin.id}/references/raw?name=${encodeURIComponent('lecture-demo.mp4')}`,
+      );
+      expect(fullRes.status).toBe(200);
+      expect(fullRes.headers.get('content-type')).toBe('video/mp4');
+      expect(fullRes.headers.get('accept-ranges')).toBe('bytes');
+      expect(fullRes.headers.get('content-length')).toBe(String(payload.byteLength));
+      expect(Buffer.from(await fullRes.arrayBuffer()).toString('ascii')).toBe(payload.toString('ascii'));
+
+      // 206 Partial Content slice bytes=10-19
+      const rangeRes = await app.request(
+        `/api/plugins/${plugin.id}/references/raw?name=${encodeURIComponent('lecture-demo.mp4')}`,
+        { headers: { Range: 'bytes=10-19' } },
+      );
+      expect(rangeRes.status).toBe(206);
+      expect(rangeRes.headers.get('content-range')).toBe(`bytes 10-19/${payload.byteLength}`);
+      expect(rangeRes.headers.get('content-length')).toBe('10');
+      expect(Buffer.from(await rangeRes.arrayBuffer()).toString('ascii')).toBe('ABCDEFGHIJ');
+
+      // 206 Open-ended range bytes=52-
+      const openRangeRes = await app.request(
+        `/api/plugins/${plugin.id}/references/raw?name=${encodeURIComponent('lecture-demo.mp4')}`,
+        { headers: { Range: 'bytes=52-' } },
+      );
+      expect(openRangeRes.status).toBe(206);
+      expect(Buffer.from(await openRangeRes.arrayBuffer()).toString('ascii')).toBe('qrstuvwxyz');
+
+      // 416 Range Not Satisfiable
+      const oobRes = await app.request(
+        `/api/plugins/${plugin.id}/references/raw?name=${encodeURIComponent('lecture-demo.mp4')}`,
+        { headers: { Range: 'bytes=999-1200' } },
+      );
+      expect(oobRes.status).toBe(416);
+      expect(oobRes.headers.get('content-range')).toBe(`bytes */${payload.byteLength}`);
+
+      // 404 Non-whitelisted / traversal path
+      const traversalRes = await app.request(
+        `/api/plugins/${plugin.id}/references/raw?name=${encodeURIComponent('../../settings.json')}`,
+      );
+      expect(traversalRes.status).toBe(404);
+
+      // 3. Remote access auth middleware allows ?token= specifically on GET .../references/raw
+      const token = store.generateRemoteAccessToken();
+      store.updateSettings({
+        remoteAccess: { enabled: true, publicUrl: 'https://study.example.com', accessToken: token },
+      });
+
+      const remoteNoToken = await app.request(
+        `/api/plugins/${plugin.id}/references/raw?name=${encodeURIComponent('lecture-demo.mp4')}`,
+        { headers: { 'CF-Connecting-IP': '203.0.113.5' } },
+      );
+      expect(remoteNoToken.status).toBe(401);
+
+      const remoteQueryToken = await app.request(
+        `/api/plugins/${plugin.id}/references/raw?name=${encodeURIComponent('lecture-demo.mp4')}&token=${encodeURIComponent(token)}`,
+        { headers: { 'CF-Connecting-IP': '203.0.113.5', Range: 'bytes=0-9' } },
+      );
+      expect(remoteQueryToken.status).toBe(206);
+      expect(Buffer.from(await remoteQueryToken.arrayBuffer()).toString('ascii')).toBe('0123456789');
+
+      // Ensure ?token= is NOT accepted on non-media endpoints like /api/plugins
+      const nonMediaQueryToken = await app.request(
+        `/api/plugins?token=${encodeURIComponent(token)}`,
+        { headers: { 'CF-Connecting-IP': '203.0.113.5' } },
+      );
+      expect(nonMediaQueryToken.status).toBe(401);
+    } finally {
+      fs.rmSync(mediaDir, { recursive: true, force: true });
+    }
+  });
+
+  it('automatically perceives left-pane inkContext & highlight notes in ContextEngine, exposes read_card_annotations tool, and accepts inkContext on /api/agent/chat', async () => {
+    const plugin = store.listPlugins()[0];
+    const card = store.updateCard(plugin.id, plugin.cards[0].id, {
+      highlights: [
+        {
+          id: 'hl-1',
+          text: 'PagedAttention splits KV cache into fixed-size blocks',
+          color: 'coral',
+          style: 'wavy',
+          note: '对照操作系统分页机制理解',
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    })!;
+
+    store.saveAnnotationDoc(`card:${card.id}`, [
+      {
+        id: 'st-persisted-1',
+        tool: 'pencil',
+        color: '#C82829',
+        width: 2.5,
+        opacity: 0.82,
+        anchor: { kind: 'card', refWidth: 680 },
+        points: [
+          [0.12, 0.22, 0.5],
+          [0.48, 0.34, 0.7],
+        ],
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+
+    const engine = new ContextEngine();
+    const baseCtx = await engine.buildContext({
+      settings: store.getSettings(),
+      plugin,
+      card,
+      history: [],
+      userMessage: '帮我讲讲这里',
+      mode: 'explain',
+      allowRemoteCompaction: false,
+    });
+
+    const liveInkContext = {
+      strokeCount: 2,
+      toolsUsed: ['pencil' as const, 'arrow' as const],
+      colorsUsed: ['#C82829'],
+      circledExcerpts: [
+        {
+          text: 'PagedAttention eliminates external fragmentation via non-contiguous blocks.',
+          tools: ['pencil' as const, 'arrow' as const],
+          colors: ['#C82829'],
+          bbox: [0.1, 0.2, 0.65, 0.36] as [number, number, number, number],
+        },
+      ],
+      updatedAt: new Date().toISOString(),
+    };
+
+    const inkCtx = await engine.buildContext({
+      settings: store.getSettings(),
+      plugin,
+      card,
+      history: [],
+      userMessage: '我圈出的这一段为什么能消除外部碎片？',
+      mode: 'explain',
+      inkContext: liveInkContext,
+      allowRemoteCompaction: false,
+    });
+
+    // Static KV-cache prefix stays byte-for-byte identical
+    expect(inkCtx.systemPrefix).toBe(baseCtx.systemPrefix);
+    const inkMsgStr = JSON.stringify(inkCtx.messages);
+    expect(inkMsgStr).toContain('对照操作系统分页机制理解');
+    expect(inkMsgStr).toContain('wavy');
+    expect(inkMsgStr).toContain('Live Ink Awareness');
+    expect(inkMsgStr).toContain('eliminates external fragmentation');
+
+    // Persisted fallback works even when live inkContext is omitted
+    const fallbackCtx = await engine.buildContext({
+      settings: store.getSettings(),
+      plugin,
+      card,
+      history: [],
+      userMessage: '看看我标的地方',
+      mode: 'explain',
+      fallbackAnnotationDoc: store.getAnnotationDoc(`card:${card.id}`),
+      allowRemoteCompaction: false,
+    });
+    expect(JSON.stringify(fallbackCtx.messages)).toContain('Persisted Ink Annotations');
+    expect(JSON.stringify(fallbackCtx.messages)).toContain('pencil');
+
+    // Tier-0 read_card_annotations tool (single card + whole plugin)
+    const registry = createDefaultToolRegistry();
+    const tools = createHarnessTools(
+      {
+        store,
+        settings: store.getSettings(),
+        pluginId: plugin.id,
+        cardId: card.id,
+        emitTrace: () => {},
+        emitStatePatch: () => {},
+      },
+      registry,
+    );
+    expect(tools.read_card_annotations).toBeDefined();
+
+    const singleRes = (await tools.read_card_annotations.execute!(
+      { cardId: card.id },
+      { toolCallId: 'ann-1', messages: [] },
+    )) as {
+      ok: boolean;
+      highlights: Array<{ note?: string; style?: string }>;
+      ink: { strokeCount: number; toolsUsed: string[]; bboxes: Array<{ bbox: number[] }> };
+    };
+    expect(singleRes.ok).toBe(true);
+    expect(singleRes.highlights[0].note).toBe('对照操作系统分页机制理解');
+    expect(singleRes.highlights[0].style).toBe('wavy');
+    expect(singleRes.ink.strokeCount).toBe(1);
+    expect(singleRes.ink.toolsUsed).toEqual(['pencil']);
+    expect(singleRes.ink.bboxes[0].bbox).toEqual([0.12, 0.22, 0.48, 0.34]);
+
+    const pluginRes = (await tools.read_card_annotations.execute!(
+      {},
+      { toolCallId: 'ann-2', messages: [] },
+    )) as { ok: boolean; annotatedCardCount: number; cards: Array<{ cardId: string }> };
+    expect(pluginRes.ok).toBe(true);
+    expect(pluginRes.annotatedCardCount).toBeGreaterThanOrEqual(1);
+    expect(pluginRes.cards.some((c) => c.cardId === card.id)).toBe(true);
+
+    // POST /api/agent/chat accepts inkContext cleanly and sets hasInkContext trace detail
+    const app = createApp(store);
+    const chatRes = await app.request('/api/agent/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pluginId: plugin.id,
+        cardId: card.id,
+        message: '解释我圈出的部分',
+        mode: 'explain',
+        inkContext: liveInkContext,
+      }),
+    });
+    expect(chatRes.status).toBe(200);
+    const events = parseSseEvents(await chatRes.text());
+    const startEvt = events.find(
+      (e) => e.event === 'trace' && (e.data as { type?: string }).type === 'loop_start',
+    );
+    expect((startEvt?.data as { detail?: { hasInkContext?: boolean } })?.detail?.hasInkContext).toBe(true);
+  });
 });

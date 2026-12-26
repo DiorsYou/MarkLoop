@@ -1033,4 +1033,126 @@ describe('VaultStore', () => {
     expect(store.rewindChatHistory(cardId, -5)).toEqual([]);
     expect(store.getChatHistory(cardId)).toEqual([]);
   });
+
+  it('persists CardHighlight style/note, videoMeta.sourceRefName, atomic vault/annotations/, and cleans up on deleteCard', () => {
+    // 1. CardHighlight style/note + backward compatibility + videoMeta.sourceRefName
+    const card = store.createCard('plug-harness', {
+      id: 'card-ink-test',
+      title: '标注与视频绑定测试卡',
+      tag: '测试',
+      bentoSpan: 'wide',
+      accent: 'paper',
+      estimatedMinutes: 5,
+      summary: 'Test highlights and videoMeta.sourceRefName',
+      renderKind: 'video-companion',
+      content: 'Attention is all you need. Residual connections stabilize deep nets.',
+      highlights: [
+        { id: 'hl-legacy', text: 'Attention is all you need.', color: 'yellow' },
+        {
+          id: 'hl-rich',
+          text: 'Residual connections',
+          color: 'coral',
+          style: 'wavy',
+          note: '缓解深层梯度消失',
+          createdAt: '2026-12-26T00:00:00.000Z',
+        },
+      ],
+      videoMeta: {
+        sourceRefName: 'lectures/ch01.mp4',
+        durationSec: 1800,
+        notes: [],
+      },
+    });
+
+    const reloaded = store.getCard('plug-harness', card.id)!;
+    expect(reloaded.highlights?.length).toBe(2);
+    expect(reloaded.highlights![0]).toEqual({
+      id: 'hl-legacy',
+      text: 'Attention is all you need.',
+      color: 'yellow',
+    });
+    expect(reloaded.highlights![1]).toEqual({
+      id: 'hl-rich',
+      text: 'Residual connections',
+      color: 'coral',
+      style: 'wavy',
+      note: '缓解深层梯度消失',
+      createdAt: '2026-12-26T00:00:00.000Z',
+    });
+    expect(reloaded.videoMeta?.sourceRefName).toBe('lectures/ch01.mp4');
+
+    // Update highlight style to underline & edit note
+    const updatedCard = store.updateCard('plug-harness', card.id, {
+      highlights: [
+        ...reloaded.highlights!,
+        { id: 'hl-under', text: 'stabilize deep nets', color: 'sky', style: 'underline', note: '关键结论' },
+      ],
+    })!;
+    expect(updatedCard.highlights?.length).toBe(3);
+    expect(updatedCard.highlights![2].style).toBe('underline');
+
+    // 2. getAnnotationDoc / saveAnnotationDoc / deleteAnnotationDoc (with colon in key on Windows!)
+    const targetKey = `card:${card.id}`;
+    const emptyDoc = store.getAnnotationDoc(targetKey);
+    expect(emptyDoc).toEqual({ targetKey, strokes: [], updatedAt: '' });
+
+    const sampleStroke = {
+      id: 'stroke-1',
+      tool: 'pen' as const,
+      color: '#E11D48',
+      width: 3,
+      opacity: 1,
+      anchor: { kind: 'card' as const, refWidth: 680 },
+      points: [
+        [0.12, 0.25, 0.5] as [number, number, number],
+        [0.34, 0.28, 0.7] as [number, number, number],
+      ],
+      createdAt: new Date().toISOString(),
+    };
+    const savedDoc = store.saveAnnotationDoc(targetKey, [sampleStroke]);
+    expect(savedDoc.targetKey).toBe(targetKey);
+    expect(savedDoc.strokes.length).toBe(1);
+    expect(savedDoc.updatedAt).toBeTruthy();
+    expect(store.getAnnotationDoc(targetKey).strokes[0].id).toBe('stroke-1');
+
+    // Cap strokes cleanly at 2000
+    const manyStrokes = Array.from({ length: 2050 }, (_, idx) => ({
+      ...sampleStroke,
+      id: `stroke-${idx}`,
+    }));
+    const cappedDoc = store.saveAnnotationDoc(targetKey, manyStrokes);
+    expect(cappedDoc.strokes.length).toBe(2000);
+    expect(cappedDoc.strokes[0].id).toBe('stroke-50');
+    expect(cappedDoc.strokes[1999].id).toBe('stroke-2049');
+
+    // 3. Strict targetKey validation blocks traversal, leading dot, slashes, empty, overly long
+    for (const badKey of [
+      '',
+      '   ',
+      '.hidden',
+      '..',
+      'card:../escape',
+      'a/b',
+      'a\\b',
+      'card:bad\0key',
+      'card:bad space',
+      'a'.repeat(161),
+    ]) {
+      expect(() => store.getAnnotationDoc(badKey)).toThrow(/Invalid annotation targetKey/);
+      expect(() => store.saveAnnotationDoc(badKey, [])).toThrow(/Invalid annotation targetKey/);
+      expect(() => store.deleteAnnotationDoc(badKey)).toThrow(/Invalid annotation targetKey/);
+    }
+
+    // 4. deleteCard automatically cleans up card:<cardId> annotation file
+    expect(store.deleteCard('plug-harness', card.id)).toBe(true);
+    expect(store.getAnnotationDoc(targetKey).strokes).toEqual([]);
+    expect(store.deleteAnnotationDoc(targetKey)).toBe(false);
+
+    // Explicit deleteAnnotationDoc works for standalone keys (e.g. pdf page annotations)
+    const pdfKey = 'pdf:book.pdf:p12';
+    store.saveAnnotationDoc(pdfKey, [sampleStroke]);
+    expect(store.getAnnotationDoc(pdfKey).strokes.length).toBe(1);
+    expect(store.deleteAnnotationDoc(pdfKey)).toBe(true);
+    expect(store.deleteAnnotationDoc(pdfKey)).toBe(false);
+  });
 });

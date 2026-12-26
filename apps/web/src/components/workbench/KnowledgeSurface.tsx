@@ -49,7 +49,9 @@ function formatNextReviewHint(card: KnowledgeCard, locale: AppLocale): string {
 
 function getHighlightsKey(highlights?: KnowledgeCard['highlights']): string {
   if (!highlights || highlights.length === 0) return '';
-  return highlights.map((h) => `${h.id}:${h.color}:${h.text}`).join('\u001f');
+  return highlights
+    .map((h) => `${h.id}:${h.color}:${h.style ?? 'highlight'}:${h.note ?? ''}:${h.text}`)
+    .join('\u001f');
 }
 
 function getVideoNotesKey(videoMeta?: KnowledgeCard['videoMeta']): string {
@@ -58,7 +60,7 @@ function getVideoNotesKey(videoMeta?: KnowledgeCard['videoMeta']): string {
     .map((n) => `${n.id}:${n.timestampSec}:${n.title}`)
     .join('|');
   const transcriptCount = videoMeta.transcript?.length ?? 0;
-  return `${videoMeta.sourceUrl ?? ''}#${videoMeta.durationSec ?? ''}#${transcriptCount}#${notesPart}`;
+  return `${videoMeta.sourceRefName ?? ''}#${videoMeta.sourceUrl ?? ''}#${videoMeta.durationSec ?? ''}#${transcriptCount}#${notesPart}`;
 }
 
 function areKnowledgePropsEqual(
