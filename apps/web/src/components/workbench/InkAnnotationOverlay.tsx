@@ -41,8 +41,8 @@ import { useOSStore } from '../../store/useOSStore';
 import { useWorkbenchI18n, type WorkbenchMessageKey } from './workbenchI18n';
 
 export type InkDockSide = 'left' | 'right' | 'top' | 'bottom';
-type ActiveInkTool = InkToolKind | 'eraser';
-type ShapeToolKind = 'line' | 'arrow' | 'ellipse' | 'rect';
+export type ActiveInkTool = InkToolKind | 'eraser';
+export type ShapeToolKind = 'line' | 'arrow' | 'ellipse' | 'rect';
 type OpenFlyout = 'shapes' | 'style' | null;
 
 const DOCK_STORAGE_KEY = 'markloop-ink-dock-side';
@@ -55,7 +55,10 @@ const SHAPE_TOOLS: ReadonlySet<InkToolKind> = new Set([
   'rect',
 ]);
 
-const COLOR_LABEL_KEYS: Record<(typeof INK_COLORS)[number]['id'], WorkbenchMessageKey> = {
+const COLOR_LABEL_KEYS: Record<
+  (typeof INK_COLORS)[number]['id'],
+  WorkbenchMessageKey
+> = {
   charcoal: 'ink.color.charcoal',
   crimson: 'ink.color.crimson',
   cobalt: 'ink.color.cobalt',
@@ -63,7 +66,10 @@ const COLOR_LABEL_KEYS: Record<(typeof INK_COLORS)[number]['id'], WorkbenchMessa
   yellow: 'ink.color.yellow',
 };
 
-const WIDTH_LABEL_KEYS: Record<(typeof INK_WIDTHS)[number]['id'], WorkbenchMessageKey> = {
+const WIDTH_LABEL_KEYS: Record<
+  (typeof INK_WIDTHS)[number]['id'],
+  WorkbenchMessageKey
+> = {
   thin: 'ink.width.thin',
   medium: 'ink.width.medium',
   bold: 'ink.width.bold',
@@ -84,7 +90,12 @@ function readStoredDockSide(): InkDockSide {
   if (typeof window === 'undefined') return 'left';
   try {
     const raw = window.localStorage.getItem(DOCK_STORAGE_KEY);
-    if (raw === 'left' || raw === 'right' || raw === 'top' || raw === 'bottom') {
+    if (
+      raw === 'left' ||
+      raw === 'right' ||
+      raw === 'top' ||
+      raw === 'bottom'
+    ) {
       return raw;
     }
   } catch {
@@ -114,7 +125,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 }
 
-function findScrollAncestor(el: HTMLElement | null): HTMLElement | null {
+export function findScrollAncestor(el: HTMLElement | null): HTMLElement | null {
   let curr = el?.parentElement ?? null;
   while (curr && curr !== document.body) {
     const style = window.getComputedStyle(curr);
@@ -133,59 +144,47 @@ function getDefaultOpacityForTool(tool: InkToolKind): number {
   return 1;
 }
 
-export interface InkAnnotationOverlayProps {
-  /** Persistent storage targetKey (e.g. `card:${card.id}`). Omit for ephemeral in-memory annotations. */
-  targetKey?: string;
-  /** Card ID registered into automatic AI ink awareness (setCardInkAwareness). */
-  awarenessCardId?: string;
-  /** Anchor kind attached to created strokes. */
-  anchorKind?: InkAnchorKind;
-  /** Optional controlled draw mode (expanded magnetic dock + active canvas). */
-  drawMode?: boolean;
-  onDrawModeChange?: (active: boolean) => void;
-  /** Initial expanded draw state when uncontrolled (default false = collapsed edge tab). */
-  defaultDrawMode?: boolean;
-  /** Optional callback invoked whenever strokes array updates. */
-  onStrokesChange?: (strokes: InkStroke[]) => void;
-  /** Optional media element (<video>/<canvas>/<img>) for pixel-crisp silent vision snapshots. */
-  mediaElRef?: RefObject<HTMLVideoElement | HTMLCanvasElement | HTMLImageElement | null>;
-  /** Title & excerpt fallback metadata for silent vision snapshots. */
-  captureTitle?: string;
-  captureExcerptText?: string;
-  /** Hide the collapsed edge tab when drawMode is false (e.g. controlled by an external toolbar button). */
-  hideCollapsedTab?: boolean;
-  /** Enable keyboard shortcuts (D / Esc / Ctrl+Z / Ctrl+Shift+Z). Default true. */
-  enableShortcuts?: boolean;
-  /** Optional class on the flat root container. */
-  className?: string;
-  children: ReactNode;
+export interface InkPageActionHandle {
+  undo: () => void;
+  redo: () => void;
+  clear: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  strokeCount: number;
 }
 
-export function InkAnnotationOverlay({
-  targetKey,
-  awarenessCardId,
-  anchorKind = 'card',
-  drawMode: controlledDrawMode,
-  onDrawModeChange,
+export interface InkToolSession {
+  isDrawMode: boolean;
+  setDrawMode: (next: boolean) => void;
+  activeTool: ActiveInkTool;
+  setActiveTool: (tool: ActiveInkTool) => void;
+  lastShapeTool: ShapeToolKind;
+  setLastShapeTool: (shape: ShapeToolKind) => void;
+  activeColor: string;
+  setActiveColor: (hex: string) => void;
+  activeWidth: number;
+  setActiveWidth: (width: number) => void;
+  showInk: boolean;
+  setShowInk: (show: boolean | ((v: boolean) => boolean)) => void;
+  hasSeenStylus: boolean;
+  markStylusSeen: () => void;
+  dockRootRef: RefObject<HTMLDivElement | null>;
+}
+
+export function useInkToolSession(
   defaultDrawMode = false,
-  onStrokesChange,
-  mediaElRef,
-  captureTitle,
-  captureExcerptText,
-  hideCollapsedTab = false,
-  enableShortcuts = true,
-  className = '',
-  children,
-}: InkAnnotationOverlayProps) {
-  const { t } = useWorkbenchI18n();
-  const setCardInkAwareness = useOSStore((s) => s.setCardInkAwareness);
-
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  const svgRef = useRef<SVGSVGElement | null>(null);
-  const dockViewportRef = useRef<HTMLDivElement | null>(null);
+  controlledDrawMode?: boolean,
+  onDrawModeChange?: (active: boolean) => void
+): InkToolSession {
   const dockRootRef = useRef<HTMLDivElement | null>(null);
-
   const [internalDrawMode, setInternalDrawMode] = useState(defaultDrawMode);
+  const [activeTool, setActiveTool] = useState<ActiveInkTool>('pen');
+  const [lastShapeTool, setLastShapeTool] = useState<ShapeToolKind>('arrow');
+  const [activeColor, setActiveColor] = useState<string>(INK_COLORS[1].hex);
+  const [activeWidth, setActiveWidth] = useState<number>(INK_WIDTHS[1].width);
+  const [showInk, setShowInk] = useState(true);
+  const [hasSeenStylus, setHasSeenStylus] = useState(false);
+
   const isDrawMode =
     controlledDrawMode !== undefined ? controlledDrawMode : internalDrawMode;
 
@@ -199,264 +198,136 @@ export function InkAnnotationOverlay({
     [controlledDrawMode, onDrawModeChange]
   );
 
+  const markStylusSeen = useCallback(() => {
+    setHasSeenStylus(true);
+  }, []);
+
+  return useMemo(
+    () => ({
+      isDrawMode,
+      setDrawMode,
+      activeTool,
+      setActiveTool,
+      lastShapeTool,
+      setLastShapeTool,
+      activeColor,
+      setActiveColor,
+      activeWidth,
+      setActiveWidth,
+      showInk,
+      setShowInk,
+      hasSeenStylus,
+      markStylusSeen,
+      dockRootRef,
+    }),
+    [
+      activeColor,
+      activeTool,
+      activeWidth,
+      hasSeenStylus,
+      isDrawMode,
+      lastShapeTool,
+      markStylusSeen,
+      setDrawMode,
+      showInk,
+    ]
+  );
+}
+
+export interface InkDockControlProps {
+  session: InkToolSession;
+  viewportHeight: number;
+  canUndo: boolean;
+  canRedo: boolean;
+  strokeCount: number;
+  aiAwareCount?: number;
+  onUndo: () => void;
+  onRedo: () => void;
+  onClear: () => void;
+  hideCollapsedTab?: boolean;
+  enableShortcuts?: boolean;
+}
+
+export function InkDockControl({
+  session,
+  viewportHeight,
+  canUndo,
+  canRedo,
+  strokeCount,
+  aiAwareCount,
+  onUndo,
+  onRedo,
+  onClear,
+  hideCollapsedTab = false,
+  enableShortcuts = true,
+}: InkDockControlProps) {
+  const { t } = useWorkbenchI18n();
+  const dockViewportRef = useRef<HTMLDivElement | null>(null);
+  const confirmClearTimerRef = useRef<number | null>(null);
+
   const [dockSide, setDockSide] = useState<InkDockSide>(readStoredDockSide);
   const [openFlyout, setOpenFlyout] = useState<OpenFlyout>(null);
-  const [activeTool, setActiveTool] = useState<ActiveInkTool>('pen');
-  const [lastShapeTool, setLastShapeTool] = useState<ShapeToolKind>('arrow');
-  const [activeColor, setActiveColor] = useState<string>(INK_COLORS[1].hex); // Crimson default for crisp circling
-  const [activeWidth, setActiveWidth] = useState<number>(INK_WIDTHS[1].width);
-  const [showInk, setShowInk] = useState(true);
   const [confirmClear, setConfirmClear] = useState(false);
-
-  const [strokes, setStrokes] = useState<InkStroke[]>([]);
-  const [draftStroke, setDraftStroke] = useState<InkStroke | null>(null);
-  const [undoStack, setUndoStack] = useState<InkStroke[][]>([]);
-  const [redoStack, setRedoStack] = useState<InkStroke[][]>([]);
-  const [surfaceSize, setSurfaceSize] = useState<{ w: number; h: number }>({
-    w: 640,
-    h: 480,
-  });
-  const [viewportHeight, setViewportHeight] = useState<number>(480);
-  const [hasSeenStylus, setHasSeenStylus] = useState(false);
-
-  // Magnetic dock dragging state
   const [dockDrag, setDockDrag] = useState<{
     dx: number;
     dy: number;
     previewSide: InkDockSide;
   } | null>(null);
 
-  // Mutable refs for crisp 120Hz pointer handling & debounced persistence
-  const strokesRef = useRef<InkStroke[]>(strokes);
-  strokesRef.current = strokes;
-  const draftStrokeRef = useRef<InkStroke | null>(null);
-  const activePointerIdRef = useRef<number | null>(null);
-  const eraserSessionSnapshotRef = useRef<InkStroke[] | null>(null);
-  const eraserDidEraseRef = useRef<boolean>(false);
-  const saveTimerRef = useRef<number | null>(null);
-  const dirtyTargetKeyRef = useRef<string | null>(null);
-  const confirmClearTimerRef = useRef<number | null>(null);
-  const fetchSeqRef = useRef<number>(0);
-
-  // Keep surface SVG dimensions & visible dock viewport height accurately synced
-  useEffect(() => {
-    const rootEl = rootRef.current;
-    if (!rootEl) return;
-
-    const scrollParent = findScrollAncestor(rootEl);
-
-    const measure = () => {
-      const w = Math.max(1, rootEl.clientWidth);
-      const h = Math.max(1, rootEl.clientHeight);
-      setSurfaceSize((prev) =>
-        prev.w === w && prev.h === h ? prev : { w, h }
-      );
-
-      const visibleH = scrollParent
-        ? Math.max(220, Math.min(h, scrollParent.clientHeight - 20))
-        : Math.max(160, h);
-      setViewportHeight((prev) => (prev === visibleH ? prev : visibleH));
-    };
-
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(rootEl);
-    if (scrollParent) {
-      ro.observe(scrollParent);
-    }
-    window.addEventListener('resize', measure);
-    return () => {
-      ro.disconnect();
-      window.removeEventListener('resize', measure);
-    };
-  }, []);
-
-  // Push automatic AI ink awareness to store (zero manual buttons!)
-  const reportAwareness = useCallback(
-    (nextStrokes: InkStroke[], dirtyForVision: boolean) => {
-      if (!awarenessCardId) return;
-      if (nextStrokes.length === 0) {
-        setCardInkAwareness(awarenessCardId, null);
-        return;
-      }
-      const context = extractInkRegionContext(rootRef.current, nextStrokes);
-      if (!context) {
-        setCardInkAwareness(awarenessCardId, null);
-        return;
-      }
-      const snapshotStrokes = nextStrokes;
-      setCardInkAwareness(awarenessCardId, {
-        context,
-        captureSnapshot: () =>
-          captureAnnotatedRegionDataUrl({
-            containerEl: mediaElRef?.current ? undefined : rootRef.current,
-            mediaEl: mediaElRef?.current ?? undefined,
-            strokes: snapshotStrokes,
-            title: captureTitle,
-            excerptText: captureExcerptText,
-          }),
-        dirtyForVision,
-      });
-    },
-    [
-      awarenessCardId,
-      captureExcerptText,
-      captureTitle,
-      mediaElRef,
-      setCardInkAwareness,
-    ]
-  );
-
-  // Schedule debounced save to /api/annotations/:targetKey
-  const schedulePersist = useCallback(
-    (key: string | undefined, nextStrokes: InkStroke[]) => {
-      if (!key) return;
-      dirtyTargetKeyRef.current = key;
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-      }
-      saveTimerRef.current = window.setTimeout(() => {
-        saveTimerRef.current = null;
-        dirtyTargetKeyRef.current = null;
-        void saveAnnotationDoc(key, nextStrokes).catch(() => {
-          // Silently ignore transient offline save errors; strokes remain in memory
-        });
-      }, SAVE_DEBOUNCE_MS);
-    },
-    []
-  );
-
-  // Flush any pending debounced save immediately (used on targetKey switch / unmount)
-  const flushPendingSave = useCallback(() => {
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    const pendingKey = dirtyTargetKeyRef.current;
-    if (pendingKey) {
-      dirtyTargetKeyRef.current = null;
-      void saveAnnotationDoc(pendingKey, strokesRef.current).catch(() => {});
-    }
-  }, []);
+  const {
+    isDrawMode,
+    setDrawMode,
+    activeTool,
+    setActiveTool,
+    lastShapeTool,
+    setLastShapeTool,
+    activeColor,
+    setActiveColor,
+    activeWidth,
+    setActiveWidth,
+    showInk,
+    setShowInk,
+    dockRootRef,
+  } = session;
 
   useEffect(() => {
     return () => {
-      flushPendingSave();
       if (confirmClearTimerRef.current !== null) {
         window.clearTimeout(confirmClearTimerRef.current);
       }
     };
-  }, [flushPendingSave]);
+  }, []);
 
-  // Load persisted annotations whenever targetKey changes (cancelling stale fetches)
   useEffect(() => {
-    flushPendingSave();
-    setUndoStack([]);
-    setRedoStack([]);
-    setDraftStroke(null);
-    draftStrokeRef.current = null;
-    setConfirmClear(false);
-    setOpenFlyout(null);
-
-    if (!targetKey) {
-      setStrokes([]);
-      onStrokesChange?.([]);
-      return;
+    if (strokeCount === 0) {
+      setConfirmClear(false);
     }
+  }, [strokeCount]);
 
-    const seq = ++fetchSeqRef.current;
-    let cancelled = false;
-    void fetchAnnotationDoc(targetKey)
-      .then((doc) => {
-        if (cancelled || seq !== fetchSeqRef.current) return;
-        const loaded = Array.isArray(doc.strokes) ? doc.strokes : [];
-        setStrokes(loaded);
-        onStrokesChange?.(loaded);
-        // Wait a frame so DOM blocks are laid out before extracting spatial excerpts
-        window.requestAnimationFrame(() => {
-          if (!cancelled && seq === fetchSeqRef.current) {
-            reportAwareness(loaded, false);
-          }
-        });
-      })
-      .catch(() => {
-        if (cancelled || seq !== fetchSeqRef.current) return;
-        setStrokes([]);
-        onStrokesChange?.([]);
-        if (awarenessCardId) {
-          setCardInkAwareness(awarenessCardId, null);
-        }
-      });
+  useEffect(() => {
+    if (!isDrawMode) {
+      setOpenFlyout(null);
+      setConfirmClear(false);
+    }
+  }, [isDrawMode]);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    targetKey,
-    awarenessCardId,
-    flushPendingSave,
-    onStrokesChange,
-    reportAwareness,
-    setCardInkAwareness,
-  ]);
-
-  const commitStrokes = useCallback(
-    (nextStrokes: InkStroke[], prevSnapshot: InkStroke[]) => {
-      setUndoStack((stack) => [...stack.slice(-(MAX_HISTORY - 1)), prevSnapshot]);
-      setRedoStack([]);
-      setStrokes(nextStrokes);
-      onStrokesChange?.(nextStrokes);
-      schedulePersist(targetKey, nextStrokes);
-      reportAwareness(nextStrokes, true);
-    },
-    [onStrokesChange, reportAwareness, schedulePersist, targetKey]
-  );
-
-  const handleUndo = useCallback(() => {
-    if (undoStack.length === 0) return;
-    const prev = undoStack[undoStack.length - 1];
-    const current = strokesRef.current;
-    setUndoStack((s) => s.slice(0, -1));
-    setRedoStack((r) => [...r.slice(-(MAX_HISTORY - 1)), current]);
-    setStrokes(prev);
-    onStrokesChange?.(prev);
-    schedulePersist(targetKey, prev);
-    reportAwareness(prev, true);
-  }, [onStrokesChange, reportAwareness, schedulePersist, targetKey, undoStack]);
-
-  const handleRedo = useCallback(() => {
-    if (redoStack.length === 0) return;
-    const next = redoStack[redoStack.length - 1];
-    const current = strokesRef.current;
-    setRedoStack((r) => r.slice(0, -1));
-    setUndoStack((u) => [...u.slice(-(MAX_HISTORY - 1)), current]);
-    setStrokes(next);
-    onStrokesChange?.(next);
-    schedulePersist(targetKey, next);
-    reportAwareness(next, true);
-  }, [onStrokesChange, redoStack, reportAwareness, schedulePersist, targetKey]);
-
-  const handleClearClick = useCallback(() => {
-    if (strokesRef.current.length === 0) return;
-    if (confirmClear) {
-      if (confirmClearTimerRef.current !== null) {
-        window.clearTimeout(confirmClearTimerRef.current);
-        confirmClearTimerRef.current = null;
+  // Close flyout on outside click
+  useEffect(() => {
+    if (!openFlyout) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        dockRootRef.current &&
+        e.target instanceof Node &&
+        !dockRootRef.current.contains(e.target)
+      ) {
+        setOpenFlyout(null);
       }
-      setConfirmClear(false);
-      commitStrokes([], strokesRef.current);
-      return;
-    }
-    setConfirmClear(true);
-    if (confirmClearTimerRef.current !== null) {
-      window.clearTimeout(confirmClearTimerRef.current);
-    }
-    confirmClearTimerRef.current = window.setTimeout(() => {
-      setConfirmClear(false);
-    }, 2600);
-  }, [commitStrokes, confirmClear]);
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onPointerDown, true);
+  }, [dockRootRef, openFlyout]);
 
-  // Keyboard shortcuts: D toggles draw mode, Esc collapses flyout/dock, Ctrl+Z / Ctrl+Shift+Z
+  // Single global keyboard listener per dock: D / Esc / Ctrl+Z / Ctrl+Shift+Z
   useEffect(() => {
     if (!enableShortcuts) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -495,42 +366,887 @@ export function InkAnnotationOverlay({
         const lower = e.key.toLowerCase();
         if (lower === 'z' && !e.shiftKey) {
           e.preventDefault();
-          handleUndo();
+          onUndo();
         } else if ((lower === 'z' && e.shiftKey) || lower === 'y') {
           e.preventDefault();
-          handleRedo();
+          onRedo();
         }
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [
-    enableShortcuts,
-    handleRedo,
-    handleUndo,
-    isDrawMode,
-    openFlyout,
-    setDrawMode,
-  ]);
+  }, [enableShortcuts, isDrawMode, onRedo, onUndo, openFlyout, setDrawMode]);
 
-  // Close dock flyout when clicking outside dock
+  const computeNearestEdge = useCallback(
+    (clientX: number, clientY: number): InkDockSide => {
+      const vp = dockViewportRef.current;
+      if (!vp) return dockSide;
+      const rect = vp.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return dockSide;
+      const rx = clamp01((clientX - rect.left) / rect.width);
+      const ry = clamp01((clientY - rect.top) / rect.height);
+      const distances: Array<{ side: InkDockSide; d: number }> = [
+        { side: 'left', d: rx },
+        { side: 'right', d: 1 - rx },
+        { side: 'top', d: ry },
+        { side: 'bottom', d: 1 - ry },
+      ];
+      distances.sort((a, b) => a.d - b.d);
+      return distances[0].side;
+    },
+    [dockSide]
+  );
+
+  const startMagneticDrag = useCallback(
+    (
+      e: ReactPointerEvent<HTMLElement>,
+      opts?: { onClickIfNotDragged?: () => void }
+    ) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const startX = e.clientX;
+      const startY = e.clientY;
+      let dragging = false;
+      let latestSide: InkDockSide = dockSide;
+
+      const onMove = (ev: PointerEvent) => {
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        if (!dragging && Math.hypot(dx, dy) > 6) {
+          dragging = true;
+          setOpenFlyout(null);
+        }
+        if (dragging) {
+          latestSide = computeNearestEdge(ev.clientX, ev.clientY);
+          setDockDrag({ dx, dy, previewSide: latestSide });
+        }
+      };
+
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        if (dragging) {
+          setDockDrag(null);
+          setDockSide(latestSide);
+          writeStoredDockSide(latestSide);
+        } else {
+          opts?.onClickIfNotDragged?.();
+        }
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [computeNearestEdge, dockSide]
+  );
+
+  const handleSelectTool = (tool: ActiveInkTool) => {
+    setActiveTool(tool);
+    if (tool === 'highlighter' && activeColor === INK_COLORS[0].hex) {
+      setActiveColor(INK_COLORS[4].hex);
+    }
+    if (tool !== 'eraser' && SHAPE_TOOLS.has(tool)) {
+      setLastShapeTool(tool as ShapeToolKind);
+    }
+    setOpenFlyout(null);
+  };
+
+  const handleClearClick = () => {
+    if (strokeCount === 0) return;
+    if (confirmClear) {
+      if (confirmClearTimerRef.current !== null) {
+        window.clearTimeout(confirmClearTimerRef.current);
+        confirmClearTimerRef.current = null;
+      }
+      setConfirmClear(false);
+      onClear();
+      return;
+    }
+    setConfirmClear(true);
+    if (confirmClearTimerRef.current !== null) {
+      window.clearTimeout(confirmClearTimerRef.current);
+    }
+    confirmClearTimerRef.current = window.setTimeout(() => {
+      setConfirmClear(false);
+    }, 2600);
+  };
+
+  const isVerticalDock = dockSide === 'left' || dockSide === 'right';
+  const isShapeActive =
+    activeTool !== 'eraser' && SHAPE_TOOLS.has(activeTool);
+  const ActiveShapeIcon =
+    SHAPE_OPTIONS.find((opt) => opt.id === lastShapeTool)?.Icon ?? Shapes;
+
+  const badgeCount = aiAwareCount ?? strokeCount;
+
+  const dockAnchorPositionClass =
+    dockSide === 'left'
+      ? 'left-1 top-1/2 -translate-y-1/2'
+      : dockSide === 'right'
+        ? 'right-1 top-1/2 -translate-y-1/2'
+        : dockSide === 'top'
+          ? 'top-1.5 left-1/2 -translate-x-1/2'
+          : 'bottom-2 left-1/2 -translate-x-1/2';
+
+  const collapsedTabPositionClass =
+    dockSide === 'left'
+      ? 'left-0 top-1/2 -translate-y-1/2 rounded-r-xl border-l-0'
+      : dockSide === 'right'
+        ? 'right-0 top-1/2 -translate-y-1/2 rounded-l-xl border-r-0'
+        : dockSide === 'top'
+          ? 'top-0 left-1/2 -translate-x-1/2 rounded-b-xl border-t-0'
+          : 'bottom-0 left-1/2 -translate-x-1/2 rounded-t-xl border-b-0';
+
+  const flyoutPositionClass =
+    dockSide === 'left'
+      ? 'left-full ml-2 top-1/2 -translate-y-1/2'
+      : dockSide === 'right'
+        ? 'right-full mr-2 top-1/2 -translate-y-1/2'
+        : dockSide === 'top'
+          ? 'top-full mt-2 left-1/2 -translate-x-1/2'
+          : 'bottom-full mb-2 left-1/2 -translate-x-1/2';
+
+  const snapHintText =
+    dockDrag?.previewSide === 'left'
+      ? t('ink.snapHintLeft')
+      : dockDrag?.previewSide === 'right'
+        ? t('ink.snapHintRight')
+        : dockDrag?.previewSide === 'top'
+          ? t('ink.snapHintTop')
+          : t('ink.snapHintBottom');
+
+  return (
+    <div
+      data-ink-overlay="true"
+      className="sticky top-0 left-0 right-0 h-0 z-30 pointer-events-none"
+    >
+      <div
+        ref={dockViewportRef}
+        style={{ height: viewportHeight }}
+        className="relative w-full pointer-events-none"
+      >
+        {/* Magnetic Snap Preview Strip While Dragging */}
+        {dockDrag && (
+          <div
+            className={`pointer-events-none absolute flex items-center justify-center border-2 border-dashed border-current rounded-xl transition-all ${
+              dockDrag.previewSide === 'left'
+                ? 'left-1 top-6 bottom-6 w-11'
+                : dockDrag.previewSide === 'right'
+                  ? 'right-1 top-6 bottom-6 w-11'
+                  : dockDrag.previewSide === 'top'
+                    ? 'top-1 left-8 right-8 h-10'
+                    : 'bottom-1 left-8 right-8 h-10'
+            }`}
+            style={{
+              backgroundColor:
+                'color-mix(in srgb, var(--fill-cream) 78%, transparent)',
+            }}
+          >
+            <span
+              className={`text-[10px] font-black whitespace-nowrap ${
+                dockDrag.previewSide === 'left' ||
+                dockDrag.previewSide === 'right'
+                  ? '[writing-mode:vertical-rl]'
+                  : ''
+              }`}
+            >
+              {snapHintText}
+            </span>
+          </div>
+        )}
+
+        {/* Collapsed Magnetic Edge Tab */}
+        {!isDrawMode && !hideCollapsedTab && (
+          <div
+            ref={dockRootRef}
+            onPointerDown={(e) =>
+              startMagneticDrag(e, {
+                onClickIfNotDragged: () => setDrawMode(true),
+              })
+            }
+            style={
+              dockDrag
+                ? {
+                    transform: `translate3d(${dockDrag.dx}px, ${dockDrag.dy}px, 0)`,
+                  }
+                : undefined
+            }
+            title={
+              badgeCount > 0
+                ? `${t('ink.collapsedTitle')} · ${t('ink.aiAwareShort', { count: badgeCount })}`
+                : t('ink.collapsedTitle')
+            }
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setDrawMode(true);
+              }
+            }}
+            className={`pointer-events-auto absolute ${collapsedTabPositionClass} border-2 border-current fill-paper hover:bg-[var(--fill-cream)] shadow-[2px_2px_0_var(--shadow-ink)] px-1.5 py-2 flex ${
+              isVerticalDock ? 'flex-col' : 'flex-row'
+            } items-center gap-1 select-none cursor-grab active:cursor-grabbing transition-colors`}
+          >
+            <Pencil className="w-3.5 h-3.5 shrink-0" />
+            {badgeCount > 0 && (
+              <span className="min-w-[16px] h-[16px] px-1 rounded-full border border-current fill-mint text-[9px] font-black leading-none inline-flex items-center justify-center">
+                {badgeCount}
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Expanded 4-Edge Magnetic Ink Dock */}
+        {isDrawMode && (
+          <div
+            ref={dockRootRef}
+            style={
+              dockDrag
+                ? {
+                    transform: `translate3d(${dockDrag.dx}px, ${dockDrag.dy}px, 0)`,
+                  }
+                : undefined
+            }
+            className={`pointer-events-auto absolute ${dockAnchorPositionClass} rounded-2xl border-2 border-current fill-paper shadow-[3px_3px_0_var(--shadow-ink)] p-1 flex ${
+              isVerticalDock ? 'flex-col' : 'flex-row'
+            } items-center gap-1 select-none`}
+          >
+            {/* Drag Grip Handle */}
+            <button
+              type="button"
+              onPointerDown={(e) => startMagneticDrag(e)}
+              title={t('ink.dragDockTitle')}
+              aria-label={t('ink.dragDockTitle')}
+              className="p-1 rounded-lg opacity-65 hover:opacity-100 hover:bg-[var(--bg-muted)] cursor-grab active:cursor-grabbing shrink-0"
+            >
+              {isVerticalDock ? (
+                <GripHorizontal className="w-3.5 h-3.5" />
+              ) : (
+                <GripVertical className="w-3.5 h-3.5" />
+              )}
+            </button>
+
+            {/* Pencil */}
+            <button
+              type="button"
+              onClick={() => handleSelectTool('pencil')}
+              title={t('ink.tool.pencil')}
+              aria-label={t('ink.tool.pencil')}
+              className={`p-1.5 rounded-xl border-[1.5px] transition-all cursor-pointer shrink-0 ${
+                activeTool === 'pencil'
+                  ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                  : 'border-transparent hover:border-current/40'
+              }`}
+            >
+              <Pencil className="w-3.5 h-3.5" />
+            </button>
+
+            {/* Rollerball Gel Pen */}
+            <button
+              type="button"
+              onClick={() => handleSelectTool('pen')}
+              title={t('ink.tool.pen')}
+              aria-label={t('ink.tool.pen')}
+              className={`p-1.5 rounded-xl border-[1.5px] transition-all cursor-pointer shrink-0 ${
+                activeTool === 'pen'
+                  ? 'border-current fill-sky shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                  : 'border-transparent hover:border-current/40'
+              }`}
+            >
+              <PenTool className="w-3.5 h-3.5" />
+            </button>
+
+            {/* Highlighter */}
+            <button
+              type="button"
+              onClick={() => handleSelectTool('highlighter')}
+              title={t('ink.tool.highlighter')}
+              aria-label={t('ink.tool.highlighter')}
+              className={`p-1.5 rounded-xl border-[1.5px] transition-all cursor-pointer shrink-0 ${
+                activeTool === 'highlighter'
+                  ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                  : 'border-transparent hover:border-current/40'
+              }`}
+            >
+              <Highlighter className="w-3.5 h-3.5" />
+            </button>
+
+            {/* Shapes 1-Level Inward Flyout Trigger */}
+            <button
+              type="button"
+              onClick={() =>
+                setOpenFlyout((curr) => (curr === 'shapes' ? null : 'shapes'))
+              }
+              title={t('ink.tool.shapes')}
+              aria-label={t('ink.tool.shapes')}
+              className={`p-1.5 rounded-xl border-[1.5px] transition-all cursor-pointer shrink-0 ${
+                isShapeActive || openFlyout === 'shapes'
+                  ? 'border-current fill-lilac shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                  : 'border-transparent hover:border-current/40'
+              }`}
+            >
+              <ActiveShapeIcon className="w-3.5 h-3.5" />
+            </button>
+
+            {/* Whole-Stroke Eraser */}
+            <button
+              type="button"
+              onClick={() => handleSelectTool('eraser')}
+              title={t('ink.tool.eraser')}
+              aria-label={t('ink.tool.eraser')}
+              className={`p-1.5 rounded-xl border-[1.5px] transition-all cursor-pointer shrink-0 ${
+                activeTool === 'eraser'
+                  ? 'border-current fill-coral shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                  : 'border-transparent hover:border-current/40'
+              }`}
+            >
+              <Eraser className="w-3.5 h-3.5" />
+            </button>
+
+            {/* Color & Stroke Width 1-Level Inward Flyout Trigger */}
+            <button
+              type="button"
+              onClick={() =>
+                setOpenFlyout((curr) => (curr === 'style' ? null : 'style'))
+              }
+              title={t('ink.colorWidthTitle')}
+              aria-label={t('ink.colorWidthTitle')}
+              className={`p-1.5 rounded-xl border-[1.5px] transition-all cursor-pointer shrink-0 inline-flex items-center justify-center ${
+                openFlyout === 'style'
+                  ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                  : 'border-transparent hover:border-current/40'
+              }`}
+            >
+              <span
+                className="w-3.5 h-3.5 rounded-full border-[1.5px] border-current block"
+                style={{ backgroundColor: activeColor }}
+              />
+            </button>
+
+            {/* Hairline Divider */}
+            <span
+              className={
+                isVerticalDock
+                  ? 'w-5 h-[1.5px] bg-current/25 my-0.5'
+                  : 'h-5 w-[1.5px] bg-current/25 mx-0.5'
+              }
+            />
+
+            {/* Undo / Redo */}
+            <button
+              type="button"
+              disabled={!canUndo}
+              onClick={onUndo}
+              title={t('ink.undo')}
+              aria-label={t('ink.undo')}
+              className="p-1.5 rounded-xl border border-transparent hover:border-current/40 cursor-pointer disabled:opacity-35 shrink-0"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={!canRedo}
+              onClick={onRedo}
+              title={t('ink.redo')}
+              aria-label={t('ink.redo')}
+              className="p-1.5 rounded-xl border border-transparent hover:border-current/40 cursor-pointer disabled:opacity-35 shrink-0"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+
+            {/* Show / Hide Ink */}
+            <button
+              type="button"
+              onClick={() => setShowInk((v) => !v)}
+              title={showInk ? t('ink.hideInk') : t('ink.showInk')}
+              aria-label={showInk ? t('ink.hideInk') : t('ink.showInk')}
+              className={`p-1.5 rounded-xl border-[1.5px] cursor-pointer shrink-0 ${
+                showInk
+                  ? 'border-transparent hover:border-current/40'
+                  : 'border-current fill-cream'
+              }`}
+            >
+              {showInk ? (
+                <Eye className="w-3.5 h-3.5" />
+              ) : (
+                <EyeOff className="w-3.5 h-3.5" />
+              )}
+            </button>
+
+            {/* 2-Click Clear */}
+            <button
+              type="button"
+              disabled={strokeCount === 0}
+              onClick={handleClearClick}
+              title={confirmClear ? t('ink.clearConfirmTitle') : t('ink.clear')}
+              aria-label={t('ink.clear')}
+              className={`rounded-xl border-[1.5px] cursor-pointer disabled:opacity-35 shrink-0 ${
+                confirmClear
+                  ? 'px-1.5 py-1 bg-[#C82829] text-white border-[#1E1D1B] text-[9.5px] font-black'
+                  : 'p-1.5 border-transparent hover:border-current/40 hover:bg-[var(--fill-coral)]'
+              }`}
+            >
+              {confirmClear ? (
+                <span>{t('ink.clearConfirm')}</span>
+              ) : (
+                <Trash2 className="w-3.5 h-3.5" />
+              )}
+            </button>
+
+            {/* Passive AI Awareness Indicator Dot */}
+            {badgeCount > 0 && (
+              <span
+                title={t('ink.aiAwareTitle', { count: badgeCount })}
+                className="px-1.5 py-0.5 rounded-full border border-current fill-mint text-[9px] font-black leading-none inline-flex items-center gap-0.5 shrink-0"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-[#15803D]" />
+                {badgeCount}
+              </span>
+            )}
+
+            {/* Collapse Back to Read Mode */}
+            <button
+              type="button"
+              onClick={() => {
+                setOpenFlyout(null);
+                setDrawMode(false);
+              }}
+              title={t('ink.collapseTitle')}
+              aria-label={t('ink.collapse')}
+              className="p-1.5 rounded-xl border-[1.5px] border-current/70 fill-cream hover:bg-[var(--fill-coral)] cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+
+            {/* Flat 1-Level Inward Flyout: Shapes */}
+            {openFlyout === 'shapes' && (
+              <div
+                className={`absolute ${flyoutPositionClass} rounded-xl border-2 border-current fill-paper shadow-[3px_3px_0_var(--shadow-ink)] p-1.5 flex items-center gap-1 z-40 whitespace-nowrap`}
+              >
+                {SHAPE_OPTIONS.map(({ id, labelKey, Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => handleSelectTool(id)}
+                    title={t(labelKey)}
+                    className={`px-2 py-1 rounded-lg border-[1.5px] text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
+                      activeTool === id
+                        ? 'border-current fill-lilac shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                        : 'border-transparent hover:border-current/40'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{t(labelKey)}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Flat 1-Level Inward Flyout: 5 Colors + 3 Stroke Widths */}
+            {openFlyout === 'style' && (
+              <div
+                className={`absolute ${flyoutPositionClass} rounded-xl border-2 border-current fill-paper shadow-[3px_3px_0_var(--shadow-ink)] p-2 flex flex-col gap-2 z-40`}
+              >
+                <div className="flex items-center gap-1.5">
+                  {INK_COLORS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveColor(preset.hex);
+                        if (activeTool === 'eraser') setActiveTool('pen');
+                      }}
+                      title={t(COLOR_LABEL_KEYS[preset.id])}
+                      aria-label={t(COLOR_LABEL_KEYS[preset.id])}
+                      className={`w-5 h-5 rounded-full border-[1.5px] border-current cursor-pointer transition-transform ${
+                        activeColor === preset.hex
+                          ? 'ring-2 ring-current ring-offset-1 scale-110'
+                          : 'hover:scale-105'
+                      }`}
+                      style={{ backgroundColor: preset.hex }}
+                    />
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-1 pt-1 border-t border-dashed border-current/25">
+                  {INK_WIDTHS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveWidth(preset.width);
+                        setOpenFlyout(null);
+                      }}
+                      className={`flex-1 px-2 py-1 rounded-lg border-[1.5px] text-[10.5px] font-black inline-flex items-center justify-center gap-1 cursor-pointer ${
+                        activeWidth === preset.width
+                          ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                          : 'border-transparent hover:border-current/35'
+                      }`}
+                    >
+                      <span
+                        className="rounded-full bg-current inline-block shrink-0"
+                        style={{
+                          width: Math.max(4, preset.width + 2),
+                          height: Math.max(4, preset.width + 2),
+                        }}
+                      />
+                      <span>{t(WIDTH_LABEL_KEYS[preset.id])}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export interface InkAnnotationOverlayProps {
+  /** Persistent storage targetKey (e.g. `card:${card.id}` or `pdf:${card.id}:p1`). Omit for ephemeral strokes. */
+  targetKey?: string;
+  /** Card ID registered into automatic AI ink awareness (omit when parent handles multi-page awareness). */
+  awarenessCardId?: string;
+  /** Anchor kind attached to created strokes. */
+  anchorKind?: InkAnchorKind;
+  /** Optional anchor target identifier (e.g. `p-3` for PDF pages). */
+  anchorTargetId?: string;
+  /** Optional shared tool session for multi-page surfaces (e.g. PdfReaderSurface sharing ONE dock). */
+  sharedSession?: InkToolSession;
+  /** Omit rendering the magnetic dock (used when parent renders ONE shared InkDockControl). */
+  hideDock?: boolean;
+  /** Optional controlled draw mode (when not using sharedSession). */
+  drawMode?: boolean;
+  onDrawModeChange?: (active: boolean) => void;
+  /** Initial expanded draw state when uncontrolled (default false = collapsed edge tab). */
+  defaultDrawMode?: boolean;
+  /** Optional callback invoked whenever strokes array updates. */
+  onStrokesChange?: (strokes: InkStroke[]) => void;
+  /** Detailed strokes update callback including whether the update came from a live user edit. */
+  onStrokesUpdate?: (
+    strokes: InkStroke[],
+    dirtyForVision: boolean,
+    containerEl: HTMLElement | null
+  ) => void;
+  /** Reports active page Undo/Redo/Clear handles to a shared parent dock. */
+  onPageActive?: (handle: InkPageActionHandle) => void;
+  /** Optional media element (<video>/<canvas>/<img>) for pixel-crisp silent vision snapshots. */
+  mediaElRef?: RefObject<
+    HTMLVideoElement | HTMLCanvasElement | HTMLImageElement | null
+  >;
+  /** Title & excerpt fallback metadata for silent vision snapshots. */
+  captureTitle?: string;
+  captureExcerptText?: string;
+  /** Hide the collapsed edge tab when drawMode is false. */
+  hideCollapsedTab?: boolean;
+  /** Enable keyboard shortcuts (D / Esc / Ctrl+Z / Ctrl+Shift+Z). Default true when !hideDock. */
+  enableShortcuts?: boolean;
+  /** Optional class on the flat root container. */
+  className?: string;
+  children: ReactNode;
+}
+
+export function InkAnnotationOverlay({
+  targetKey,
+  awarenessCardId,
+  anchorKind = 'card',
+  anchorTargetId,
+  sharedSession,
+  hideDock = false,
+  drawMode: controlledDrawMode,
+  onDrawModeChange,
+  defaultDrawMode = false,
+  onStrokesChange,
+  onStrokesUpdate,
+  onPageActive,
+  mediaElRef,
+  captureTitle,
+  captureExcerptText,
+  hideCollapsedTab = false,
+  enableShortcuts = true,
+  className = '',
+  children,
+}: InkAnnotationOverlayProps) {
+  const setCardInkAwareness = useOSStore((s) => s.setCardInkAwareness);
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+
+  const localSession = useInkToolSession(
+    defaultDrawMode,
+    controlledDrawMode,
+    onDrawModeChange
+  );
+  const session = sharedSession ?? localSession;
+  const {
+    isDrawMode,
+    setDrawMode,
+    activeTool,
+    activeColor,
+    activeWidth,
+    showInk,
+    setShowInk,
+    hasSeenStylus,
+    markStylusSeen,
+    dockRootRef,
+  } = session;
+
+  const [strokes, setStrokes] = useState<InkStroke[]>([]);
+  const [draftStroke, setDraftStroke] = useState<InkStroke | null>(null);
+  const [undoStack, setUndoStack] = useState<InkStroke[][]>([]);
+  const [redoStack, setRedoStack] = useState<InkStroke[][]>([]);
+  const [surfaceSize, setSurfaceSize] = useState<{ w: number; h: number }>({
+    w: 640,
+    h: 480,
+  });
+  const [viewportHeight, setViewportHeight] = useState<number>(480);
+
+  const strokesRef = useRef<InkStroke[]>(strokes);
+  strokesRef.current = strokes;
+  const draftStrokeRef = useRef<InkStroke | null>(null);
+  const activePointerIdRef = useRef<number | null>(null);
+  const eraserSessionSnapshotRef = useRef<InkStroke[] | null>(null);
+  const eraserDidEraseRef = useRef<boolean>(false);
+  const saveTimerRef = useRef<number | null>(null);
+  const dirtyTargetKeyRef = useRef<string | null>(null);
+  const fetchSeqRef = useRef<number>(0);
+
+  // Keep SVG coordinate dimensions & viewport height synced
   useEffect(() => {
-    if (!openFlyout) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (
-        dockRootRef.current &&
-        e.target instanceof Node &&
-        !dockRootRef.current.contains(e.target)
-      ) {
-        setOpenFlyout(null);
+    const rootEl = rootRef.current;
+    if (!rootEl) return;
+
+    const scrollParent = hideDock ? null : findScrollAncestor(rootEl);
+
+    const measure = () => {
+      const w = Math.max(1, rootEl.clientWidth);
+      const h = Math.max(1, rootEl.clientHeight);
+      setSurfaceSize((prev) =>
+        prev.w === w && prev.h === h ? prev : { w, h }
+      );
+      if (!hideDock) {
+        const visibleH = scrollParent
+          ? Math.max(220, Math.min(h, scrollParent.clientHeight - 20))
+          : Math.max(160, h);
+        setViewportHeight((prev) => (prev === visibleH ? prev : visibleH));
       }
     };
-    window.addEventListener('pointerdown', onPointerDown, true);
-    return () => window.removeEventListener('pointerdown', onPointerDown, true);
-  }, [openFlyout]);
+
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(rootEl);
+    if (scrollParent) {
+      ro.observe(scrollParent);
+    }
+    window.addEventListener('resize', measure);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [hideDock]);
+
+  // Automatic single-card AI ink awareness
+  const reportAwareness = useCallback(
+    (nextStrokes: InkStroke[], dirtyForVision: boolean) => {
+      onStrokesUpdate?.(nextStrokes, dirtyForVision, rootRef.current);
+      if (!awarenessCardId) return;
+      if (nextStrokes.length === 0) {
+        setCardInkAwareness(awarenessCardId, null);
+        return;
+      }
+      const context = extractInkRegionContext(rootRef.current, nextStrokes);
+      if (!context) {
+        setCardInkAwareness(awarenessCardId, null);
+        return;
+      }
+      const snapshotStrokes = nextStrokes;
+      setCardInkAwareness(awarenessCardId, {
+        context,
+        captureSnapshot: () =>
+          captureAnnotatedRegionDataUrl({
+            containerEl: mediaElRef?.current ? undefined : rootRef.current,
+            mediaEl: mediaElRef?.current ?? undefined,
+            strokes: snapshotStrokes,
+            title: captureTitle,
+            excerptText: captureExcerptText,
+          }),
+        dirtyForVision,
+      });
+    },
+    [
+      awarenessCardId,
+      captureExcerptText,
+      captureTitle,
+      mediaElRef,
+      onStrokesUpdate,
+      setCardInkAwareness,
+    ]
+  );
+
+  const schedulePersist = useCallback(
+    (key: string | undefined, nextStrokes: InkStroke[]) => {
+      if (!key) return;
+      dirtyTargetKeyRef.current = key;
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        dirtyTargetKeyRef.current = null;
+        void saveAnnotationDoc(key, nextStrokes).catch(() => {});
+      }, SAVE_DEBOUNCE_MS);
+    },
+    []
+  );
+
+  const flushPendingSave = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const pendingKey = dirtyTargetKeyRef.current;
+    if (pendingKey) {
+      dirtyTargetKeyRef.current = null;
+      void saveAnnotationDoc(pendingKey, strokesRef.current).catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      flushPendingSave();
+    };
+  }, [flushPendingSave]);
+
+  // Load persisted annotations on targetKey change
+  useEffect(() => {
+    flushPendingSave();
+    setUndoStack([]);
+    setRedoStack([]);
+    setDraftStroke(null);
+    draftStrokeRef.current = null;
+
+    if (!targetKey) {
+      setStrokes([]);
+      onStrokesChange?.([]);
+      return;
+    }
+
+    const seq = ++fetchSeqRef.current;
+    let cancelled = false;
+    void fetchAnnotationDoc(targetKey)
+      .then((doc) => {
+        if (cancelled || seq !== fetchSeqRef.current) return;
+        const loaded = Array.isArray(doc.strokes) ? doc.strokes : [];
+        setStrokes(loaded);
+        onStrokesChange?.(loaded);
+        window.requestAnimationFrame(() => {
+          if (!cancelled && seq === fetchSeqRef.current) {
+            reportAwareness(loaded, false);
+          }
+        });
+      })
+      .catch(() => {
+        if (cancelled || seq !== fetchSeqRef.current) return;
+        setStrokes([]);
+        onStrokesChange?.([]);
+        if (awarenessCardId) {
+          setCardInkAwareness(awarenessCardId, null);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    targetKey,
+    awarenessCardId,
+    flushPendingSave,
+    onStrokesChange,
+    reportAwareness,
+    setCardInkAwareness,
+  ]);
+
+  const commitStrokes = useCallback(
+    (nextStrokes: InkStroke[], prevSnapshot: InkStroke[]) => {
+      setUndoStack((stack) => [
+        ...stack.slice(-(MAX_HISTORY - 1)),
+        prevSnapshot,
+      ]);
+      setRedoStack([]);
+      setStrokes(nextStrokes);
+      onStrokesChange?.(nextStrokes);
+      schedulePersist(targetKey, nextStrokes);
+      reportAwareness(nextStrokes, true);
+    },
+    [onStrokesChange, reportAwareness, schedulePersist, targetKey]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (undoStack.length === 0) return;
+    const prev = undoStack[undoStack.length - 1];
+    const current = strokesRef.current;
+    setUndoStack((s) => s.slice(0, -1));
+    setRedoStack((r) => [...r.slice(-(MAX_HISTORY - 1)), current]);
+    setStrokes(prev);
+    onStrokesChange?.(prev);
+    schedulePersist(targetKey, prev);
+    reportAwareness(prev, true);
+  }, [onStrokesChange, reportAwareness, schedulePersist, targetKey, undoStack]);
+
+  const handleRedo = useCallback(() => {
+    if (redoStack.length === 0) return;
+    const next = redoStack[redoStack.length - 1];
+    const current = strokesRef.current;
+    setRedoStack((r) => r.slice(0, -1));
+    setUndoStack((u) => [...u.slice(-(MAX_HISTORY - 1)), current]);
+    setStrokes(next);
+    onStrokesChange?.(next);
+    schedulePersist(targetKey, next);
+    reportAwareness(next, true);
+  }, [onStrokesChange, redoStack, reportAwareness, schedulePersist, targetKey]);
+
+  const handleClear = useCallback(() => {
+    if (strokesRef.current.length === 0) return;
+    commitStrokes([], strokesRef.current);
+  }, [commitStrokes]);
+
+  const pageActionHandle = useMemo<InkPageActionHandle>(
+    () => ({
+      undo: handleUndo,
+      redo: handleRedo,
+      clear: handleClear,
+      canUndo: undoStack.length > 0,
+      canRedo: redoStack.length > 0,
+      strokeCount: strokes.length,
+    }),
+    [
+      handleClear,
+      handleRedo,
+      handleUndo,
+      redoStack.length,
+      strokes.length,
+      undoStack.length,
+    ]
+  );
+
+  // Keep parent shared dock synced when this page has active history/interaction
+  const interactedRef = useRef(false);
+  useEffect(() => {
+    if (interactedRef.current && onPageActive) {
+      onPageActive(pageActionHandle);
+    }
+  }, [onPageActive, pageActionHandle]);
 
   const toNormalizedPoint = useCallback(
-    (ev: PointerEvent | ReactPointerEvent): [number, number, number] | null => {
+    (
+      ev: PointerEvent | ReactPointerEvent
+    ): [number, number, number] | null => {
       const el = rootRef.current;
       if (!el) return null;
       const rect = el.getBoundingClientRect();
@@ -563,7 +1279,8 @@ export function InkAnnotationOverlay({
       const pt = toNormalizedPoint(e);
       if (!pt) return;
 
-      setOpenFlyout(null);
+      interactedRef.current = true;
+      onPageActive?.(pageActionHandle);
       setShowInk(true);
       activePointerIdRef.current = e.pointerId;
       try {
@@ -588,6 +1305,7 @@ export function InkAnnotationOverlay({
         opacity: getDefaultOpacityForTool(activeTool),
         anchor: {
           kind: anchorKind,
+          ...(anchorTargetId ? { targetId: anchorTargetId } : {}),
           refWidth: refW,
         },
         points: SHAPE_TOOLS.has(activeTool) ? [pt, pt] : [pt],
@@ -601,13 +1319,17 @@ export function InkAnnotationOverlay({
       activeTool,
       activeWidth,
       anchorKind,
+      anchorTargetId,
       eraseAtPoint,
+      onPageActive,
+      pageActionHandle,
+      setShowInk,
       surfaceSize.w,
       toNormalizedPoint,
     ]
   );
 
-  // Apple Pencil / Stylus immediate drawing even while in Read Mode!
+  // Apple Pencil / Stylus immediate drawing even while in Read Mode
   const handleRootPointerDownCapture = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
       if (e.pointerType !== 'pen') return;
@@ -619,7 +1341,7 @@ export function InkAnnotationOverlay({
         return;
       }
       if (!hasSeenStylus) {
-        setHasSeenStylus(true);
+        markStylusSeen();
       }
       if (!isDrawMode) {
         e.preventDefault();
@@ -627,15 +1349,21 @@ export function InkAnnotationOverlay({
         beginStrokeFromPointer(e);
       }
     },
-    [beginStrokeFromPointer, hasSeenStylus, isDrawMode, setDrawMode]
+    [
+      beginStrokeFromPointer,
+      dockRootRef,
+      hasSeenStylus,
+      isDrawMode,
+      markStylusSeen,
+      setDrawMode,
+    ]
   );
 
   const handleSvgPointerDown = useCallback(
     (e: ReactPointerEvent<SVGSVGElement>) => {
       if (e.pointerType === 'pen' && !hasSeenStylus) {
-        setHasSeenStylus(true);
+        markStylusSeen();
       }
-      // Palm rejection: once a stylus is detected, ignore finger/palm touches so touch scrolls cleanly
       if (e.pointerType === 'touch' && hasSeenStylus) {
         return;
       }
@@ -646,7 +1374,7 @@ export function InkAnnotationOverlay({
       e.stopPropagation();
       beginStrokeFromPointer(e);
     },
-    [beginStrokeFromPointer, hasSeenStylus, isDrawMode]
+    [beginStrokeFromPointer, hasSeenStylus, isDrawMode, markStylusSeen]
   );
 
   const handleSvgPointerMove = useCallback(
@@ -739,92 +1467,6 @@ export function InkAnnotationOverlay({
     [activeTool, commitStrokes]
   );
 
-  // Magnetic 4-Edge Dock Pointer Dragging (works on both collapsed tab AND expanded grip handle)
-  const computeNearestEdge = useCallback(
-    (clientX: number, clientY: number): InkDockSide => {
-      const vp = dockViewportRef.current ?? rootRef.current;
-      if (!vp) return dockSide;
-      const rect = vp.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return dockSide;
-      const rx = clamp01((clientX - rect.left) / rect.width);
-      const ry = clamp01((clientY - rect.top) / rect.height);
-      const distances: Array<{ side: InkDockSide; d: number }> = [
-        { side: 'left', d: rx },
-        { side: 'right', d: 1 - rx },
-        { side: 'top', d: ry },
-        { side: 'bottom', d: 1 - ry },
-      ];
-      distances.sort((a, b) => a.d - b.d);
-      return distances[0].side;
-    },
-    [dockSide]
-  );
-
-  const startMagneticDrag = useCallback(
-    (
-      e: ReactPointerEvent<HTMLElement>,
-      opts?: { onClickIfNotDragged?: () => void }
-    ) => {
-      if (e.button !== 0 && e.pointerType === 'mouse') return;
-      e.preventDefault();
-      e.stopPropagation();
-
-      const startX = e.clientX;
-      const startY = e.clientY;
-      let dragging = false;
-      let latestSide: InkDockSide = dockSide;
-
-      const onMove = (ev: PointerEvent) => {
-        const dx = ev.clientX - startX;
-        const dy = ev.clientY - startY;
-        if (!dragging && Math.hypot(dx, dy) > 6) {
-          dragging = true;
-          setOpenFlyout(null);
-        }
-        if (dragging) {
-          latestSide = computeNearestEdge(ev.clientX, ev.clientY);
-          setDockDrag({ dx, dy, previewSide: latestSide });
-        }
-      };
-
-      const onUp = () => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
-        if (dragging) {
-          setDockDrag(null);
-          setDockSide(latestSide);
-          writeStoredDockSide(latestSide);
-        } else {
-          opts?.onClickIfNotDragged?.();
-        }
-      };
-
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onUp);
-    },
-    [computeNearestEdge, dockSide]
-  );
-
-  const handleSelectTool = (tool: ActiveInkTool) => {
-    setActiveTool(tool);
-    if (tool === 'highlighter' && activeColor === INK_COLORS[0].hex) {
-      // Switch charcoal -> bright yellow automatically when grabbing highlighter
-      setActiveColor(INK_COLORS[4].hex);
-    }
-    if (tool !== 'eraser' && SHAPE_TOOLS.has(tool)) {
-      setLastShapeTool(tool as ShapeToolKind);
-    }
-    setOpenFlyout(null);
-  };
-
-  const isVerticalDock = dockSide === 'left' || dockSide === 'right';
-  const isShapeActive =
-    activeTool !== 'eraser' && SHAPE_TOOLS.has(activeTool);
-  const ActiveShapeIcon =
-    SHAPE_OPTIONS.find((opt) => opt.id === lastShapeTool)?.Icon ?? Shapes;
-
   const renderedStrokes = useMemo(() => {
     if (!showInk) return [];
     const list = draftStroke ? [...strokes, draftStroke] : strokes;
@@ -834,438 +1476,30 @@ export function InkAnnotationOverlay({
     }));
   }, [draftStroke, showInk, strokes, surfaceSize.h, surfaceSize.w]);
 
-  const dockAnchorPositionClass =
-    dockSide === 'left'
-      ? 'left-1 top-1/2 -translate-y-1/2'
-      : dockSide === 'right'
-        ? 'right-1 top-1/2 -translate-y-1/2'
-        : dockSide === 'top'
-          ? 'top-1.5 left-1/2 -translate-x-1/2'
-          : 'bottom-2 left-1/2 -translate-x-1/2';
-
-  const collapsedTabPositionClass =
-    dockSide === 'left'
-      ? 'left-0 top-1/2 -translate-y-1/2 rounded-r-xl border-l-0'
-      : dockSide === 'right'
-        ? 'right-0 top-1/2 -translate-y-1/2 rounded-l-xl border-r-0'
-        : dockSide === 'top'
-          ? 'top-0 left-1/2 -translate-x-1/2 rounded-b-xl border-t-0'
-          : 'bottom-0 left-1/2 -translate-x-1/2 rounded-t-xl border-b-0';
-
-  const flyoutPositionClass =
-    dockSide === 'left'
-      ? 'left-full ml-2 top-1/2 -translate-y-1/2'
-      : dockSide === 'right'
-        ? 'right-full mr-2 top-1/2 -translate-y-1/2'
-        : dockSide === 'top'
-          ? 'top-full mt-2 left-1/2 -translate-x-1/2'
-          : 'bottom-full mb-2 left-1/2 -translate-x-1/2';
-
-  const snapHintText =
-    dockDrag?.previewSide === 'left'
-      ? t('ink.snapHintLeft')
-      : dockDrag?.previewSide === 'right'
-        ? t('ink.snapHintRight')
-        : dockDrag?.previewSide === 'top'
-          ? t('ink.snapHintTop')
-          : t('ink.snapHintBottom');
-
   return (
     <div
       ref={rootRef}
       onPointerDownCapture={handleRootPointerDownCapture}
       className={`relative flex-1 min-h-full ${className}`}
     >
-      {/* Flat Sticky Zero-Height Viewport Anchor for the 4-Edge Magnetic Ink Dock */}
-      <div
-        data-ink-overlay="true"
-        className="sticky top-0 left-0 right-0 h-0 z-30 pointer-events-none"
-      >
-        <div
-          ref={dockViewportRef}
-          style={{ height: viewportHeight }}
-          className="relative w-full pointer-events-none"
-        >
-          {/* Magnetic Snap Preview Strip While Dragging */}
-          {dockDrag && (
-            <div
-              className={`pointer-events-none absolute flex items-center justify-center border-2 border-dashed border-current rounded-xl transition-all ${
-                dockDrag.previewSide === 'left'
-                  ? 'left-1 top-6 bottom-6 w-11'
-                  : dockDrag.previewSide === 'right'
-                    ? 'right-1 top-6 bottom-6 w-11'
-                    : dockDrag.previewSide === 'top'
-                      ? 'top-1 left-8 right-8 h-10'
-                      : 'bottom-1 left-8 right-8 h-10'
-              }`}
-              style={{
-                backgroundColor:
-                  'color-mix(in srgb, var(--fill-cream) 78%, transparent)',
-              }}
-            >
-              <span
-                className={`text-[10px] font-black whitespace-nowrap ${
-                  dockDrag.previewSide === 'left' ||
-                  dockDrag.previewSide === 'right'
-                    ? '[writing-mode:vertical-rl]'
-                    : ''
-                }`}
-              >
-                {snapHintText}
-              </span>
-            </div>
-          )}
+      {/* Single 4-Edge Magnetic Ink Dock (skipped when parent renders ONE shared dock) */}
+      {!hideDock && (
+        <InkDockControl
+          session={session}
+          viewportHeight={viewportHeight}
+          canUndo={undoStack.length > 0}
+          canRedo={redoStack.length > 0}
+          strokeCount={strokes.length}
+          aiAwareCount={awarenessCardId ? strokes.length : undefined}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          onClear={handleClear}
+          hideCollapsedTab={hideCollapsedTab}
+          enableShortcuts={enableShortcuts}
+        />
+      )}
 
-          {/* Collapsed Magnetic Edge Tab */}
-          {!isDrawMode && !hideCollapsedTab && (
-            <div
-              ref={dockRootRef}
-              onPointerDown={(e) =>
-                startMagneticDrag(e, {
-                  onClickIfNotDragged: () => setDrawMode(true),
-                })
-              }
-              style={
-                dockDrag
-                  ? {
-                      transform: `translate3d(${dockDrag.dx}px, ${dockDrag.dy}px, 0)`,
-                    }
-                  : undefined
-              }
-              title={
-                awarenessCardId && strokes.length > 0
-                  ? `${t('ink.collapsedTitle')} · ${t('ink.aiAwareShort', { count: strokes.length })}`
-                  : t('ink.collapsedTitle')
-              }
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  setDrawMode(true);
-                }
-              }}
-              className={`pointer-events-auto absolute ${collapsedTabPositionClass} border-2 border-current fill-paper hover:bg-[var(--fill-cream)] shadow-[2px_2px_0_var(--shadow-ink)] px-1.5 py-2 flex ${
-                isVerticalDock ? 'flex-col' : 'flex-row'
-              } items-center gap-1 select-none cursor-grab active:cursor-grabbing transition-colors`}
-            >
-              <Pencil className="w-3.5 h-3.5 shrink-0" />
-              {strokes.length > 0 && (
-                <span className="min-w-[16px] h-[16px] px-1 rounded-full border border-current fill-mint text-[9px] font-black leading-none inline-flex items-center justify-center">
-                  {strokes.length}
-                </span>
-              )}
-            </div>
-          )}
-
-          {/* Expanded 4-Edge Magnetic Ink Dock */}
-          {isDrawMode && (
-            <div
-              ref={dockRootRef}
-              style={
-                dockDrag
-                  ? {
-                      transform: `translate3d(${dockDrag.dx}px, ${dockDrag.dy}px, 0)`,
-                    }
-                  : undefined
-              }
-              className={`pointer-events-auto absolute ${dockAnchorPositionClass} rounded-2xl border-2 border-current fill-paper shadow-[3px_3px_0_var(--shadow-ink)] p-1 flex ${
-                isVerticalDock ? 'flex-col' : 'flex-row'
-              } items-center gap-1 select-none`}
-            >
-              {/* Drag Grip Handle */}
-              <button
-                type="button"
-                onPointerDown={(e) => startMagneticDrag(e)}
-                title={t('ink.dragDockTitle')}
-                aria-label={t('ink.dragDockTitle')}
-                className="p-1 rounded-lg opacity-65 hover:opacity-100 hover:bg-[var(--bg-muted)] cursor-grab active:cursor-grabbing shrink-0"
-              >
-                {isVerticalDock ? (
-                  <GripHorizontal className="w-3.5 h-3.5" />
-                ) : (
-                  <GripVertical className="w-3.5 h-3.5" />
-                )}
-              </button>
-
-              {/* Pencil */}
-              <button
-                type="button"
-                onClick={() => handleSelectTool('pencil')}
-                title={t('ink.tool.pencil')}
-                aria-label={t('ink.tool.pencil')}
-                className={`p-1.5 rounded-xl border-[1.5px] transition-all cursor-pointer shrink-0 ${
-                  activeTool === 'pencil'
-                    ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                    : 'border-transparent hover:border-current/40'
-                }`}
-              >
-                <Pencil className="w-3.5 h-3.5" />
-              </button>
-
-              {/* Rollerball Gel Pen */}
-              <button
-                type="button"
-                onClick={() => handleSelectTool('pen')}
-                title={t('ink.tool.pen')}
-                aria-label={t('ink.tool.pen')}
-                className={`p-1.5 rounded-xl border-[1.5px] transition-all cursor-pointer shrink-0 ${
-                  activeTool === 'pen'
-                    ? 'border-current fill-sky shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                    : 'border-transparent hover:border-current/40'
-                }`}
-              >
-                <PenTool className="w-3.5 h-3.5" />
-              </button>
-
-              {/* Highlighter */}
-              <button
-                type="button"
-                onClick={() => handleSelectTool('highlighter')}
-                title={t('ink.tool.highlighter')}
-                aria-label={t('ink.tool.highlighter')}
-                className={`p-1.5 rounded-xl border-[1.5px] transition-all cursor-pointer shrink-0 ${
-                  activeTool === 'highlighter'
-                    ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                    : 'border-transparent hover:border-current/40'
-                }`}
-              >
-                <Highlighter className="w-3.5 h-3.5" />
-              </button>
-
-              {/* Shapes 1-Level Inward Flyout Trigger */}
-              <button
-                type="button"
-                onClick={() =>
-                  setOpenFlyout((curr) => (curr === 'shapes' ? null : 'shapes'))
-                }
-                title={t('ink.tool.shapes')}
-                aria-label={t('ink.tool.shapes')}
-                className={`p-1.5 rounded-xl border-[1.5px] transition-all cursor-pointer shrink-0 ${
-                  isShapeActive || openFlyout === 'shapes'
-                    ? 'border-current fill-lilac shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                    : 'border-transparent hover:border-current/40'
-                }`}
-              >
-                <ActiveShapeIcon className="w-3.5 h-3.5" />
-              </button>
-
-              {/* Whole-Stroke Eraser */}
-              <button
-                type="button"
-                onClick={() => handleSelectTool('eraser')}
-                title={t('ink.tool.eraser')}
-                aria-label={t('ink.tool.eraser')}
-                className={`p-1.5 rounded-xl border-[1.5px] transition-all cursor-pointer shrink-0 ${
-                  activeTool === 'eraser'
-                    ? 'border-current fill-coral shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                    : 'border-transparent hover:border-current/40'
-                }`}
-              >
-                <Eraser className="w-3.5 h-3.5" />
-              </button>
-
-              {/* Color & Stroke Width 1-Level Inward Flyout Trigger */}
-              <button
-                type="button"
-                onClick={() =>
-                  setOpenFlyout((curr) => (curr === 'style' ? null : 'style'))
-                }
-                title={t('ink.colorWidthTitle')}
-                aria-label={t('ink.colorWidthTitle')}
-                className={`p-1.5 rounded-xl border-[1.5px] transition-all cursor-pointer shrink-0 inline-flex items-center justify-center ${
-                  openFlyout === 'style'
-                    ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                    : 'border-transparent hover:border-current/40'
-                }`}
-              >
-                <span
-                  className="w-3.5 h-3.5 rounded-full border-[1.5px] border-current block"
-                  style={{ backgroundColor: activeColor }}
-                />
-              </button>
-
-              {/* Hairline Divider */}
-              <span
-                className={
-                  isVerticalDock
-                    ? 'w-5 h-[1.5px] bg-current/25 my-0.5'
-                    : 'h-5 w-[1.5px] bg-current/25 mx-0.5'
-                }
-              />
-
-              {/* Undo / Redo */}
-              <button
-                type="button"
-                disabled={undoStack.length === 0}
-                onClick={handleUndo}
-                title={t('ink.undo')}
-                aria-label={t('ink.undo')}
-                className="p-1.5 rounded-xl border border-transparent hover:border-current/40 cursor-pointer disabled:opacity-35 shrink-0"
-              >
-                <Undo2 className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                disabled={redoStack.length === 0}
-                onClick={handleRedo}
-                title={t('ink.redo')}
-                aria-label={t('ink.redo')}
-                className="p-1.5 rounded-xl border border-transparent hover:border-current/40 cursor-pointer disabled:opacity-35 shrink-0"
-              >
-                <Redo2 className="w-3.5 h-3.5" />
-              </button>
-
-              {/* Show / Hide Ink */}
-              <button
-                type="button"
-                onClick={() => setShowInk((v) => !v)}
-                title={showInk ? t('ink.hideInk') : t('ink.showInk')}
-                aria-label={showInk ? t('ink.hideInk') : t('ink.showInk')}
-                className={`p-1.5 rounded-xl border-[1.5px] cursor-pointer shrink-0 ${
-                  showInk
-                    ? 'border-transparent hover:border-current/40'
-                    : 'border-current fill-cream'
-                }`}
-              >
-                {showInk ? (
-                  <Eye className="w-3.5 h-3.5" />
-                ) : (
-                  <EyeOff className="w-3.5 h-3.5" />
-                )}
-              </button>
-
-              {/* 2-Click Clear */}
-              <button
-                type="button"
-                disabled={strokes.length === 0}
-                onClick={handleClearClick}
-                title={
-                  confirmClear ? t('ink.clearConfirmTitle') : t('ink.clear')
-                }
-                aria-label={t('ink.clear')}
-                className={`rounded-xl border-[1.5px] cursor-pointer disabled:opacity-35 shrink-0 ${
-                  confirmClear
-                    ? 'px-1.5 py-1 bg-[#C82829] text-white border-[#1E1D1B] text-[9.5px] font-black'
-                    : 'p-1.5 border-transparent hover:border-current/40 hover:bg-[var(--fill-coral)]'
-                }`}
-              >
-                {confirmClear ? (
-                  <span>{t('ink.clearConfirm')}</span>
-                ) : (
-                  <Trash2 className="w-3.5 h-3.5" />
-                )}
-              </button>
-
-              {/* Passive AI Awareness Indicator Dot (zero manual button!) */}
-              {awarenessCardId && strokes.length > 0 && (
-                <span
-                  title={t('ink.aiAwareTitle', { count: strokes.length })}
-                  className="px-1.5 py-0.5 rounded-full border border-current fill-mint text-[9px] font-black leading-none inline-flex items-center gap-0.5 shrink-0"
-                >
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#15803D]" />
-                  {strokes.length}
-                </span>
-              )}
-
-              {/* Collapse Back to Read Mode */}
-              <button
-                type="button"
-                onClick={() => {
-                  setOpenFlyout(null);
-                  setDrawMode(false);
-                }}
-                title={t('ink.collapseTitle')}
-                aria-label={t('ink.collapse')}
-                className="p-1.5 rounded-xl border-[1.5px] border-current/70 fill-cream hover:bg-[var(--fill-coral)] cursor-pointer shrink-0"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-
-              {/* Flat 1-Level Inward Flyout: Shapes */}
-              {openFlyout === 'shapes' && (
-                <div
-                  className={`absolute ${flyoutPositionClass} rounded-xl border-2 border-current fill-paper shadow-[3px_3px_0_var(--shadow-ink)] p-1.5 flex items-center gap-1 z-40 whitespace-nowrap`}
-                >
-                  {SHAPE_OPTIONS.map(({ id, labelKey, Icon }) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => handleSelectTool(id)}
-                      title={t(labelKey)}
-                      className={`px-2 py-1 rounded-lg border-[1.5px] text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
-                        activeTool === id
-                          ? 'border-current fill-lilac shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                          : 'border-transparent hover:border-current/40'
-                      }`}
-                    >
-                      <Icon className="w-3.5 h-3.5 shrink-0" />
-                      <span>{t(labelKey)}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {/* Flat 1-Level Inward Flyout: 5 Colors + 3 Stroke Widths */}
-              {openFlyout === 'style' && (
-                <div
-                  className={`absolute ${flyoutPositionClass} rounded-xl border-2 border-current fill-paper shadow-[3px_3px_0_var(--shadow-ink)] p-2 flex flex-col gap-2 z-40`}
-                >
-                  <div className="flex items-center gap-1.5">
-                    {INK_COLORS.map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => {
-                          setActiveColor(preset.hex);
-                          if (activeTool === 'eraser') setActiveTool('pen');
-                        }}
-                        title={t(COLOR_LABEL_KEYS[preset.id])}
-                        aria-label={t(COLOR_LABEL_KEYS[preset.id])}
-                        className={`w-5 h-5 rounded-full border-[1.5px] border-current cursor-pointer transition-transform ${
-                          activeColor === preset.hex
-                            ? 'ring-2 ring-current ring-offset-1 scale-110'
-                            : 'hover:scale-105'
-                        }`}
-                        style={{ backgroundColor: preset.hex }}
-                      />
-                    ))}
-                  </div>
-
-                  <div className="flex items-center gap-1 pt-1 border-t border-dashed border-current/25">
-                    {INK_WIDTHS.map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => {
-                          setActiveWidth(preset.width);
-                          setOpenFlyout(null);
-                        }}
-                        className={`flex-1 px-2 py-1 rounded-lg border-[1.5px] text-[10.5px] font-black inline-flex items-center justify-center gap-1 cursor-pointer ${
-                          activeWidth === preset.width
-                            ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                            : 'border-transparent hover:border-current/35'
-                        }`}
-                      >
-                        <span
-                          className="rounded-full bg-current inline-block shrink-0"
-                          style={{
-                            width: Math.max(4, preset.width + 2),
-                            height: Math.max(4, preset.width + 2),
-                          }}
-                        />
-                        <span>{t(WIDTH_LABEL_KEYS[preset.id])}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Document / Surface Content (Flat — Zero Extra Scroll Wrapper!) */}
+      {/* Surface Content (Flat — Zero Extra Scroll Wrapper!) */}
       {children}
 
       {/* Full-Surface Vector SVG Ink Layer (1:1 Normalized Coordinate Alignment) */}

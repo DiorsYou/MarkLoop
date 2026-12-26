@@ -43,6 +43,11 @@ function isVideoRefFile(ref: ReferenceFileItem): boolean {
   return dot >= 0 && VIDEO_EXTS.has(raw.slice(dot));
 }
 
+function isPdfRefFile(ref: ReferenceFileItem): boolean {
+  const raw = (ref.ext || ref.name || ref.filename || '').toLowerCase();
+  return raw === '.pdf' || raw.endsWith('.pdf');
+}
+
 function stripExt(name: string): string {
   const dot = name.lastIndexOf('.');
   return dot > 0 ? name.slice(0, dot) : name;
@@ -180,6 +185,7 @@ export function CardCreatorModal({
   const [tag, setTag] = useState('');
   const [summary, setSummary] = useState('');
   const [renderKind, setRenderKind] = useState<CardRenderKind>('markdown');
+  const [selectedPdfRefName, setSelectedPdfRefName] = useState('');
   const [accent, setAccent] = useState<AccentToken>(plugin.accent || 'cream');
   const [bentoSpan, setBentoSpan] = useState<BentoSpan>('square');
   const [estimatedMinutes, setEstimatedMinutes] = useState(5);
@@ -188,6 +194,11 @@ export function CardCreatorModal({
 
   const videoReferences = useMemo(
     () => references.filter((r) => isVideoRefFile(r)),
+    [references]
+  );
+
+  const pdfReferences = useMemo(
+    () => references.filter((r) => isPdfRefFile(r)),
     [references]
   );
 
@@ -206,6 +217,20 @@ export function CardCreatorModal({
       );
     }
   }, [videoReferences, selectedVideoRefName]);
+
+  // Keep selectedPdfRefName synced cleanly with mounted PDF files
+  useEffect(() => {
+    if (pdfReferences.length === 0) {
+      setSelectedPdfRefName('');
+      return;
+    }
+    const valid = pdfReferences.some(
+      (r) => (r.name || r.filename) === selectedPdfRefName
+    );
+    if (!valid) {
+      setSelectedPdfRefName(pdfReferences[0].name || pdfReferences[0].filename);
+    }
+  }, [pdfReferences, selectedPdfRefName]);
 
   // Sync tab & clean transient notices whenever the modal opens
   useEffect(() => {
@@ -339,6 +364,12 @@ export function CardCreatorModal({
     if (nextKind === 'interactive-html' && !content.trim()) {
       setContent(t('wall.htmlStarter'));
     }
+    if (nextKind === 'pdf-reader' && selectedPdfRefName && !title.trim()) {
+      setTitle(stripExt(selectedPdfRefName));
+      setAccent('coral');
+      setBentoSpan('feature');
+      setEstimatedMinutes(25);
+    }
   };
 
   const handleManualHtmlFill = async (
@@ -427,24 +458,39 @@ export function CardCreatorModal({
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || submitting) return;
+    const effectiveTitle =
+      title.trim() ||
+      (renderKind === 'pdf-reader' && selectedPdfRefName
+        ? stripExt(selectedPdfRefName)
+        : '');
+    if (!effectiveTitle || submitting) return;
+    if (renderKind === 'pdf-reader' && !selectedPdfRefName) return;
     setSubmitting(true);
     try {
       const created = await addCard(plugin.id, {
-        title: title.trim(),
-        tag: tag.trim() || t('wall.newCardTag'),
+        title: effectiveTitle,
+        tag:
+          tag.trim() ||
+          (renderKind === 'pdf-reader' ? t('wall.pdfTag') : t('wall.newCardTag')),
         summary:
           summary.trim() ||
-          t('wall.defaultCardSummary', { title: title.trim() }),
+          (renderKind === 'pdf-reader'
+            ? t('wall.pdfDefaultSummary', { name: selectedPdfRefName })
+            : t('wall.defaultCardSummary', { title: effectiveTitle })),
         renderKind,
         accent,
         bentoSpan,
         estimatedMinutes: Math.max(1, Number(estimatedMinutes) || 5),
         content:
-          content.trim() ||
-          (renderKind === 'interactive-html'
-            ? t('wall.htmlStarter')
-            : t('wall.defaultMdContent', { title: title.trim() })),
+          renderKind === 'pdf-reader'
+            ? ''
+            : content.trim() ||
+              (renderKind === 'interactive-html'
+                ? t('wall.htmlStarter')
+                : t('wall.defaultMdContent', { title: effectiveTitle })),
+        ...(renderKind === 'pdf-reader'
+          ? { pdfMeta: { sourceRefName: selectedPdfRefName, lastPage: 1 } }
+          : {}),
       });
       if (created) {
         setTitle('');
@@ -1019,6 +1065,7 @@ export function CardCreatorModal({
                       {(
                         [
                           { id: 'markdown', labelKey: 'wall.kindMarkdown' },
+                          { id: 'pdf-reader', labelKey: 'wall.kindPdf' },
                           { id: 'interactive-html', labelKey: 'wall.kindHtml' },
                           { id: 'video-companion', labelKey: 'wall.kindVideo' },
                         ] as Array<{
@@ -1056,7 +1103,7 @@ export function CardCreatorModal({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <input
                       type="text"
-                      required
+                      required={renderKind !== 'pdf-reader'}
                       value={title}
                       onChange={(e) => setTitle(e.target.value)}
                       placeholder={t('wall.titlePlaceholder')}
@@ -1128,17 +1175,103 @@ export function CardCreatorModal({
                     </label>
                   </div>
 
-                  <textarea
-                    value={content}
-                    onChange={(e) => setContent(e.target.value)}
-                    rows={renderKind === 'interactive-html' ? 7 : 6}
-                    placeholder={
-                      renderKind === 'interactive-html'
-                        ? t('wall.htmlContentPlaceholder')
-                        : t('wall.mdContentPlaceholder')
-                    }
-                    className="w-full rounded-xl border-[1.5px] border-current fill-paper p-3 text-xs font-mono leading-relaxed resize-y focus:outline-none"
-                  />
+                  {renderKind === 'pdf-reader' ? (
+                    <div className="rounded-xl border-2 border-current fill-paper p-3 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-black">
+                          {t('wall.pdfPickLabel')}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {desktopMode ? (
+                            <button
+                              type="button"
+                              disabled={linkingLocal}
+                              onClick={() => void onPickFiles()}
+                              className="px-2 py-0.5 rounded-lg border border-current fill-cream text-[10.5px] font-black inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <HardDrive className="w-3 h-3" />
+                              {t('wall.addFilesShort')}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={uploadingRef}
+                              onClick={onTriggerUpload}
+                              className="px-2 py-0.5 rounded-lg border border-current fill-sky text-[10.5px] font-black inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Paperclip className="w-3 h-3" />
+                              {t('wall.uploadShort')}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {pdfReferences.length === 0 ? (
+                        <div className="rounded-lg border-2 border-dashed border-current/40 fill-cream p-3 text-center text-xs font-bold opacity-85">
+                          {t('wall.pdfNoRefsHint')}
+                        </div>
+                      ) : (
+                        <div className="rounded-lg border-[1.5px] border-current/55 bg-[var(--bg-muted)] p-1.5 max-h-[150px] overflow-y-auto ink-scroll space-y-1">
+                          {pdfReferences.map((ref) => {
+                            const refName = ref.name || ref.filename;
+                            const selected = selectedPdfRefName === refName;
+                            return (
+                              <label
+                                key={ref.id}
+                                className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border cursor-pointer ${
+                                  selected
+                                    ? 'border-current fill-coral font-black'
+                                    : 'border-transparent hover:border-current/30 opacity-80 font-bold'
+                                }`}
+                              >
+                                <span className="flex items-center gap-2 min-w-0 text-xs">
+                                  <input
+                                    type="radio"
+                                    name="pdf-reader-source"
+                                    checked={selected}
+                                    onChange={() => {
+                                      setSelectedPdfRefName(refName);
+                                      if (!title.trim()) {
+                                        setTitle(stripExt(refName));
+                                      }
+                                    }}
+                                    className="sr-only"
+                                  />
+                                  <span
+                                    className={`w-3.5 h-3.5 rounded-full border-[1.5px] border-current flex items-center justify-center shrink-0 ${
+                                      selected ? 'fill-mint' : 'fill-paper'
+                                    }`}
+                                  >
+                                    {selected && (
+                                      <span className="w-1.5 h-1.5 rounded-full bg-current" />
+                                    )}
+                                  </span>
+                                  <span className="truncate">{refName}</span>
+                                </span>
+                                <span className="text-[10px] font-black opacity-75 shrink-0">
+                                  {ref.source === 'linked'
+                                    ? t('wall.refLinkedShort')
+                                    : formatFileSize(ref.sizeBytes || ref.size)}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <textarea
+                      value={content}
+                      onChange={(e) => setContent(e.target.value)}
+                      rows={renderKind === 'interactive-html' ? 7 : 6}
+                      placeholder={
+                        renderKind === 'interactive-html'
+                          ? t('wall.htmlContentPlaceholder')
+                          : t('wall.mdContentPlaceholder')
+                      }
+                      className="w-full rounded-xl border-[1.5px] border-current fill-paper p-3 text-xs font-mono leading-relaxed resize-y focus:outline-none"
+                    />
+                  )}
                 </div>
 
                 {/* Sticky Footer */}
@@ -1152,7 +1285,12 @@ export function CardCreatorModal({
                   </button>
                   <button
                     type="submit"
-                    disabled={submitting || !title.trim()}
+                    disabled={
+                      submitting ||
+                      (renderKind === 'pdf-reader'
+                        ? !selectedPdfRefName
+                        : !title.trim())
+                    }
                     className="ink-btn fill-mint px-4 py-1.5 text-xs font-black disabled:opacity-50 cursor-pointer"
                   >
                     {submitting ? t('wall.saving') : t('wall.createAndOpen')}

@@ -454,6 +454,45 @@ const inkStrokeSchema = z.object({
   createdAt: z.string().min(1).max(64),
 });
 
+const cardRenderKindEnum = z.enum([
+  'markdown',
+  'interactive-html',
+  'video-companion',
+  'pdf-reader',
+  'quiz',
+]);
+
+const pdfMetaSchema = z.object({
+  sourceRefName: z.string().min(1).max(260),
+  totalPages: z.number().int().min(1).max(100_000).optional(),
+  lastPage: z.number().int().min(1).max(100_000).optional(),
+});
+
+const createCardBodySchema = z
+  .object({
+    id: z.string().min(1).optional(),
+    title: z.string().min(1),
+    tag: z.string().optional(),
+    bentoSpan: z.enum(['wide', 'tall', 'square', 'feature']).optional(),
+    accent: z.enum(['cream', 'mint', 'sky', 'lilac', 'coral', 'paper']).optional(),
+    estimatedMinutes: z.number().int().min(1).max(600).optional(),
+    summary: z.string().optional(),
+    renderKind: cardRenderKindEnum.optional(),
+    content: z.string().optional(),
+    pinned: z.boolean().optional(),
+    highlights: z.array(z.any()).optional(),
+    videoMeta: z.any().optional(),
+    pdfMeta: pdfMetaSchema.optional(),
+  })
+  .passthrough();
+
+const patchCardBodySchema = z
+  .object({
+    renderKind: cardRenderKindEnum.optional(),
+    pdfMeta: pdfMetaSchema.optional(),
+  })
+  .passthrough();
+
 const saveAnnotationSchema = z.object({
   strokes: z.array(inkStrokeSchema).max(2000),
 });
@@ -639,7 +678,17 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
     if (!store.getPlugin(pluginId)) {
       return c.json({ error: 'Plugin not found' }, 404);
     }
-    const body = (await c.req.json()) as Partial<KnowledgeCard>;
+    let rawBody: unknown;
+    try {
+      rawBody = await c.req.json();
+    } catch {
+      return c.json({ error: 'Invalid JSON body' }, 400);
+    }
+    const parsed = createCardBodySchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid card payload', issues: parsed.error.issues }, 400);
+    }
+    const body = parsed.data as Partial<KnowledgeCard>;
     if (!body.title?.trim()) {
       return c.json({ error: 'title is required' }, 400);
     }
@@ -657,6 +706,7 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
       ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}),
       ...(body.highlights ? { highlights: body.highlights } : {}),
       ...(body.videoMeta ? { videoMeta: body.videoMeta } : {}),
+      ...(body.pdfMeta ? { pdfMeta: body.pdfMeta } : {}),
     });
 
     return c.json(card, 201);
@@ -683,7 +733,17 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
   app.patch('/api/plugins/:pluginId/cards/:cardId', async (c) => {
     const pluginId = c.req.param('pluginId');
     const cardId = c.req.param('cardId');
-    const patch = (await c.req.json()) as Partial<KnowledgeCard>;
+    let rawPatch: unknown;
+    try {
+      rawPatch = await c.req.json();
+    } catch {
+      return c.json({ error: 'Invalid JSON body' }, 400);
+    }
+    const parsedPatch = patchCardBodySchema.safeParse(rawPatch);
+    if (!parsedPatch.success) {
+      return c.json({ error: 'Invalid card patch payload', issues: parsedPatch.error.issues }, 400);
+    }
+    const patch = parsedPatch.data as Partial<KnowledgeCard>;
     const updated = store.updateCard(pluginId, cardId, patch);
     if (!updated) {
       return c.json({ error: 'Card not found' }, 404);

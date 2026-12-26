@@ -42,6 +42,7 @@ export interface CreateCardInput {
   bentoSpan?: BentoSpan;
   estimatedMinutes?: number;
   videoMeta?: KnowledgeCard['videoMeta'];
+  pdfMeta?: KnowledgeCard['pdfMeta'];
 }
 
 export interface CreatePlanInput {

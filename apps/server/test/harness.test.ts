@@ -3462,4 +3462,149 @@ code = compile("1 + 1", "<str>", "eval")
     );
     expect((startEvt?.data as { detail?: { hasInkContext?: boolean } })?.detail?.hasInkContext).toBe(true);
   });
+
+  it('supports Phase 2 pdf-reader cards with pdfMeta and multi-page PDF annotation aggregation', async () => {
+    const app = createApp(store);
+    const plugin = store.listPlugins()[0];
+
+    // 1. Create pdf-reader card via POST /api/plugins/:pluginId/cards with pdfMeta
+    const createRes = await app.request(`/api/plugins/${plugin.id}/cards`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Attention Paper · PDF 精读',
+        tag: 'PDF 精读',
+        renderKind: 'pdf-reader',
+        bentoSpan: 'feature',
+        accent: 'coral',
+        estimatedMinutes: 20,
+        summary: '逐页精读 Transformer 原论文并圈画关键公式',
+        content: '',
+        pdfMeta: {
+          sourceRefName: 'attention-2017.pdf',
+          totalPages: 15,
+          lastPage: 3,
+        },
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const pdfCard = (await createRes.json()) as KnowledgeCard;
+    expect(pdfCard.renderKind).toBe('pdf-reader');
+    expect(pdfCard.pdfMeta).toEqual({
+      sourceRefName: 'attention-2017.pdf',
+      totalPages: 15,
+      lastPage: 3,
+    });
+
+    // Update pdfMeta.lastPage via PATCH
+    const patchRes = await app.request(`/api/plugins/${plugin.id}/cards/${pdfCard.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pdfMeta: { sourceRefName: 'attention-2017.pdf', totalPages: 15, lastPage: 5 },
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patchedPdfCard = (await patchRes.json()) as KnowledgeCard;
+    expect(patchedPdfCard.pdfMeta?.lastPage).toBe(5);
+
+    // 2. Save page-scoped annotations on p1 and p3
+    const p1Put = await app.request(
+      `/api/annotations/${encodeURIComponent(`pdf:${pdfCard.id}:p1`)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          strokes: [
+            {
+              id: 'pdf-st-1',
+              tool: 'pencil',
+              color: '#C82829',
+              width: 2.5,
+              opacity: 0.82,
+              anchor: { kind: 'page', targetId: 'p-1', refWidth: 800 },
+              points: [
+                [0.15, 0.25, 0.5],
+                [0.55, 0.35, 0.7],
+              ],
+              createdAt: new Date().toISOString(),
+            },
+          ],
+        }),
+      },
+    );
+    expect(p1Put.status).toBe(200);
+
+    const p3Put = await app.request(
+      `/api/annotations/${encodeURIComponent(`pdf:${pdfCard.id}:p3`)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          strokes: [
+            {
+              id: 'pdf-st-2',
+              tool: 'arrow',
+              color: '#1D4ED8',
+              width: 4.5,
+              opacity: 1,
+              anchor: { kind: 'page', targetId: 'p-3', refWidth: 800 },
+              points: [
+                [0.2, 0.4, 0.6],
+                [0.6, 0.45, 0.6],
+              ],
+              createdAt: new Date().toISOString(),
+            },
+          ],
+        }),
+      },
+    );
+    expect(p3Put.status).toBe(200);
+
+    // 3. read_card_annotations aggregates all pdf:<cardId>:* pages cleanly
+    const registry = createDefaultToolRegistry();
+    const tools = createHarnessTools(
+      {
+        store,
+        settings: store.getSettings(),
+        pluginId: plugin.id,
+        cardId: pdfCard.id,
+        emitTrace: () => {},
+        emitStatePatch: () => {},
+      },
+      registry,
+    );
+    const singlePdfAnn = (await tools.read_card_annotations.execute!(
+      { cardId: pdfCard.id },
+      { toolCallId: 'pdf-ann-1', messages: [] },
+    )) as {
+      ok: boolean;
+      renderKind: string;
+      pdfMeta?: { sourceRefName: string; lastPage?: number };
+      ink: { strokeCount: number; annotatedPages?: string[]; toolsUsed: string[]; colorsUsed: string[] };
+    };
+    expect(singlePdfAnn.ok).toBe(true);
+    expect(singlePdfAnn.renderKind).toBe('pdf-reader');
+    expect(singlePdfAnn.pdfMeta?.lastPage).toBe(5);
+    expect(singlePdfAnn.ink.strokeCount).toBe(2);
+    expect(singlePdfAnn.ink.annotatedPages).toEqual(['p1', 'p3']);
+    expect(singlePdfAnn.ink.toolsUsed).toEqual(expect.arrayContaining(['pencil', 'arrow']));
+
+    // 4. ContextEngine persisted PDF fallback includes annotatedPages & pdfMeta without changing static prefix
+    const engine = new ContextEngine();
+    const pdfBuilt = await engine.buildContext({
+      settings: store.getSettings(),
+      plugin,
+      card: patchedPdfCard,
+      history: [],
+      userMessage: '第 3 页那个公式怎么推导？',
+      mode: 'explain',
+      fallbackAnnotationDocs: store.listAnnotationDocsByPrefix(`pdf:${pdfCard.id}:`),
+      allowRemoteCompaction: false,
+    });
+    const pdfMsgs = JSON.stringify(pdfBuilt.messages);
+    expect(pdfMsgs).toContain('attention-2017.pdf');
+    expect(pdfMsgs).toContain('p1, p3');
+    expect(pdfMsgs).toContain('Persisted Ink Annotations');
+  });
 });

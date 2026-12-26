@@ -5,9 +5,10 @@ import type {
   KnowledgeCard,
   KnowledgePluginWithCards,
 } from '@learning-os/shared';
-import { BookOpen, Layers, Sparkles, Video, type LucideIcon } from 'lucide-react';
+import { BookOpen, FileText, Layers, Sparkles, Video, type LucideIcon } from 'lucide-react';
 import { InteractiveHtmlSandbox } from './InteractiveHtmlSandbox';
 import { MarkdownCardSurface } from './MarkdownCardSurface';
+import { PdfReaderSurface } from './PdfReaderSurface';
 import { VideoCompanionSurface } from './VideoCompanionSurface';
 import { tWorkbench, type WorkbenchMessageKey } from './workbenchI18n';
 
@@ -46,6 +47,7 @@ export const cardRendererRegistry: Record<CardRenderKind, FC<CardRendererProps>>
   markdown: MarkdownCardSurface,
   'interactive-html': InteractiveHtmlSandbox,
   'video-companion': VideoCompanionSurface,
+  'pdf-reader': PdfReaderSurface,
   quiz: MarkdownCardSurface,
 };
 
@@ -70,6 +72,13 @@ const cardRendererMetaMap: Record<string, InternalRendererMeta> = {
     shortLabelKey: 'renderer.video.short',
     badgeFill: 'fill-lilac',
     icon: Video,
+  },
+  'pdf-reader': {
+    kind: 'pdf-reader',
+    labelKey: 'renderer.pdf.label',
+    shortLabelKey: 'renderer.pdf.short',
+    badgeFill: 'fill-coral',
+    icon: FileText,
   },
   quiz: {
     kind: 'quiz',

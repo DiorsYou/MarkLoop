@@ -8,6 +8,8 @@ export const workbenchZhCN = {
   'renderer.video.short': '视频',
   'renderer.quiz.label': '速测卡',
   'renderer.quiz.short': '速测',
+  'renderer.pdf.label': 'PDF 精读',
+  'renderer.pdf.short': 'PDF',
 
   // Revision popover (CardRevisionPopover.tsx)
   'revision.todayTime': '今天 {time}',
@@ -714,6 +716,41 @@ export const workbenchZhCN = {
   'agent.attachmentRemoveAria': '移除附带的圈画画面',
   'agent.attachmentDefaultPrompt': '请结合这张附带的圈画画面帮我解析重点。',
   'agent.attachmentTimestamp': '视频 @ {time}',
+
+  // PDF reader surface (PdfReaderSurface.tsx) & PDF entries
+  'pdf.loading': '正在加载本地 PDF…',
+  'pdf.loadErrorTitle': '无法加载该 PDF 文件',
+  'pdf.missingSource':
+    '该卡片未绑定 PDF 参考文件，请从右侧参考资料库点击 PDF 的「精读」按钮打开。',
+  'pdf.retry': '重试加载',
+  'pdf.prevPageTitle': '上一页',
+  'pdf.nextPageTitle': '下一页',
+  'pdf.pageJumpAria': '跳转页码',
+  'pdf.pageLabel': '第 {page} 页',
+  'pdf.pageProgress': '{current} / {total}',
+  'pdf.outlineBtn': '目录',
+  'pdf.outlineTitle': '文档目录大纲',
+  'pdf.outlineFilterPlaceholder': '筛选章节标题…',
+  'pdf.outlineNoMatch': '未找到匹配章节',
+  'pdf.outlineMoreHint': '还有 {count} 条目录，可输入关键词筛选',
+  'pdf.zoomFit': '适应宽度',
+  'pdf.zoomFitTitle': '自动适应左侧阅读区宽度',
+  'pdf.zoomOutTitle': '缩小',
+  'pdf.zoomInTitle': '放大',
+  'pdf.openSourceFile': '源文件',
+  'pdf.openSourceFileTitle': '在文件资源管理器中定位本地 PDF 原文件',
+  'pdf.renderingPage': '正在渲染第 {page} 页…',
+  'pdf.pageAnnotatedBadge': '{count} 笔',
+  'wall.pdfOpenReadBtn': '精读',
+  'wall.pdfOpenReadTitle': '在左侧打开（或新建）该 PDF 的分页精读与圈画卡片',
+  'wall.pdfCardOpenedNotice': '已打开 PDF 精读卡《{title}》',
+  'wall.pdfCardCreatedNotice': '已为「{name}」创建并打开 PDF 精读卡',
+  'wall.kindPdf': 'PDF 精读',
+  'wall.pdfPickLabel': '选择已挂载的 PDF 文献：',
+  'wall.pdfNoRefsHint':
+    '当前插件还没有挂载 .pdf 文件，点击右侧按钮零拷贝挂载本地 PDF 论文或教材！',
+  'wall.pdfDefaultSummary': '零拷贝分页精读与圈画「{name}」',
+  'wall.pdfTag': 'PDF 文献',
 } as const;
 
 export type WorkbenchMessages = {

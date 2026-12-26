@@ -145,6 +145,7 @@ function computeStrokeBbox(stroke: InkStroke): [number, number, number, number] 
 function buildInkContextSection(
   inkContext?: InkRegionContext | null,
   fallbackAnnotationDoc?: InkAnnotationDoc | null,
+  fallbackAnnotationDocs?: InkAnnotationDoc[] | null,
 ): string | null {
   if (inkContext && inkContext.strokeCount > 0) {
     const lines: string[] = [
@@ -165,18 +166,37 @@ function buildInkContextSection(
     return lines.join('\n');
   }
 
-  if (fallbackAnnotationDoc && fallbackAnnotationDoc.strokes.length > 0) {
-    const toolsUsed = Array.from(new Set(fallbackAnnotationDoc.strokes.map((s) => s.tool)));
-    const colorsUsed = Array.from(new Set(fallbackAnnotationDoc.strokes.map((s) => s.color)));
-    const regions = fallbackAnnotationDoc.strokes
-      .slice(-8)
-      .map((s) => {
-        const bbox = computeStrokeBbox(s).map((v) => v.toFixed(2)).join(',');
-        return `  - [${s.tool} · ${s.color} · 归一化位置(${bbox})]`;
+  const docs = [
+    ...(fallbackAnnotationDocs ?? []),
+    ...(fallbackAnnotationDoc ? [fallbackAnnotationDoc] : []),
+  ].filter((d) => d.strokes.length > 0);
+
+  if (docs.length > 0) {
+    const allStrokes = docs.flatMap((d) => d.strokes);
+    const toolsUsed = Array.from(new Set(allStrokes.map((s) => s.tool)));
+    const colorsUsed = Array.from(new Set(allStrokes.map((s) => s.color)));
+    const annotatedPages = docs
+      .filter((d) => d.targetKey.startsWith('pdf:'))
+      .map((d) => d.targetKey.slice(d.targetKey.lastIndexOf(':') + 1))
+      .sort((a, b) => {
+        const na = Number(a.replace(/^p/i, ''));
+        const nb = Number(b.replace(/^p/i, ''));
+        return Number.isFinite(na) && Number.isFinite(nb) ? na - nb : a.localeCompare(b);
       });
+    const regions = docs
+      .flatMap((d) =>
+        d.strokes.map((s) => {
+          const pageTag = d.targetKey.startsWith('pdf:')
+            ? `${d.targetKey.slice(d.targetKey.lastIndexOf(':') + 1)} · `
+            : '';
+          const bbox = computeStrokeBbox(s).map((v) => v.toFixed(2)).join(',');
+          return `  - [${pageTag}${s.tool} · ${s.color} · 归一化位置(${bbox})]`;
+        }),
+      )
+      .slice(-10);
     return [
       '## 用户左侧圈画记录（Persisted Ink Annotations）',
-      `- 已保存笔画数: ${fallbackAnnotationDoc.strokes.length} | 工具: ${toolsUsed.join(', ')} | 颜色: ${colorsUsed.join(', ')}`,
+      `- 已保存笔画数: ${allStrokes.length}${annotatedPages.length > 0 ? ` | 已圈画页码: ${annotatedPages.join(', ')}` : ''} | 工具: ${toolsUsed.join(', ')} | 颜色: ${colorsUsed.join(', ')}`,
       ...regions,
     ].join('\n');
   }
@@ -192,6 +212,7 @@ function buildCardContextBlock(params: {
   widgetTelemetry?: Record<string, unknown>;
   inkContext?: InkRegionContext | null;
   fallbackAnnotationDoc?: InkAnnotationDoc | null;
+  fallbackAnnotationDocs?: InkAnnotationDoc[] | null;
   videoTimestampSec?: number;
   visionDescription?: string | null;
   hasAttachedFrame?: boolean;
@@ -211,6 +232,7 @@ function buildCardContextBlock(params: {
     widgetTelemetry,
     inkContext,
     fallbackAnnotationDoc,
+    fallbackAnnotationDocs,
     videoTimestampSec,
     visionDescription,
     hasAttachedFrame,
@@ -247,7 +269,9 @@ function buildCardContextBlock(params: {
   const contentPreview =
     card.renderKind === 'interactive-html'
       ? `（该卡片为交互式 HTML 互动卡片组件，摘要：${card.summary}；源码片段：\n${truncateText(card.content, 1800)}）`
-      : truncateText(card.content, 6000);
+      : card.renderKind === 'pdf-reader'
+        ? `（该卡片为 PDF 精读视图，绑定参考文件：${card.pdfMeta?.sourceRefName || '未指定'}${card.pdfMeta?.lastPage ? `，当前阅读第 ${card.pdfMeta.lastPage}${card.pdfMeta.totalPages ? ` / ${card.pdfMeta.totalPages}` : ''} 页` : ''}；如需读取具体页正文可调用 inspect_reference_file(refName="${card.pdfMeta?.sourceRefName || ''}", mode="chunk", pageStart=页码, pageEnd=页码)。${card.content ? `\n附注：\n${truncateText(card.content, 1200)}` : ''}）`
+        : truncateText(card.content, 6000);
 
   parts.push(
     [
@@ -269,7 +293,11 @@ function buildCardContextBlock(params: {
     parts.push(`## 用户划重点与批注（Highlights & Notes）\n${hlLines.join('\n')}`);
   }
 
-  const inkSection = buildInkContextSection(inkContext, fallbackAnnotationDoc);
+  const inkSection = buildInkContextSection(
+    inkContext,
+    fallbackAnnotationDoc,
+    fallbackAnnotationDocs,
+  );
   if (inkSection) {
     parts.push(inkSection);
   }
@@ -549,6 +577,7 @@ export interface BuildContextInput {
   widgetTelemetry?: Record<string, unknown>;
   inkContext?: InkRegionContext | null;
   fallbackAnnotationDoc?: InkAnnotationDoc | null;
+  fallbackAnnotationDocs?: InkAnnotationDoc[] | null;
   videoTimestampSec?: number;
   visionDescription?: string | null;
   hasAttachedFrame?: boolean;
@@ -592,6 +621,7 @@ export class ContextEngine {
       widgetTelemetry,
       inkContext,
       fallbackAnnotationDoc,
+      fallbackAnnotationDocs,
       videoTimestampSec,
       visionDescription,
       hasAttachedFrame,
@@ -620,6 +650,7 @@ export class ContextEngine {
       widgetTelemetry,
       inkContext,
       fallbackAnnotationDoc,
+      fallbackAnnotationDocs,
       videoTimestampSec,
       visionDescription,
       hasAttachedFrame,

@@ -1155,4 +1155,75 @@ describe('VaultStore', () => {
     expect(store.deleteAnnotationDoc(pdfKey)).toBe(true);
     expect(store.deleteAnnotationDoc(pdfKey)).toBe(false);
   });
+
+  it('persists pdfMeta on pdf-reader cards, lists page annotations by prefix, and cleans all page docs on deleteCard', () => {
+    const pdfCard = store.createCard('plug-harness', {
+      id: 'card-pdf-paper',
+      title: 'Attention Is All You Need',
+      tag: 'PDF 精读',
+      bentoSpan: 'wide',
+      accent: 'coral',
+      estimatedMinutes: 30,
+      summary: 'Original Transformer paper',
+      renderKind: 'pdf-reader',
+      content: 'Paper reading notes',
+      pdfMeta: {
+        sourceRefName: 'papers/attention.pdf',
+        totalPages: 15,
+        lastPage: 1,
+      },
+    });
+
+    const loaded = store.getCard('plug-harness', pdfCard.id)!;
+    expect(loaded.renderKind).toBe('pdf-reader');
+    expect(loaded.pdfMeta).toEqual({
+      sourceRefName: 'papers/attention.pdf',
+      totalPages: 15,
+      lastPage: 1,
+    });
+
+    const updated = store.updateCard('plug-harness', pdfCard.id, {
+      pdfMeta: { ...loaded.pdfMeta!, lastPage: 5 },
+    })!;
+    expect(updated.pdfMeta?.lastPage).toBe(5);
+
+    const stroke = {
+      id: 's-pdf',
+      tool: 'pencil' as const,
+      color: '#C82829',
+      width: 2.5,
+      opacity: 0.82,
+      anchor: { kind: 'page' as const, targetId: 'p-1', refWidth: 800 },
+      points: [
+        [0.2, 0.3, 0.5] as [number, number, number],
+        [0.4, 0.35, 0.6] as [number, number, number],
+      ],
+      createdAt: new Date().toISOString(),
+    };
+
+    store.saveAnnotationDoc(`card:${pdfCard.id}`, [stroke]);
+    store.saveAnnotationDoc(`pdf:${pdfCard.id}:p10`, [stroke]);
+    store.saveAnnotationDoc(`pdf:${pdfCard.id}:p1`, [stroke]);
+    store.saveAnnotationDoc(`pdf:${pdfCard.id}:p2`, [stroke, { ...stroke, id: 's-pdf-2' }]);
+    store.saveAnnotationDoc('pdf:other-card:p1', [stroke]);
+
+    const pageDocs = store.listAnnotationDocsByPrefix(`pdf:${pdfCard.id}:`);
+    expect(pageDocs.map((d) => d.targetKey)).toEqual([
+      `pdf:${pdfCard.id}:p1`,
+      `pdf:${pdfCard.id}:p2`,
+      `pdf:${pdfCard.id}:p10`,
+    ]);
+    expect(pageDocs[1].strokes.length).toBe(2);
+
+    // Unsafe prefixes return empty array safely
+    expect(store.listAnnotationDocsByPrefix('../bad')).toEqual([]);
+    expect(store.listAnnotationDocsByPrefix('')).toEqual([]);
+
+    // deleteCard removes card:<id> AND all pdf:<id>:* docs while keeping other-card intact
+    expect(store.deleteCard('plug-harness', pdfCard.id)).toBe(true);
+    expect(store.getAnnotationDoc(`card:${pdfCard.id}`).strokes).toEqual([]);
+    expect(store.listAnnotationDocsByPrefix(`pdf:${pdfCard.id}:`)).toEqual([]);
+    expect(store.getAnnotationDoc('pdf:other-card:p1').strokes.length).toBe(1);
+    expect(store.deleteAnnotationDoc('pdf:other-card:p1')).toBe(true);
+  });
 });

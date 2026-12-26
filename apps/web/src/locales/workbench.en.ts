@@ -10,6 +10,8 @@ export const workbenchEn: WorkbenchMessages = {
   'renderer.video.short': 'Video',
   'renderer.quiz.label': 'Quick Quiz',
   'renderer.quiz.short': 'Quiz',
+  'renderer.pdf.label': 'PDF Reader',
+  'renderer.pdf.short': 'PDF',
 
   // Revision popover (CardRevisionPopover.tsx)
   'revision.todayTime': 'Today {time}',
@@ -769,4 +771,39 @@ The final piece is the Permission Gate: before an Agent modifies your workspace 
   'agent.attachmentDefaultPrompt':
     'Please explain the circled area in this attached image.',
   'agent.attachmentTimestamp': 'Video @ {time}',
+
+  // PDF reader surface (PdfReaderSurface.tsx) & PDF entries
+  'pdf.loading': 'Loading local PDF…',
+  'pdf.loadErrorTitle': 'Could not load this PDF',
+  'pdf.missingSource':
+    'No PDF reference is linked to this card. Click "Read" on any PDF in the Reference Library.',
+  'pdf.retry': 'Retry',
+  'pdf.prevPageTitle': 'Previous page',
+  'pdf.nextPageTitle': 'Next page',
+  'pdf.pageJumpAria': 'Jump to page',
+  'pdf.pageLabel': 'Page {page}',
+  'pdf.pageProgress': '{current} / {total}',
+  'pdf.outlineBtn': 'Outline',
+  'pdf.outlineTitle': 'Table of Contents',
+  'pdf.outlineFilterPlaceholder': 'Filter headings…',
+  'pdf.outlineNoMatch': 'No matching headings',
+  'pdf.outlineMoreHint': '{count} more items — type above to filter',
+  'pdf.zoomFit': 'Fit Width',
+  'pdf.zoomFitTitle': 'Fit page to reading pane width',
+  'pdf.zoomOutTitle': 'Zoom out',
+  'pdf.zoomInTitle': 'Zoom in',
+  'pdf.openSourceFile': 'Source',
+  'pdf.openSourceFileTitle': 'Reveal original local PDF in file explorer',
+  'pdf.renderingPage': 'Rendering page {page}…',
+  'pdf.pageAnnotatedBadge': '{count}',
+  'wall.pdfOpenReadBtn': 'Read',
+  'wall.pdfOpenReadTitle': 'Open or create a PDF Reader card for this file',
+  'wall.pdfCardOpenedNotice': 'Opened PDF Reader card "{title}"',
+  'wall.pdfCardCreatedNotice': 'Created & opened PDF Reader card for "{name}"',
+  'wall.kindPdf': 'PDF Reader',
+  'wall.pdfPickLabel': 'Pick a mounted PDF document:',
+  'wall.pdfNoRefsHint':
+    'No .pdf files mounted yet. Link a local PDF book or paper on the right!',
+  'wall.pdfDefaultSummary': 'Zero-copy paginated reading & circling for "{name}"',
+  'wall.pdfTag': 'PDF',
 };

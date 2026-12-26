@@ -731,6 +731,7 @@ export interface OSStoreState {
       bentoSpan?: BentoSpan;
       estimatedMinutes?: number;
       videoMeta?: KnowledgeCard['videoMeta'];
+      pdfMeta?: KnowledgeCard['pdfMeta'];
     },
   ) => Promise<KnowledgeCard | null>;
   updateCard: (

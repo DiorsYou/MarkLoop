@@ -960,6 +960,41 @@ export function BentoCardWall({
     }
   };
 
+  const handleOpenPdfReader = async (ref: ReferenceFileItem) => {
+    const refName = ref.name || ref.filename;
+    if (!refName) return;
+    const existing = plugin.cards.find(
+      (c) =>
+        c.renderKind === 'pdf-reader' &&
+        c.pdfMeta?.sourceRefName === refName
+    );
+    if (existing) {
+      onSelectCard(existing.id);
+      setRefNotice(t('wall.pdfCardOpenedNotice', { title: existing.title }));
+      return;
+    }
+    const dot = refName.lastIndexOf('.');
+    const baseTitle = dot > 0 ? refName.slice(0, dot) : refName;
+    const created = await addCard(plugin.id, {
+      title: baseTitle,
+      tag: t('wall.pdfTag'),
+      summary: t('wall.pdfDefaultSummary', { name: refName }),
+      renderKind: 'pdf-reader',
+      content: '',
+      accent: 'coral',
+      bentoSpan: 'feature',
+      estimatedMinutes: 25,
+      pdfMeta: {
+        sourceRefName: refName,
+        lastPage: 1,
+      },
+    });
+    if (created) {
+      onSelectCard(created.id);
+      setRefNotice(t('wall.pdfCardCreatedNotice', { name: refName }));
+    }
+  };
+
   const handleAskAgentToDigestRefs = () => {
     if (references.length === 0 || streamingCardId !== null) return;
     const names = references
@@ -1307,6 +1342,7 @@ export function BentoCardWall({
         onOpenExtract={() => openCreatorModal('ai-extract')}
         onAskAgentDigest={handleAskAgentToDigestRefs}
         onOpenVideoCompanion={(ref) => void handleOpenVideoCompanion(ref)}
+        onOpenPdfReader={(ref) => void handleOpenPdfReader(ref)}
       />
 
       {/* Spacious Centered Card Creator Modal (Zero Column Cramping) */}

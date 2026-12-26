@@ -996,6 +996,7 @@ export class VaultStore {
       content: input.content,
       ...(input.highlights !== undefined ? { highlights: input.highlights } : {}),
       ...(input.videoMeta !== undefined ? { videoMeta: input.videoMeta } : {}),
+      ...(input.pdfMeta !== undefined ? { pdfMeta: input.pdfMeta } : {}),
       ...(input.pinned !== undefined ? { pinned: Boolean(input.pinned) } : {}),
       fsrs: createInitialFsrsState(),
       order: maxOrder + 1,
@@ -1204,6 +1205,10 @@ export class VaultStore {
     this.removeCardFromIndex(existing.id);
     try {
       this.deleteAnnotationDoc(`card:${existing.id}`);
+      const pageDocs = this.listAnnotationDocsByPrefix(`pdf:${existing.id}:`);
+      for (const pageDoc of pageDocs) {
+        this.deleteAnnotationDoc(pageDoc.targetKey);
+      }
     } catch {
       // Fail-soft on optional annotation cleanup.
     }
@@ -1221,6 +1226,58 @@ export class VaultStore {
       throw new Error(`Invalid annotation targetKey: "${targetKey}"`);
     }
     return filePath;
+  }
+
+  listAnnotationDocsByPrefix(prefix: string): InkAnnotationDoc[] {
+    if (typeof prefix !== 'string') return [];
+    const trimmed = prefix.trim();
+    if (
+      !trimmed ||
+      trimmed.startsWith('.') ||
+      trimmed.includes('..') ||
+      trimmed.includes('/') ||
+      trimmed.includes('\\') ||
+      trimmed.includes('\0')
+    ) {
+      return [];
+    }
+    if (!fs.existsSync(this.annotationsDir)) return [];
+
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(this.annotationsDir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+
+    const docs: InkAnnotationDoc[] = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.isSymbolicLink()) continue;
+      if (!entry.name.endsWith('.json') || entry.name.startsWith('.') || entry.name.endsWith('.tmp')) {
+        continue;
+      }
+      let decodedKey: string;
+      try {
+        decodedKey = decodeURIComponent(entry.name.slice(0, -5));
+      } catch {
+        continue;
+      }
+      if (!decodedKey.startsWith(trimmed)) continue;
+
+      const fullPath = path.join(this.annotationsDir, entry.name);
+      if (!isRealPathInsideDir(fullPath, this.annotationsDir)) continue;
+      const raw = readJsonFile<InkAnnotationDoc>(fullPath);
+      if (!raw || !Array.isArray(raw.strokes)) continue;
+
+      docs.push({
+        targetKey: decodedKey,
+        strokes: raw.strokes.slice(-MAX_ANNOTATION_STROKES),
+        updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
+      });
+    }
+
+    docs.sort((a, b) => a.targetKey.localeCompare(b.targetKey, undefined, { numeric: true }));
+    return docs;
   }
 
   getAnnotationDoc(targetKey: string): InkAnnotationDoc {

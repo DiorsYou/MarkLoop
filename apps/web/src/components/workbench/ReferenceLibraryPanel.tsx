@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import type { AppLocale } from '@learning-os/shared';
 import {
+  BookOpen,
   Check,
   ChevronDown,
   ChevronUp,
@@ -30,6 +31,11 @@ function isVideoReference(ref: ReferenceFileItem): boolean {
   const dotIdx = rawName.lastIndexOf('.');
   const ext = dotIdx >= 0 ? rawName.slice(dotIdx) : '';
   return VIDEO_EXTS.has(ext);
+}
+
+function isPdfReference(ref: ReferenceFileItem): boolean {
+  const rawName = (ref.ext || ref.name || ref.filename || '').toLowerCase();
+  return rawName === '.pdf' || rawName.endsWith('.pdf');
 }
 
 function getMediaSourceBadge(
@@ -92,6 +98,7 @@ export interface ReferenceLibraryPanelProps {
   onOpenExtract: () => void;
   onAskAgentDigest: () => void;
   onOpenVideoCompanion?: (ref: ReferenceFileItem) => void;
+  onOpenPdfReader?: (ref: ReferenceFileItem) => void;
 }
 
 export function ReferenceLibraryPanel({
@@ -112,6 +119,7 @@ export function ReferenceLibraryPanel({
   onOpenExtract,
   onAskAgentDigest,
   onOpenVideoCompanion,
+  onOpenPdfReader,
 }: ReferenceLibraryPanelProps) {
   const { locale, t } = useWorkbenchI18n();
 
@@ -286,6 +294,7 @@ export function ReferenceLibraryPanel({
                 const webBadge = getWebSourceBadge(ref, locale);
                 const mediaBadge = getMediaSourceBadge(ref, locale);
                 const isVideo = isVideoReference(ref);
+                const isPdf = isPdfReference(ref);
                 const revealTarget = matchedLink?.localPath || ref.localPath;
 
                 return (
@@ -319,6 +328,17 @@ export function ReferenceLibraryPanel({
                     </label>
 
                     <div className="flex items-center gap-1 shrink-0">
+                      {isPdf && onOpenPdfReader && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenPdfReader(ref)}
+                          title={t('wall.pdfOpenReadTitle')}
+                          className="px-1.5 py-[1.5px] rounded-md border border-current fill-coral hover:brightness-95 text-[9.5px] font-black inline-flex items-center gap-0.5 cursor-pointer"
+                        >
+                          <BookOpen className="w-2.5 h-2.5 shrink-0" />
+                          {t('wall.pdfOpenReadBtn')}
+                        </button>
+                      )}
                       {isVideo && onOpenVideoCompanion && (
                         <button
                           type="button"

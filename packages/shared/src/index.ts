@@ -1,4 +1,9 @@
-export type CardRenderKind = 'markdown' | 'interactive-html' | 'video-companion' | 'quiz';
+export type CardRenderKind =
+  | 'markdown'
+  | 'interactive-html'
+  | 'video-companion'
+  | 'pdf-reader'
+  | 'quiz';
 
 export type BentoSpan = 'wide' | 'tall' | 'square' | 'feature';
 
@@ -110,6 +115,11 @@ export interface KnowledgeCard {
     durationSec?: number;
     transcript?: Array<{ startSec: number; endSec: number; text: string }>;
     notes: VideoHighlightNote[];
+  };
+  pdfMeta?: {
+    sourceRefName: string;
+    totalPages?: number;
+    lastPage?: number;
   };
   fsrs: FSRSCardState;
   pinned?: boolean;

@@ -452,6 +452,10 @@ export async function runAgentLoop(
     !req.inkContext || req.inkContext.strokeCount === 0
       ? store.getAnnotationDoc(`card:${card.id}`)
       : null;
+  const fallbackAnnotationDocs =
+    (!req.inkContext || req.inkContext.strokeCount === 0) && card.renderKind === 'pdf-reader'
+      ? store.listAnnotationDocsByPrefix(`pdf:${card.id}:`)
+      : null;
 
   await emitTrace({
     type: 'loop_start',
@@ -477,7 +481,8 @@ export async function runAgentLoop(
       hasWidgetTelemetry: Boolean(req.widgetTelemetry && Object.keys(req.widgetTelemetry).length > 0),
       hasInkContext: Boolean(
         (req.inkContext && req.inkContext.strokeCount > 0) ||
-          (fallbackAnnotationDoc && fallbackAnnotationDoc.strokes.length > 0),
+          (fallbackAnnotationDoc && fallbackAnnotationDoc.strokes.length > 0) ||
+          (fallbackAnnotationDocs && fallbackAnnotationDocs.some((d) => d.strokes.length > 0)),
       ),
       hasFrame: Boolean(req.frameDataUrl),
       videoTimestampSec: req.videoTimestampSec,
@@ -550,6 +555,7 @@ export async function runAgentLoop(
     widgetTelemetry: req.widgetTelemetry,
     inkContext: req.inkContext,
     fallbackAnnotationDoc,
+    fallbackAnnotationDocs,
     videoTimestampSec: req.videoTimestampSec,
     visionDescription,
     hasAttachedFrame: Boolean(req.frameDataUrl),

@@ -349,6 +349,7 @@ const editableRenderKindSchema = z.enum([
   'markdown',
   'interactive-html',
   'video-companion',
+  'pdf-reader',
   'quiz',
 ]);
 
@@ -1554,10 +1555,27 @@ export function createDefaultToolRegistry(): ToolRegistry {
         return { ok: false, error: `插件不存在: ${targetPluginId}` };
       }
 
-      const summarizeDoc = (doc: InkAnnotationDoc) => {
-        const toolsUsed = Array.from(new Set(doc.strokes.map((s) => s.tool)));
-        const colorsUsed = Array.from(new Set(doc.strokes.map((s) => s.color)));
-        const bboxes = doc.strokes.slice(0, 40).map((s) => {
+      const summarizeDocs = (docs: InkAnnotationDoc[]) => {
+        const allStrokes = docs.flatMap((d) =>
+          d.strokes.map((s) => ({ stroke: s, targetKey: d.targetKey })),
+        );
+        const toolsUsed = Array.from(new Set(allStrokes.map((x) => x.stroke.tool)));
+        const colorsUsed = Array.from(new Set(allStrokes.map((x) => x.stroke.color)));
+        const updatedAt = docs.reduce(
+          (latest, d) => (d.updatedAt > latest ? d.updatedAt : latest),
+          '',
+        );
+        const annotatedPages = docs
+          .filter((d) => d.strokes.length > 0 && d.targetKey.startsWith('pdf:'))
+          .map((d) => d.targetKey.slice(d.targetKey.lastIndexOf(':') + 1))
+          .sort((a, b) => {
+            const na = Number(a.replace(/^p/i, ''));
+            const nb = Number(b.replace(/^p/i, ''));
+            if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+            return a.localeCompare(b);
+          });
+
+        const bboxes = allStrokes.slice(0, 40).map(({ stroke: s, targetKey }) => {
           let minX = 1;
           let minY = 1;
           let maxX = 0;
@@ -1573,6 +1591,10 @@ export function createDefaultToolRegistry(): ToolRegistry {
             tool: s.tool,
             color: s.color,
             anchorKind: s.anchor.kind,
+            ...(s.anchor.targetId ? { targetId: s.anchor.targetId } : {}),
+            ...(targetKey.startsWith('pdf:')
+              ? { page: targetKey.slice(targetKey.lastIndexOf(':') + 1) }
+              : {}),
             bbox: [
               Number(minX.toFixed(3)),
               Number(minY.toFixed(3)),
@@ -1582,12 +1604,22 @@ export function createDefaultToolRegistry(): ToolRegistry {
           };
         });
         return {
-          strokeCount: doc.strokes.length,
+          strokeCount: allStrokes.length,
           toolsUsed,
           colorsUsed,
-          updatedAt: doc.updatedAt,
+          updatedAt,
+          ...(annotatedPages.length > 0 ? { annotatedPages } : {}),
           bboxes,
         };
+      };
+
+      const loadCardAnnotationDocs = (card: KnowledgeCard): InkAnnotationDoc[] => {
+        if (card.renderKind === 'pdf-reader') {
+          const pdfDocs = ctx.store.listAnnotationDocsByPrefix(`pdf:${card.id}:`);
+          const cardDoc = ctx.store.getAnnotationDoc(`card:${card.id}`);
+          return cardDoc.strokes.length > 0 ? [...pdfDocs, cardDoc] : pdfDocs;
+        }
+        return [ctx.store.getAnnotationDoc(`card:${card.id}`)];
       };
 
       if (args.cardId?.trim()) {
@@ -1595,25 +1627,29 @@ export function createDefaultToolRegistry(): ToolRegistry {
         if (!card) {
           return { ok: false, error: `未找到卡片 ${args.cardId}` };
         }
-        const doc = ctx.store.getAnnotationDoc(`card:${card.id}`);
+        const docs = loadCardAnnotationDocs(card);
         return {
           ok: true,
           pluginId: targetPluginId,
           cardId: card.id,
           title: card.title,
+          renderKind: card.renderKind,
+          ...(card.pdfMeta ? { pdfMeta: card.pdfMeta } : {}),
           highlights: card.highlights ?? [],
-          ink: summarizeDoc(doc),
+          ink: summarizeDocs(docs),
         };
       }
 
       const annotatedCards = plugin.cards
         .map((card) => {
           const highlights = card.highlights ?? [];
-          const ink = summarizeDoc(ctx.store.getAnnotationDoc(`card:${card.id}`));
+          const ink = summarizeDocs(loadCardAnnotationDocs(card));
           if (highlights.length === 0 && ink.strokeCount === 0) return null;
           return {
             cardId: card.id,
             title: card.title,
+            renderKind: card.renderKind,
+            ...(card.pdfMeta ? { pdfMeta: card.pdfMeta } : {}),
             highlightCount: highlights.length,
             highlights,
             ink,

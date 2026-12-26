@@ -89,7 +89,10 @@ function areKnowledgePropsEqual(
     a.fsrs?.scheduledDays === b.fsrs?.scheduledDays &&
     a.fsrs?.due === b.fsrs?.due &&
     getHighlightsKey(a.highlights) === getHighlightsKey(b.highlights) &&
-    getVideoNotesKey(a.videoMeta) === getVideoNotesKey(b.videoMeta)
+    getVideoNotesKey(a.videoMeta) === getVideoNotesKey(b.videoMeta) &&
+    a.pdfMeta?.sourceRefName === b.pdfMeta?.sourceRefName &&
+    a.pdfMeta?.lastPage === b.pdfMeta?.lastPage &&
+    a.pdfMeta?.totalPages === b.pdfMeta?.totalPages
   );
 }
 
