@@ -1043,6 +1043,7 @@ export function App() {
         {shortcutsOpen && (
           <motion.aside
             key="shortcuts-guide-popover"
+            data-no-ai-context="true"
             initial={{ opacity: 0, y: -10, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -8, scale: 0.97 }}
@@ -1268,6 +1269,7 @@ export function App() {
         {authGateOpen && (
           <motion.div
             key="remote-auth-backdrop"
+            data-no-ai-context="true"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -1276,6 +1278,7 @@ export function App() {
           >
             <motion.div
               key="remote-auth-dialog"
+              data-no-ai-context="true"
               initial={{ opacity: 0, scale: 0.94, y: 12 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 10 }}
@@ -1343,6 +1346,7 @@ export function App() {
         {closeModalOpen && (
           <motion.div
             key="desktop-close-backdrop"
+            data-no-ai-context="true"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -1352,6 +1356,7 @@ export function App() {
           >
             <motion.div
               key="desktop-close-dialog"
+              data-no-ai-context="true"
               initial={{ opacity: 0, scale: 0.94, y: 12 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 10 }}

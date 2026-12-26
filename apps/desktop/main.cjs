@@ -1457,11 +1457,64 @@ function resolveWindowIcon() {
   return undefined;
 }
 
+async function isInsideNoAiContext(win, x, y) {
+  if (!win || win.isDestroyed() || !win.webContents || win.webContents.isDestroyed()) {
+    return false;
+  }
+  const safeX = Number.isFinite(x) ? Math.round(x) : -1;
+  const safeY = Number.isFinite(y) ? Math.round(y) : -1;
+  const script = `(() => {
+    const selAttr = '[data-no-ai-context="true"]';
+    const hasBlockedAncestor = (node) => {
+      if (!node) return false;
+      const el = node.nodeType === 1 ? node : node.parentElement;
+      return Boolean(el && typeof el.closest === 'function' && el.closest(selAttr));
+    };
+    const x = ${safeX};
+    const y = ${safeY};
+    if (x >= 0 && y >= 0) {
+      if (typeof document.elementsFromPoint === 'function') {
+        const stack = document.elementsFromPoint(x, y);
+        for (const el of stack) {
+          if (hasBlockedAncestor(el)) return true;
+        }
+      } else if (typeof document.elementFromPoint === 'function') {
+        if (hasBlockedAncestor(document.elementFromPoint(x, y))) return true;
+      }
+    }
+    const sel = window.getSelection ? window.getSelection() : null;
+    if (sel && (hasBlockedAncestor(sel.anchorNode) || hasBlockedAncestor(sel.focusNode))) {
+      return true;
+    }
+    const blockedNodes = document.querySelectorAll(selAttr);
+    for (const node of blockedNodes) {
+      const rect = node.getBoundingClientRect ? node.getBoundingClientRect() : null;
+      if (rect && rect.width > 0 && rect.height > 0) {
+        if (x < 0 || y < 0) return true;
+        if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+          return true;
+        }
+      }
+    }
+    return false;
+  })()`;
+
+  try {
+    const result = await Promise.race([
+      win.webContents.executeJavaScript(script, true),
+      new Promise((resolve) => setTimeout(() => resolve(false), 150)),
+    ]);
+    return Boolean(result);
+  } catch {
+    return false;
+  }
+}
+
 function attachContextMenu(win, options = {}) {
   if (!win || win.isDestroyed() || !win.webContents) return;
   const includeAiActions = Boolean(options && options.includeAiActions);
 
-  win.webContents.on('context-menu', (_event, params) => {
+  win.webContents.on('context-menu', async (_event, params) => {
     if (!win || win.isDestroyed() || !params) return;
 
     const isEn = readLocaleFromDisk() === 'en';
@@ -1489,44 +1542,43 @@ function attachContextMenu(win, options = {}) {
         },
         { label: isEn ? 'Select All' : '全选', role: 'selectAll', enabled: Boolean(flags.canSelectAll) },
       );
-    }
+    } else if (sel.length > 0) {
+      items.push({
+        label: isEn ? 'Copy' : '复制',
+        role: 'copy',
+        enabled: flags.canCopy !== false,
+      });
 
-    if (sel.length > 0) {
-      if (!params.isEditable) {
-        items.push({
-          label: isEn ? 'Copy' : '复制',
-          role: 'copy',
-          enabled: flags.canCopy !== false,
-        });
-      }
       if (includeAiActions) {
-        if (items.length > 0) {
-          items.push({ type: 'separator' });
+        const blockedByNoAiContext = await isInsideNoAiContext(win, params.x, params.y);
+        if (win.isDestroyed()) return;
+        if (!blockedByNoAiContext) {
+          items.push(
+            { type: 'separator' },
+            {
+              label: isEn ? 'Quote & Ask AI' : '引用并提问 AI',
+              click: () => {
+                if (!win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
+                  win.webContents.send('desktop:context-action', {
+                    action: 'ask-ai',
+                    text: sel.slice(0, 1200),
+                  });
+                }
+              },
+            },
+            {
+              label: isEn ? 'Save as Sticky Note' : '存为便签',
+              click: () => {
+                if (!win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
+                  win.webContents.send('desktop:context-action', {
+                    action: 'pin-sticky',
+                    text: sel.slice(0, 600),
+                  });
+                }
+              },
+            },
+          );
         }
-        items.push(
-          {
-            label: isEn ? 'Quote & Ask AI' : '引用并提问 AI',
-            click: () => {
-              if (!win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
-                win.webContents.send('desktop:context-action', {
-                  action: 'ask-ai',
-                  text: sel.slice(0, 1200),
-                });
-              }
-            },
-          },
-          {
-            label: isEn ? 'Save as Sticky Note' : '存为便签',
-            click: () => {
-              if (!win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
-                win.webContents.send('desktop:context-action', {
-                  action: 'pin-sticky',
-                  text: sel.slice(0, 600),
-                });
-              }
-            },
-          },
-        );
       }
     }
 
@@ -1554,7 +1606,7 @@ function attachContextMenu(win, options = {}) {
       );
     }
 
-    if (items.length === 0) return;
+    if (items.length === 0 || win.isDestroyed()) return;
     try {
       Menu.buildFromTemplate(items).popup({ window: win });
     } catch (err) {

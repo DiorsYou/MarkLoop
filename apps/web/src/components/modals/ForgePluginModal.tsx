@@ -377,6 +377,7 @@ export function ForgePluginModal() {
       {forgeOpen && (
         <motion.div
           key="forge-backdrop"
+          data-no-ai-context="true"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -386,6 +387,7 @@ export function ForgePluginModal() {
         >
           <motion.div
             key="forge-card"
+            data-no-ai-context="true"
             initial={{ opacity: 0, scale: 0.94, y: 14 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 10 }}

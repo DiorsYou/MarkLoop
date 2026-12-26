@@ -448,6 +448,7 @@ export function GlobalCommandPalette({ open, onClose }: GlobalCommandPaletteProp
       {open && (
         <motion.div
           key="cmd-palette-backdrop"
+          data-no-ai-context="true"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -457,6 +458,7 @@ export function GlobalCommandPalette({ open, onClose }: GlobalCommandPaletteProp
         >
           <motion.div
             key="cmd-palette-box"
+            data-no-ai-context="true"
             initial={{ opacity: 0, scale: 0.95, y: -12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: -8 }}
