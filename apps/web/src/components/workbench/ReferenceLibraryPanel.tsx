@@ -180,21 +180,21 @@ export function ReferenceLibraryPanel({
   }
 
   return (
-    <div className="rounded-xl border-2 border-current fill-paper px-2.5 py-1.5 space-y-1.5 shrink-0 shadow-[2px_2px_0_var(--shadow-ink)]">
-      {/* Compact Single-Row Summary Bar (~38px collapsed) */}
-      <div className="flex items-center justify-between gap-1.5 min-h-[26px]">
+    <div className="rounded-xl border-2 border-current fill-paper px-2.5 py-1.5 space-y-1.5 shrink-0 min-w-0 overflow-hidden shadow-[2px_2px_0_var(--shadow-ink)]">
+      {/* Compact Single-Row Summary Bar (~38px collapsed, wraps cleanly when narrow) */}
+      <div className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1 min-h-[26px] min-w-0">
         <button
           type="button"
           onClick={onToggleExpanded}
-          className="flex items-center gap-1.5 min-w-0 text-left cursor-pointer group"
+          className="flex items-center gap-1.5 min-w-0 flex-1 basis-[130px] text-left cursor-pointer group overflow-hidden"
         >
           <FileText className="w-3.5 h-3.5 shrink-0" />
-          <span className="text-[11px] font-black shrink-0 group-hover:underline">
+          <span className="text-[11px] font-black truncate group-hover:underline">
             {t('wall.refLibTitle')}
           </span>
           {references.length > 0 && (
             <span
-              className={`px-1.5 py-0.5 rounded-full border border-current text-[10px] font-black leading-none shrink-0 ${
+              className={`px-1.5 py-0.5 rounded-full border border-current text-[10px] font-black leading-none whitespace-nowrap shrink-0 ${
                 enabledRefCount > 0 ? 'fill-mint' : 'fill-paper opacity-70'
               }`}
             >
@@ -206,13 +206,13 @@ export function ReferenceLibraryPanel({
           )}
         </button>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex flex-wrap items-center gap-1 shrink-0 ml-auto">
           {references.length > 0 && !expanded && (
             <button
               type="button"
               onClick={onOpenExtract}
               title={t('wall.refQuickExtractTitle')}
-              className="px-1.5 py-0.5 rounded-md border border-current fill-lilac hover:brightness-95 text-[10px] font-black inline-flex items-center gap-0.5 cursor-pointer"
+              className="px-1.5 py-0.5 rounded-md border border-current fill-lilac hover:brightness-95 text-[10px] font-black inline-flex items-center gap-0.5 whitespace-nowrap cursor-pointer"
             >
               <Wand2 className="w-2.5 h-2.5 shrink-0" />
               {t('wall.refQuickExtract')}
@@ -221,7 +221,7 @@ export function ReferenceLibraryPanel({
           <button
             type="button"
             onClick={onToggleExpanded}
-            className="px-1.5 py-0.5 rounded-md border border-current/70 fill-paper hover:bg-[var(--fill-cream)] text-[10px] font-black inline-flex items-center gap-0.5 cursor-pointer"
+            className="px-1.5 py-0.5 rounded-md border border-current/70 fill-paper hover:bg-[var(--fill-cream)] text-[10px] font-black inline-flex items-center gap-0.5 whitespace-nowrap cursor-pointer"
           >
             {expanded ? t('wall.refCollapse') : t('wall.refExpand')}
             {expanded ? (
