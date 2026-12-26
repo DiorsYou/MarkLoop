@@ -12,6 +12,7 @@
     "start": "electron .",
     "pack:dir": "node scripts/run-builder.mjs --win dir",
     "pack:portable": "node scripts/run-builder.mjs --win portable",
+    "pack:release": "node scripts/run-builder.mjs --win nsis dir --x64",
     "install:local": "node scripts/install-local.mjs"
   },
   "devDependencies": {
@@ -52,6 +53,15 @@
           ]
         }
       ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "圈圈划划",
+      "artifactName": "MarkLoop-Windows-Setup.exe"
     }
   }
 }

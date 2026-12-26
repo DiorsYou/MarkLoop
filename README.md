@@ -55,7 +55,7 @@ A local-first personal learning workspace and desktop app with an integrated AI 
   - Standalone Windows Electron desktop app with portable mode (storing all data beside the `.exe`), **system tray** with configurable close behavior (`Ask` / `Hide to Tray` / `Quit`), always-on-top floating desktop sticky notes with live pin toggle, and FSRS spaced repetition.
   - **Bidirectional Delta Sync & Offline IndexedDB**: incremental revision tracking (`GET /api/sync/snapshot`, `GET /api/sync/changes`, `POST /api/sync/push`) with conflict-safe **stroke-set union merge** so simultaneous PC and iPad/mobile annotations merge cleanly instead of overwriting each other.
   - **iPad Fullscreen PWA**: open your PC's LAN URL (via QR code) or your remote HTTPS URL in iPad Safari and tap **Share → Add to Home Screen** for fullscreen standalone mode, offline reading/sketching, and Apple Pencil ergonomics.
-  - **Android `.apk`**: packaged from the same web build via Capacitor (`apps/mobile/`) and built automatically in GitHub Actions (`.github/workflows/android-apk.yml`) on manual dispatch or `v*` tags; set your PC LAN URL or remote HTTPS URL in Settings to sync.
+  - **Android `.apk` & Windows Releases**: packaged automatically in GitHub Actions (`.github/workflows/release.yml`) on every push to `main` or `v*` tag, publishing `MarkLoop-Windows-Setup.exe`, `MarkLoop-Windows-Portable.zip`, and `MarkLoop-Android.apk` directly to GitHub Releases; set your PC LAN URL or remote HTTPS URL in Settings to sync.
 
 ## Project Structure
 
@@ -72,7 +72,7 @@ MarkLoop/
 │   └── src/locales/       # Decoupled Chinese / English i18n dictionaries (os & workbench)
 ├── apps/desktop/          # Electron desktop shell (in-process server, system tray, native dialogs, window capture, floating stickies)
 ├── apps/mobile/           # Capacitor Android shell config wrapping apps/web/dist
-├── .github/workflows/     # GitHub Actions Android APK build workflow (android-apk.yml)
+├── .github/workflows/     # GitHub Actions Windows + Android Release workflow (release.yml)
 ├── examples/tools/        # Standalone example scripts showing the custom Python tool contract
 └── docs/images/           # Bilingual documentation screenshots (EN & zh-CN)
 ```

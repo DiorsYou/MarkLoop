@@ -55,7 +55,7 @@
   - Windows 独立 Electron 桌面程序支持绿色便携模式（数据与缓存全部存放在程序旁 `MarkLoopData`）、**系统托盘**与可配置的关闭窗口行为（每次询问 / 隐藏到托盘 / 直接退出）、支持实时置顶切换的桌面悬浮便签，以及 FSRS 间隔复习。
   - **双向增量同步与离线 IndexedDB**：服务端通过轻量版本号与墓碑记录提供 `GET /api/sync/snapshot`、`GET /api/sync/changes`、`POST /api/sync/push` 接口；圈画笔迹采用按 `stroke.id` 合并的冲突安全策略，电脑与 iPad / 手机同时离线批注后重连不会互相覆盖。
   - **iPad 全屏 PWA**：在 iPad Safari 打开电脑局域网地址（可扫码）或个人外网 HTTPS 地址，点击**分享 → 添加到主屏幕**即可全屏启动，离线阅读、Apple Pencil 圈画并自动同步。
-  - **Android `.apk`**：通过 `apps/mobile/` 中的 Capacitor 配置复用同一套前端构建产物，并由 GitHub Actions（`.github/workflows/android-apk.yml`）自动打包下载；安装后在「设置」填写电脑局域网地址或外网 HTTPS 地址即可连接同步。
+  - **Windows 安装包与 Android `.apk` 自动发布**：每次推送到 `main` 或打 `v*` 标签时，GitHub Actions（`.github/workflows/release.yml`）会自动构建并将 `MarkLoop-Windows-Setup.exe`、`MarkLoop-Windows-Portable.zip` 和 `MarkLoop-Android.apk` 一并发布到 GitHub Releases；安卓端安装后在「设置」填写电脑局域网或外网 HTTPS 地址即可同步。
 
 ## 目录结构
 
@@ -72,7 +72,7 @@ MarkLoop/
 │   └── src/locales/       # 解耦的中英文语言词典（os 与 workbench 分域维护）
 ├── apps/desktop/          # Electron 独立桌面外壳（主进程内嵌服务、系统托盘、原生弹窗、窗口捕获、桌面悬浮便签）
 ├── apps/mobile/           # Capacitor Android 壳工程配置（复用 apps/web/dist）
-├── .github/workflows/     # GitHub Actions Android APK 自动构建流程（android-apk.yml）
+├── .github/workflows/     # GitHub Actions 双端自动构建与 Release 发布流程（release.yml）
 ├── examples/tools/        # 自定义 Python 工具示例（stdin JSON -> stdout JSON 协议）
 └── docs/images/           # 中英文说明文档界面截图
 ```

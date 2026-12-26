@@ -18,22 +18,28 @@ const require = createRequire(import.meta.url);
 const builderPkgPath = require.resolve('electron-builder/package.json');
 const builderBin = path.join(path.dirname(builderPkgPath), 'out', 'cli', 'cli.js');
 
+const isCi = process.env.CI === 'true';
 const args = process.argv.slice(2);
+const builderEnv = {
+  ...process.env,
+  TEMP: tmpDir,
+  TMP: tmpDir,
+  TMPDIR: tmpDir,
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false',
+};
+if (!isCi) {
+  builderEnv.ELECTRON_MIRROR =
+    process.env.ELECTRON_MIRROR || 'https://npmmirror.com/mirrors/electron/';
+  builderEnv.ELECTRON_CUSTOM_DIR = process.env.ELECTRON_CUSTOM_DIR || '{{ version }}';
+  builderEnv.ELECTRON_BUILDER_BINARIES_MIRROR =
+    process.env.ELECTRON_BUILDER_BINARIES_MIRROR ||
+    'https://npmmirror.com/mirrors/electron-builder-binaries/';
+}
+
 const result = spawnSync(process.execPath, [builderBin, ...args], {
   cwd: desktopDir,
   stdio: 'inherit',
-  env: {
-    ...process.env,
-    TEMP: tmpDir,
-    TMP: tmpDir,
-    TMPDIR: tmpDir,
-    CSC_IDENTITY_AUTO_DISCOVERY: 'false',
-    ELECTRON_MIRROR: process.env.ELECTRON_MIRROR || 'https://npmmirror.com/mirrors/electron/',
-    ELECTRON_CUSTOM_DIR: process.env.ELECTRON_CUSTOM_DIR || '{{ version }}',
-    ELECTRON_BUILDER_BINARIES_MIRROR:
-      process.env.ELECTRON_BUILDER_BINARIES_MIRROR ||
-      'https://npmmirror.com/mirrors/electron-builder-binaries/',
-  },
+  env: builderEnv,
 });
 
 if (result.error) {
