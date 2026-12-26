@@ -3,7 +3,7 @@
   "appName": "圈圈划划",
   "webDir": "../web/dist",
   "server": {
-    "androidScheme": "https",
+    "androidScheme": "http",
     "cleartext": true
   },
   "android": {

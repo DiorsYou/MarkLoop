@@ -93,7 +93,7 @@ export function OSHarnessBar() {
   const openPlugin = useOSStore((s) => s.openPlugin);
   const setXrayOpen = useOSStore((s) => s.setXrayOpen);
 
-  const primaryModelName = settings?.primary.model?.trim() || '';
+  const primaryModelName = settings?.primary?.model?.trim() || '';
 
   const [input, setInput] = useState('');
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(defaultEffort);

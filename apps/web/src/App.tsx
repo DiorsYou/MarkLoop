@@ -34,6 +34,7 @@ import type { AccentToken, KnowledgePluginWithCards, StickyNote } from '@learnin
 import {
   AUTH_REQUIRED_EVENT,
   OUTBOX_CHANGED_EVENT,
+  getStoredServerBaseUrl,
   reportDiagnosticError,
   setStoredRemoteToken,
   verifyRemoteToken,
@@ -41,6 +42,7 @@ import {
 import {
   floatDesktopSticky,
   getFloatStickyLabel,
+  isCapacitorNativeApp,
   isDesktopApp,
   onDesktopCloseBehaviorChanged,
   onDesktopCloseRequested,
@@ -657,6 +659,7 @@ export function App() {
   // Auto-sync on reconnect, tab resume, and periodic pull for mobile/tablet/web clients
   useEffect(() => {
     const unsubAuto = setupAutoSync(() => {
+      if (isCapacitorNativeApp() && !getStoredServerBaseUrl()) return;
       void useOSStore.getState().syncNow();
     }, isDesktopApp());
     const onOutboxChanged = () => {
@@ -794,7 +797,7 @@ export function App() {
   const activePlugin = plugins.find((p) => p.id === activePluginId) ?? null;
   const activeCard = activePlugin?.cards.find((c) => c.id === activeCardId) ?? null;
   const hasLiveApi = Boolean(
-    settings?.primary.hasApiKey || settings?.primary.provider === 'ollama',
+    settings?.primary?.hasApiKey || settings?.primary?.provider === 'ollama',
   );
 
   const sortedStickies = useMemo(

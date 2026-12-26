@@ -29,6 +29,64 @@
   </head>
   <body class="sketch-paper antialiased selection:bg-[#FFE77A] selection:text-[#1E1D1B]">
     <div id="root"></div>
+    <script>
+      (function () {
+        var shown = false;
+        function renderBootFallback(msg) {
+          if (shown) return;
+          var root = document.getElementById('root');
+          if (!root || root.childNodes.length > 0) return;
+          shown = true;
+          var text = String(msg || 'Unknown startup error').slice(0, 400);
+          var box = document.createElement('div');
+          box.style.cssText =
+            'max-width:460px;margin:48px auto;padding:20px;border:2px solid #1E1D1B;border-radius:14px;background:#FFFDF8;color:#1E1D1B;box-shadow:4px 4px 0 #1E1D1B;font-family:system-ui,-apple-system,sans-serif;';
+          var h = document.createElement('h2');
+          h.style.cssText = 'margin:0 0 8px;font-size:17px;font-weight:900;';
+          h.textContent = 'MarkLoop failed to start / 启动失败';
+          var p = document.createElement('pre');
+          p.style.cssText =
+            'margin:0 0 14px;padding:10px;border:1.5px solid #1E1D1B;border-radius:8px;background:#FCDFD8;font-size:12px;white-space:pre-wrap;word-break:break-word;';
+          p.textContent = text;
+          var row = document.createElement('div');
+          row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+          var resetBtn = document.createElement('button');
+          resetBtn.type = 'button';
+          resetBtn.textContent = 'Reset Server URL / 重置服务地址';
+          resetBtn.style.cssText =
+            'padding:8px 12px;border:2px solid #1E1D1B;border-radius:10px;background:#FDF0C4;font-weight:800;font-size:12px;cursor:pointer;';
+          resetBtn.onclick = function () {
+            try {
+              localStorage.removeItem('markloop-server-url');
+            } catch (e) {}
+            location.reload();
+          };
+          var reloadBtn = document.createElement('button');
+          reloadBtn.type = 'button';
+          reloadBtn.textContent = 'Reload / 重新加载';
+          reloadBtn.style.cssText =
+            'padding:8px 12px;border:2px solid #1E1D1B;border-radius:10px;background:#D4F3E4;font-weight:800;font-size:12px;cursor:pointer;';
+          reloadBtn.onclick = function () {
+            location.reload();
+          };
+          row.appendChild(resetBtn);
+          row.appendChild(reloadBtn);
+          box.appendChild(h);
+          box.appendChild(p);
+          box.appendChild(row);
+          root.appendChild(box);
+        }
+        window.addEventListener('error', function (ev) {
+          var m = (ev && (ev.message || (ev.error && ev.error.message))) || 'Script error';
+          renderBootFallback(m);
+        });
+        window.addEventListener('unhandledrejection', function (ev) {
+          var r = ev && ev.reason;
+          var m = (r && r.message) || (typeof r === 'string' ? r : 'Unhandled rejection');
+          renderBootFallback(m);
+        });
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

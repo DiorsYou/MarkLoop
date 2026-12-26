@@ -143,6 +143,10 @@ export const osZhCN = {
   // App shell & Remote Auth modal
   'app.dismissAlertAria': '关闭提示',
   'app.loadingWorkspace': '正在展开你的本地学习知识库...',
+  'errorBoundary.title': '界面渲染出现异常',
+  'errorBoundary.desc': '应用捕获到了一个未预期的渲染错误。你可以重置服务地址或重新加载页面恢复。',
+  'errorBoundary.resetServerBtn': '重置服务地址并重载',
+  'errorBoundary.reloadBtn': '重新加载',
   'remoteAuth.title': '外出访问密码验证',
   'remoteAuth.defaultMessage': '请输入电脑端设置的访问密码以继续使用',
   'remoteAuth.placeholder': '输入访问密码...',
@@ -200,6 +204,14 @@ export const osZhCN = {
   'home.offlineBanner': '当前为离线演示模式 · 点击配置 API 密钥以启用在线模型',
   'home.apiSetupBtn': 'API 配置',
   'home.xrayBtn': 'X-Ray 透视',
+  'home.connectPc.title': '连接你的电脑',
+  'home.connectPc.desc':
+    '填写电脑端「圈圈划划」的局域网地址（同一 Wi-Fi）或远程 HTTPS 地址，即可同步你的知识库、卡片与圈画记录。',
+  'home.connectPc.urlPlaceholder': '例如：http://192.168.1.8:3456 或 https://study.example.com',
+  'home.connectPc.connectBtn': '连接并同步',
+  'home.connectPc.connectingBtn': '连接中...',
+  'home.connectPc.openSettingsBtn': '打开连接设置',
+  'home.connectPc.invalidUrl': '请输入以 http:// 或 https:// 开头的完整地址',
   'home.sendStickyPrompt':
     '请把我的便签《{title}》落地整理：{body}。你可以根据内容选择新建知识库、精读卡片、互动 HTML 小工具或学习计划，并调用 update_sticky_note 把这张便签（id: {id}）挂接到新生成的入口上。',
 

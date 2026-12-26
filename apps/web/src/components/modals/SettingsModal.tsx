@@ -294,17 +294,17 @@ export function SettingsModal() {
   useEffect(() => {
     if (!settingsOpen || !settings) return;
     setPrimary({
-      provider: settings.primary.provider,
-      baseUrl: settings.primary.baseUrl,
-      model: settings.primary.model,
+      provider: settings.primary?.provider ?? 'deepseek',
+      baseUrl: settings.primary?.baseUrl ?? 'https://api.deepseek.com/v1',
+      model: settings.primary?.model ?? 'deepseek-chat',
       apiKey: '',
     });
     setVision({
-      provider: settings.vision.provider,
-      baseUrl: settings.vision.baseUrl,
-      model: settings.vision.model,
+      provider: settings.vision?.provider ?? 'openai-compatible',
+      baseUrl: settings.vision?.baseUrl ?? 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      model: settings.vision?.model ?? 'qwen-vl-plus',
       apiKey: '',
-      enabled: settings.vision.enabled,
+      enabled: Boolean(settings.vision?.enabled),
     });
     setTranscription({
       enabled: Boolean(settings.transcription?.enabled),
@@ -395,7 +395,7 @@ export function SettingsModal() {
   // Silently auto-detect model capabilities when opening Settings with an active key
   useEffect(() => {
     if (!settingsOpen || settingsTab !== 'api' || !settings) return;
-    if (!settings.primary.hasApiKey && settings.primary.provider !== 'ollama') return;
+    if (!settings.primary?.hasApiKey && settings.primary?.provider !== 'ollama') return;
 
     let cancelled = false;
     void api
@@ -416,7 +416,7 @@ export function SettingsModal() {
     return () => {
       cancelled = true;
     };
-  }, [settingsOpen, settingsTab, settings?.primary.hasApiKey, settings?.primary.provider]);
+  }, [settingsOpen, settingsTab, settings?.primary?.hasApiKey, settings?.primary?.provider]);
 
   const loadNetwork = async () => {
     setLoadingNetwork(true);
@@ -606,7 +606,7 @@ export function SettingsModal() {
       return discovered.activeCapability;
     }
     if (
-      settings?.primary.model.toLowerCase() === modelId &&
+      settings?.primary?.model?.toLowerCase() === modelId &&
       (settings.primaryModelContextLimit || settings.primarySupportsVision !== undefined)
     ) {
       return {
@@ -1134,7 +1134,7 @@ export function SettingsModal() {
                         value={primary.apiKey}
                         onChange={(e) => setPrimary({ ...primary, apiKey: e.target.value })}
                         placeholder={
-                          settings?.primary.hasApiKey
+                          settings?.primary?.hasApiKey
                             ? t('settings.apiKeyConfigured')
                             : t('settings.apiKeyPlaceholder')
                         }
@@ -1646,7 +1646,7 @@ export function SettingsModal() {
                             value={vision.apiKey}
                             onChange={(e) => setVision({ ...vision, apiKey: e.target.value })}
                             placeholder={
-                              settings?.vision.hasApiKey
+                              settings?.vision?.hasApiKey
                                 ? t('settings.apiKeyConfigured')
                                 : t('settings.vision.apiKeyPlaceholder')
                             }

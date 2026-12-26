@@ -27,7 +27,11 @@ import type {
   UIPreferences,
 } from '@learning-os/shared';
 import * as api from '../lib/api';
-import { isDesktopApp, setDesktopCloseBehavior } from '../lib/desktop';
+import {
+  isCapacitorNativeApp,
+  isDesktopApp,
+  setDesktopCloseBehavior,
+} from '../lib/desktop';
 import * as offlineDb from '../lib/offlineDb';
 import { runFullOrDeltaSync } from '../lib/syncClient';
 import {
@@ -897,6 +901,49 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       offlineDb.getOutboxCount().catch(() => 0),
       offlineDb.loadOfflineSnapshot().catch(() => null),
     ]);
+
+    // First-launch Capacitor native APK without a configured PC/remote server URL:
+    // skip doomed https://localhost/api/* calls and hydrate cleanly from cache or onboarding state
+    if (isCapacitorNativeApp() && !api.getStoredServerBaseUrl()) {
+      if (
+        offlineSnap &&
+        (offlineSnap.plugins.length > 0 ||
+          offlineSnap.plans.length > 0 ||
+          offlineSnap.stickies.length > 0)
+      ) {
+        set({
+          plugins: offlineSnap.plugins,
+          plans: offlineSnap.plans,
+          stickies: sortStickies(offlineSnap.stickies),
+          chatsByCard: offlineSnap.chatsByCard,
+          syncState: {
+            status: 'offline',
+            lastSyncedAt: offlineSnap.lastSyncedAt,
+            pendingCount: cachedPending,
+            serverRev: offlineSnap.serverRev,
+            offlineCached: true,
+            lastError: null,
+          },
+          loading: false,
+          error: null,
+        });
+      } else {
+        set({
+          loading: false,
+          error: null,
+          syncState: {
+            status: 'offline',
+            lastSyncedAt: null,
+            pendingCount: cachedPending,
+            serverRev: 0,
+            offlineCached: false,
+            lastError: null,
+          },
+        });
+      }
+      return;
+    }
+
     try {
       const [plugins, plans, stickies, settings, fetchedSkills, customToolsData, fetchedPrefs] =
         await Promise.all([
@@ -1794,7 +1841,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     let effectiveFrameDataUrl = opts.frameDataUrl;
     const currentSettings = get().settings;
     const visionCapable = Boolean(
-      currentSettings?.primarySupportsVision || currentSettings?.vision.enabled,
+      currentSettings?.primarySupportsVision || currentSettings?.vision?.enabled,
     );
 
     if (

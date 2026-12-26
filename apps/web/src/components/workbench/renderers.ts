@@ -1,16 +1,49 @@
-import type { FC } from 'react';
+import { createElement, lazy, Suspense, type FC } from 'react';
 import type {
   AppLocale,
   CardRenderKind,
   KnowledgeCard,
   KnowledgePluginWithCards,
 } from '@learning-os/shared';
-import { BookOpen, FileText, Layers, Sparkles, Video, type LucideIcon } from 'lucide-react';
+import {
+  BookOpen,
+  FileText,
+  Layers,
+  Loader2,
+  Sparkles,
+  Video,
+  type LucideIcon,
+} from 'lucide-react';
 import { InteractiveHtmlSandbox } from './InteractiveHtmlSandbox';
 import { MarkdownCardSurface } from './MarkdownCardSurface';
-import { PdfReaderSurface } from './PdfReaderSurface';
 import { VideoCompanionSurface } from './VideoCompanionSurface';
-import { tWorkbench, type WorkbenchMessageKey } from './workbenchI18n';
+import {
+  tWorkbench,
+  useWorkbenchI18n,
+  type WorkbenchMessageKey,
+} from './workbenchI18n';
+
+const LazyPdfReaderSurface = lazy(() => import('./PdfReaderSurface'));
+
+const PdfReaderLoadingFallback: FC = () => {
+  const { t } = useWorkbenchI18n();
+  return createElement(
+    'div',
+    {
+      className:
+        'py-16 flex flex-col items-center justify-center gap-2 text-xs font-black opacity-80',
+    },
+    createElement(Loader2, { className: 'w-6 h-6 animate-spin' }),
+    createElement('span', null, t('pdf.loading'))
+  );
+};
+
+const PdfReaderLazyWrapper: FC<CardRendererProps> = (props) =>
+  createElement(
+    Suspense,
+    { fallback: createElement(PdfReaderLoadingFallback) },
+    createElement(LazyPdfReaderSurface, props)
+  );
 
 export interface CardRendererProps {
   plugin: KnowledgePluginWithCards;
@@ -47,7 +80,7 @@ export const cardRendererRegistry: Record<CardRenderKind, FC<CardRendererProps>>
   markdown: MarkdownCardSurface,
   'interactive-html': InteractiveHtmlSandbox,
   'video-companion': VideoCompanionSurface,
-  'pdf-reader': PdfReaderSurface,
+  'pdf-reader': PdfReaderLazyWrapper,
   quiz: MarkdownCardSurface,
 };
 

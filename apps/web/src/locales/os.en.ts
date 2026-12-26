@@ -146,6 +146,11 @@ export const osEn: OsMessages = {
   // App shell & Remote Auth modal
   'app.dismissAlertAria': 'Dismiss alert',
   'app.loadingWorkspace': 'Loading your local study workspace...',
+  'errorBoundary.title': 'Something went wrong',
+  'errorBoundary.desc':
+    'The app caught an unexpected rendering error. Reset the server URL or reload the page to recover.',
+  'errorBoundary.resetServerBtn': 'Reset Server URL & Reload',
+  'errorBoundary.reloadBtn': 'Reload',
   'remoteAuth.title': 'Remote Access Password',
   'remoteAuth.defaultMessage': 'Enter the access password configured on your desktop to continue.',
   'remoteAuth.placeholder': 'Enter access password...',
@@ -204,6 +209,14 @@ export const osEn: OsMessages = {
   'home.offlineBanner': 'Offline mode · Configure an API key to enable live AI models',
   'home.apiSetupBtn': 'API Setup',
   'home.xrayBtn': 'X-Ray',
+  'home.connectPc.title': 'Connect to Your PC',
+  'home.connectPc.desc':
+    'Enter the LAN Wi-Fi address or remote HTTPS URL shown in MarkLoop on your PC to sync your libraries, cards, and annotations.',
+  'home.connectPc.urlPlaceholder': 'e.g. http://192.168.1.8:3456 or https://study.example.com',
+  'home.connectPc.connectBtn': 'Connect & Sync',
+  'home.connectPc.connectingBtn': 'Connecting...',
+  'home.connectPc.openSettingsBtn': 'Sync Settings',
+  'home.connectPc.invalidUrl': 'Please enter a valid URL starting with http:// or https://',
   'home.sendStickyPrompt':
     'Turn my sticky note "{title}" into actionable study material: {body}. Create a library, study card, interactive HTML widget, or study plan as appropriate, and call update_sticky_note to link this sticky (id: {id}) to the newly created target.',
 

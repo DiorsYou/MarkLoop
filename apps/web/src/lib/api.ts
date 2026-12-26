@@ -403,11 +403,13 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 
   const text = await res.text();
   let parsed: unknown = null;
-  if (text) {
+  let jsonParseFailed = false;
+  if (text.trim().length > 0) {
     try {
       parsed = JSON.parse(text);
     } catch {
       parsed = text;
+      jsonParseFailed = true;
     }
   }
 
@@ -435,6 +437,20 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
           ? String((parsed as { message: unknown }).message)
           : `请求失败 (${res.status})`;
     throw new Error(errMsg);
+  }
+
+  if (jsonParseFailed) {
+    const trimmedLower = text.trimStart().toLowerCase();
+    const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+    const looksHtml =
+      trimmedLower.startsWith('<!doctype') ||
+      trimmedLower.startsWith('<html') ||
+      contentType.includes('text/html');
+    throw new Error(
+      looksHtml
+        ? 'Server returned HTML instead of API JSON — check server URL'
+        : 'Server returned invalid JSON response',
+    );
   }
 
   return parsed as T;
@@ -788,7 +804,17 @@ export async function compactCardChat(
 
 export async function fetchSettings(): Promise<PublicSettings> {
   const data = await requestJson<unknown>('/settings');
-  return unwrapObject<PublicSettings>(data, 'settings');
+  const resolved = unwrapObject<PublicSettings>(data, 'settings');
+  if (
+    !resolved ||
+    typeof resolved !== 'object' ||
+    !('primary' in resolved) ||
+    !resolved.primary ||
+    typeof resolved.primary !== 'object'
+  ) {
+    throw new Error('Server returned invalid settings payload — check server URL');
+  }
+  return resolved;
 }
 
 export async function saveSettings(patch: Record<string, unknown>): Promise<PublicSettings> {

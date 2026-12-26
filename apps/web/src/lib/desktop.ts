@@ -16,6 +16,10 @@ declare global {
   interface Window {
     learningOSDesktop?: DesktopBridge;
     documentPictureInPicture?: DocumentPictureInPictureApi;
+    Capacitor?: {
+      isNativePlatform?: () => boolean;
+      getPlatform?: () => string;
+    };
   }
 }
 
@@ -180,6 +184,18 @@ export function getDesktopBridge(): DesktopBridge | null {
 
 export function isDesktopApp(): boolean {
   return getDesktopBridge() !== null;
+}
+
+export function isCapacitorNativeApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function') {
+    try {
+      if (window.Capacitor.isNativePlatform()) return true;
+    } catch {
+      // Ignore malformed Capacitor bridge
+    }
+  }
+  return window.location?.protocol === 'capacitor:';
 }
 
 export function getDesktopPlatform(): string | null {
