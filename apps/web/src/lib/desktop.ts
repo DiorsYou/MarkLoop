@@ -4,6 +4,7 @@ import type {
   DesktopBridge,
   DesktopCaptureSource,
   DesktopCloseBehavior,
+  DesktopContextActionPayload,
 } from '@learning-os/shared';
 import { getStoredLocale, tOs } from './i18nCore';
 
@@ -413,6 +414,29 @@ export function onDesktopCloseBehaviorChanged(
     const unsubscribe = bridge.onCloseBehaviorChanged((raw) => {
       const normalized = normalizeCloseBehavior(raw);
       if (normalized) handler(normalized);
+    });
+    return typeof unsubscribe === 'function' ? unsubscribe : () => {};
+  } catch {
+    return () => {};
+  }
+}
+
+export function onDesktopContextAction(
+  handler: (payload: DesktopContextActionPayload) => void,
+): () => void {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.onContextAction !== 'function') {
+    return () => {};
+  }
+  try {
+    const unsubscribe = bridge.onContextAction((raw) => {
+      if (
+        raw &&
+        (raw.action === 'ask-ai' || raw.action === 'pin-sticky') &&
+        typeof raw.text === 'string'
+      ) {
+        handler(raw);
+      }
     });
     return typeof unsubscribe === 'function' ? unsubscribe : () => {};
   } catch {

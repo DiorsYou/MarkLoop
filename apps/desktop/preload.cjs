@@ -46,4 +46,18 @@ contextBridge.exposeInMainWorld('learningOSDesktop', {
       ipcRenderer.removeListener('desktop:close-behavior-changed', listener);
     };
   },
+  onContextAction: (handler) => {
+    if (typeof handler !== 'function') return () => {};
+    const listener = (_event, payload) => {
+      try {
+        handler(payload);
+      } catch {
+        // Ignore renderer callback errors
+      }
+    };
+    ipcRenderer.on('desktop:context-action', listener);
+    return () => {
+      ipcRenderer.removeListener('desktop:context-action', listener);
+    };
+  },
 });

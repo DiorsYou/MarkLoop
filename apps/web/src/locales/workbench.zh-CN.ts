@@ -116,6 +116,8 @@ export const workbenchZhCN = {
   'workbench.backDesktopAria': '返回桌面',
   'workbench.mobileWall': '卡片墙',
   'workbench.mobileStudy': '精读页',
+  'workbench.mobileStudyShort': '精读',
+  'workbench.mobileAgent': 'AI 导师',
   'workbench.mobileEmptyStudy': '暂无精读卡片',
   'workbench.mobileGoWall': '前往卡片墙新建',
   'workbench.mobileComparing': '正在联动对比《{title}》',

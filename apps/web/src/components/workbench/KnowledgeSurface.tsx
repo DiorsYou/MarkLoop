@@ -154,9 +154,9 @@ function KnowledgeSurfaceImpl({
   };
 
   return (
-    <div className="flex flex-col h-full min-h-0 relative fill-paper">
+    <div className="flex flex-col h-full min-h-0 min-w-0 relative fill-paper">
       {/* Compact Comic Sketchbook Card Header */}
-      <div className="px-3 pt-2.5 pb-2 border-b-2 border-current shrink-0 space-y-2">
+      <div className="px-3 pt-2.5 pb-2 border-b-2 border-current shrink-0 min-w-0 space-y-2">
         {/* Top Meta Strip + Pin Sticky Button */}
         <div className="flex flex-wrap items-center justify-between gap-1.5">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -273,7 +273,7 @@ function KnowledgeSurfaceImpl({
       </div>
 
       {/* Main Scrollable Card Body Resolved via Pluggable cardRendererRegistry */}
-      <div className="flex-1 overflow-y-auto ink-scroll px-3 py-2.5 min-h-0 flex flex-col">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 ink-scroll px-3 py-2.5 min-h-0 flex flex-col">
         <CardRenderer
           plugin={plugin}
           card={card}

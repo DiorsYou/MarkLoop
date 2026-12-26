@@ -443,6 +443,11 @@ export type AppLocale = 'zh-CN' | 'en';
 
 export type DesktopCloseBehavior = 'ask' | 'tray' | 'quit';
 
+export interface DesktopContextActionPayload {
+  action: 'ask-ai' | 'pin-sticky';
+  text: string;
+}
+
 export interface DesktopBridge {
   isDesktop: boolean;
   platform: string;
@@ -466,6 +471,7 @@ export interface DesktopBridge {
     remember?: boolean;
   }) => Promise<void>;
   onCloseBehaviorChanged?: (handler: (behavior: DesktopCloseBehavior) => void) => () => void;
+  onContextAction?: (handler: (payload: DesktopContextActionPayload) => void) => () => void;
 }
 
 export interface NetworkInfoResponse {

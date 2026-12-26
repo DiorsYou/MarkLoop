@@ -3,6 +3,7 @@
 const {
   app,
   BrowserWindow,
+  clipboard,
   desktopCapturer,
   dialog,
   ipcMain,
@@ -1369,6 +1370,7 @@ function openOrUpdateStickyWindow(rawSticky) {
 
     stickyWin.setAlwaysOnTop(true, 'pop-up-menu');
     stickyWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    attachContextMenu(stickyWin, { includeAiActions: false });
     stickyWindows.set(stickyId, stickyWin);
     refreshTrayMenu();
 
@@ -1455,6 +1457,112 @@ function resolveWindowIcon() {
   return undefined;
 }
 
+function attachContextMenu(win, options = {}) {
+  if (!win || win.isDestroyed() || !win.webContents) return;
+  const includeAiActions = Boolean(options && options.includeAiActions);
+
+  win.webContents.on('context-menu', (_event, params) => {
+    if (!win || win.isDestroyed() || !params) return;
+
+    const isEn = readLocaleFromDisk() === 'en';
+    const flags = params.editFlags || {};
+    const sel = typeof params.selectionText === 'string' ? params.selectionText.trim() : '';
+    const linkUrl =
+      typeof params.linkURL === 'string' && /^https?:\/\//i.test(params.linkURL.trim())
+        ? params.linkURL.trim()
+        : '';
+
+    const items = [];
+
+    if (params.isEditable) {
+      items.push(
+        { label: isEn ? 'Undo' : '撤销', role: 'undo', enabled: Boolean(flags.canUndo) },
+        { label: isEn ? 'Redo' : '重做', role: 'redo', enabled: Boolean(flags.canRedo) },
+        { type: 'separator' },
+        { label: isEn ? 'Cut' : '剪切', role: 'cut', enabled: Boolean(flags.canCut) },
+        { label: isEn ? 'Copy' : '复制', role: 'copy', enabled: Boolean(flags.canCopy) },
+        { label: isEn ? 'Paste' : '粘贴', role: 'paste', enabled: Boolean(flags.canPaste) },
+        {
+          label: isEn ? 'Paste as Plain Text' : '粘贴为纯文本',
+          role: 'pasteAndMatchStyle',
+          enabled: Boolean(flags.canPaste),
+        },
+        { label: isEn ? 'Select All' : '全选', role: 'selectAll', enabled: Boolean(flags.canSelectAll) },
+      );
+    }
+
+    if (sel.length > 0) {
+      if (!params.isEditable) {
+        items.push({
+          label: isEn ? 'Copy' : '复制',
+          role: 'copy',
+          enabled: flags.canCopy !== false,
+        });
+      }
+      if (includeAiActions) {
+        if (items.length > 0) {
+          items.push({ type: 'separator' });
+        }
+        items.push(
+          {
+            label: isEn ? 'Quote & Ask AI' : '引用并提问 AI',
+            click: () => {
+              if (!win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
+                win.webContents.send('desktop:context-action', {
+                  action: 'ask-ai',
+                  text: sel.slice(0, 1200),
+                });
+              }
+            },
+          },
+          {
+            label: isEn ? 'Save as Sticky Note' : '存为便签',
+            click: () => {
+              if (!win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
+                win.webContents.send('desktop:context-action', {
+                  action: 'pin-sticky',
+                  text: sel.slice(0, 600),
+                });
+              }
+            },
+          },
+        );
+      }
+    }
+
+    if (linkUrl) {
+      if (items.length > 0) {
+        items.push({ type: 'separator' });
+      }
+      items.push(
+        {
+          label: isEn ? 'Open Link in Browser' : '在浏览器中打开链接',
+          click: () => {
+            shell.openExternal(linkUrl).catch(() => {});
+          },
+        },
+        {
+          label: isEn ? 'Copy Link Address' : '复制链接地址',
+          click: () => {
+            try {
+              clipboard.writeText(linkUrl);
+            } catch {
+              // Ignore clipboard errors
+            }
+          },
+        },
+      );
+    }
+
+    if (items.length === 0) return;
+    try {
+      Menu.buildFromTemplate(items).popup({ window: win });
+    } catch (err) {
+      bootLog('CONTEXT_MENU_ERR', err instanceof Error ? err.message : String(err));
+    }
+  });
+}
+
 function createMainWindow() {
   const win = new BrowserWindow({
     width: 1440,
@@ -1476,6 +1584,7 @@ function createMainWindow() {
   });
 
   win.setMenuBarVisibility(false);
+  attachContextMenu(win, { includeAiActions: true });
 
   win.on('close', (event) => {
     if (isQuitting || isShuttingDown || IS_SMOKE_TEST) {
@@ -1582,6 +1691,7 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
         hasOnCloseRequested: Boolean(bridge && typeof bridge.onCloseRequested === 'function'),
         hasRespondCloseRequest: Boolean(bridge && typeof bridge.respondCloseRequest === 'function'),
         hasOnCloseBehaviorChanged: Boolean(bridge && typeof bridge.onCloseBehaviorChanged === 'function'),
+        hasContextActionBridge: Boolean(bridge && typeof bridge.onContextAction === 'function'),
         rootTextLen: latestText.length,
       };
     })()
@@ -1706,6 +1816,7 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
       probe.hasListCaptureSources &&
       probe.hasSelectCaptureSource &&
       hasCloseBridge &&
+      Boolean(probe.hasContextActionBridge) &&
       floatStickyIpcOk &&
       stickyPinToggleOk &&
       closeBehaviorIpcOk &&
@@ -1727,6 +1838,7 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
     hasFloatSticky: probe ? probe.hasFloatSticky : false,
     hasCaptureBridge: Boolean(probe && probe.hasListCaptureSources && probe.hasSelectCaptureSource),
     hasCloseBridge,
+    hasContextActionBridge: Boolean(probe && probe.hasContextActionBridge),
     floatStickyIpcOk,
     stickyPinToggleOk,
     closeBehaviorIpcOk,

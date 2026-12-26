@@ -46,6 +46,7 @@ import {
   isDesktopApp,
   onDesktopCloseBehaviorChanged,
   onDesktopCloseRequested,
+  onDesktopContextAction,
   respondDesktopCloseRequest,
 } from './lib/desktop';
 import { setupAutoSync } from './lib/syncClient';
@@ -423,7 +424,7 @@ const SyncStatusPill = React.memo(function SyncStatusPill() {
       disabled={syncState.status === 'syncing'}
       onClick={() => void syncNow()}
       title={t('sync.clickToSyncTitle')}
-      className={`ink-btn px-2 py-1 text-xs ${fillClass}`}
+      className={`ink-btn px-2 py-1 text-xs max-w-[128px] lg:max-w-none ${fillClass}`}
     >
       {syncState.status === 'syncing' ? (
         <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
@@ -434,7 +435,7 @@ const SyncStatusPill = React.memo(function SyncStatusPill() {
       ) : (
         <RefreshCw className="w-3.5 h-3.5 shrink-0" />
       )}
-      <span>{label}</span>
+      <span className="truncate">{label}</span>
     </button>
   );
 });
@@ -606,6 +607,48 @@ export function App() {
       unsubChanged();
     };
   }, [syncCloseBehaviorFromDesktop]);
+
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    return onDesktopContextAction((payload) => {
+      const trimmed = payload.text.trim();
+      if (!trimmed) return;
+      const state = useOSStore.getState();
+      if (payload.action === 'ask-ai') {
+        const quoted = trimmed
+          .split(/\r?\n/)
+          .map((line) => `> ${line}`)
+          .join('\n');
+        const draft = `${quoted}\n\n${t('contextMenu.askAiFollowup')}`;
+        if (state.level === 'plugin') {
+          state.setPendingAgentDraft(draft);
+        } else {
+          window.dispatchEvent(
+            new CustomEvent('markloop:os-draft', { detail: { text: draft } }),
+          );
+        }
+        return;
+      }
+      if (payload.action === 'pin-sticky') {
+        const firstLine =
+          trimmed
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .find(Boolean) ?? '';
+        const title =
+          firstLine.length > 24
+            ? `${firstLine.slice(0, 24)}…`
+            : firstLine || t('contextMenu.stickyFallbackTitle');
+        void state.addSticky(
+          title,
+          trimmed,
+          'cream',
+          state.activePluginId ?? undefined,
+          state.activeCardId ?? undefined,
+        );
+      }
+    });
+  }, [t]);
 
   useEffect(() => {
     if (!closeModalOpen) return;
@@ -832,23 +875,23 @@ export function App() {
   };
 
   return (
-    <div className="sketch-paper min-h-dvh lg:h-dvh w-full flex flex-col p-2.5 sm:p-3 gap-2.5 lg:overflow-hidden">
+    <div className="sketch-paper min-h-dvh h-dvh w-full max-w-full overflow-hidden overflow-x-hidden flex flex-col pt-[max(0.5rem,env(safe-area-inset-top))] px-2 pb-2 sm:px-3 sm:pb-3 lg:p-3 gap-2 lg:gap-2.5">
       {/* Compact Full-Bleed Top Comic Ink Bar */}
-      <header className="ink-box shrink-0 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 relative z-30">
+      <header className="ink-box shrink-0 px-2 py-1.5 lg:px-2.5 flex items-center justify-between gap-1.5 lg:gap-2 relative z-30 min-w-0">
         {/* Left: Home Logo + Breadcrumb */}
         <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
             onClick={goHome}
-            className="flex items-center gap-2 rounded-xl pr-2 py-0.5 hover:bg-[var(--fill-cream)] transition-colors shrink-0"
+            className="flex items-center gap-1.5 lg:gap-2 rounded-xl pr-1.5 lg:pr-2 py-0.5 hover:bg-[var(--fill-cream)] transition-colors shrink-0"
             title={t('nav.backHomeTitle')}
           >
-            <PluginIcon kind="book" className="w-8 h-8 shrink-0" />
+            <PluginIcon kind="book" className="w-7 h-7 lg:w-8 lg:h-8 shrink-0" />
             <div className="text-left leading-none">
-              <span className="block text-[15px] font-black tracking-tight">
+              <span className="block text-[14px] lg:text-[15px] font-black tracking-tight">
                 {t('brand.name')}
               </span>
-              <span className="hidden sm:block text-[10px] font-extrabold text-[var(--ink-muted)] mt-0.5 tracking-wide">
+              <span className="hidden lg:block text-[10px] font-extrabold text-[var(--ink-muted)] mt-0.5 tracking-wide">
                 {t('brand.subtitle')}
               </span>
             </div>
@@ -857,25 +900,25 @@ export function App() {
           {level === 'plugin' && activePlugin && (
             <nav
               aria-label={t('nav.currentPathAria')}
-              className="flex items-center gap-1 min-w-0 text-xs font-black"
+              className="hidden lg:flex items-center gap-1 min-w-0 text-xs font-black"
             >
               <ChevronRight className="w-3.5 h-3.5 shrink-0 text-[var(--ink-muted)]" />
               <button
                 type="button"
                 onClick={goHome}
-                className="hidden md:inline text-[var(--ink-muted)] hover:text-[var(--ink)] shrink-0"
+                className="text-[var(--ink-muted)] hover:text-[var(--ink)] shrink-0"
               >
                 {t('nav.libraries')}
               </button>
-              <ChevronRight className="hidden md:inline w-3.5 h-3.5 shrink-0 text-[var(--ink-muted)]" />
-              <span className="inline-flex items-center gap-1 rounded-lg border-[1.5px] border-[var(--ink)] fill-cream px-2 py-0.5 truncate max-w-[140px] sm:max-w-[200px]">
+              <ChevronRight className="w-3.5 h-3.5 shrink-0 text-[var(--ink-muted)]" />
+              <span className="inline-flex items-center gap-1 rounded-lg border-[1.5px] border-[var(--ink)] fill-cream px-2 py-0.5 truncate max-w-[200px]">
                 <PluginIcon kind={activePlugin.icon} className="w-4 h-4 shrink-0" />
                 <span className="truncate">{activePlugin.name}</span>
               </span>
               {activeCard && (
                 <>
-                  <ChevronRight className="hidden sm:inline w-3.5 h-3.5 shrink-0 text-[var(--ink-muted)]" />
-                  <span className="hidden sm:inline truncate max-w-[190px] text-[var(--ink-soft)]">
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0 text-[var(--ink-muted)]" />
+                  <span className="truncate max-w-[190px] text-[var(--ink-soft)]">
                     {activeCard.title}
                   </span>
                 </>
@@ -884,8 +927,10 @@ export function App() {
           )}
         </div>
 
-        {/* Right: Quick OS Action Buttons */}
+        {/* Right: Quick OS Action Buttons (compact 3-pill mobile header; full toolbar on lg+) */}
         <div className="flex items-center gap-1.5 shrink-0">
+          <SyncStatusPill />
+
           <button
             type="button"
             onClick={() => {
@@ -893,96 +938,97 @@ export function App() {
               setCommandPaletteOpen(true);
             }}
             title={t('nav.searchAiTitle')}
-            className="ink-btn bg-[var(--bg-surface)] px-2.5 py-1 text-xs"
+            aria-label={t('nav.searchAi')}
+            className="ink-btn bg-[var(--bg-surface)] px-2 py-1.5 lg:px-2.5 lg:py-1 text-xs"
           >
             <Search className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">{t('nav.searchAi')}</span>
-            <kbd className="hidden sm:inline-flex items-center rounded border border-[var(--ink)] bg-[var(--bg-muted)] px-1 py-0 text-[10px] font-black text-[var(--ink-soft)] leading-tight">
+            <span className="hidden lg:inline">{t('nav.searchAi')}</span>
+            <kbd className="hidden lg:inline-flex items-center rounded border border-[var(--ink)] bg-[var(--bg-muted)] px-1 py-0 text-[10px] font-black text-[var(--ink-soft)] leading-tight">
               Ctrl+K
             </kbd>
           </button>
 
-          {level === 'plugin' && (
+          <div className="hidden lg:flex items-center gap-1.5">
+            {level === 'plugin' && (
+              <button
+                type="button"
+                onClick={() => setStickyPopoverOpen((v) => !v)}
+                className={`ink-btn px-2.5 py-1 text-xs ${
+                  stickyPopoverOpen ? 'fill-coral' : pinnedStickies.length > 0 ? 'fill-cream' : ''
+                }`}
+                title={t('nav.pinnedNotesTitle')}
+              >
+                <Pin className="w-3.5 h-3.5" />
+                <span>{t('nav.pinnedNotes', { count: pinnedStickies.length })}</span>
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={() => setStickyPopoverOpen((v) => !v)}
-              className={`ink-btn px-2.5 py-1 text-xs ${
-                stickyPopoverOpen ? 'fill-coral' : pinnedStickies.length > 0 ? 'fill-cream' : ''
-              }`}
-              title={t('nav.pinnedNotesTitle')}
+              onClick={() => setForgeOpen(true)}
+              title={t('nav.newLibraryTitle')}
+              className="ink-btn fill-cream px-2.5 py-1 text-xs"
             >
-              <Pin className="w-3.5 h-3.5" />
-              <span>{t('nav.pinnedNotes', { count: pinnedStickies.length })}</span>
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>{t('nav.newLibrary')}</span>
             </button>
-          )}
 
-          <button
-            type="button"
-            onClick={() => setForgeOpen(true)}
-            title={t('nav.newLibraryTitle')}
-            className="ink-btn fill-cream px-2.5 py-1 text-xs"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>{t('nav.newLibrary')}</span>
-          </button>
+            <FocusTimerPill />
 
-          <FocusTimerPill />
+            <XRayTopButton />
 
-          <SyncStatusPill />
+            <button
+              type="button"
+              onClick={() => void setLocale(isEn ? 'zh-CN' : 'en')}
+              className="ink-btn px-2 py-1 text-xs"
+              title={t('nav.switchLangTitle')}
+              aria-label={t('nav.switchLangTitle')}
+            >
+              <Languages className="w-3.5 h-3.5" />
+              <span>{t('nav.switchLangLabel')}</span>
+            </button>
 
-          <XRayTopButton />
+            <button
+              type="button"
+              onClick={() => void toggleTheme()}
+              className="ink-btn px-2.5 py-1 text-xs"
+              title={theme === 'sketch-light' ? t('nav.toDarkTitle') : t('nav.toLightTitle')}
+            >
+              {theme === 'sketch-light' ? (
+                <>
+                  <Moon className="w-3.5 h-3.5" />
+                  <span>{t('nav.themeDark')}</span>
+                </>
+              ) : (
+                <>
+                  <Sun className="w-3.5 h-3.5" />
+                  <span>{t('nav.themeLight')}</span>
+                </>
+              )}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => void setLocale(isEn ? 'zh-CN' : 'en')}
-            className="ink-btn px-2 py-1 text-xs"
-            title={t('nav.switchLangTitle')}
-            aria-label={t('nav.switchLangTitle')}
-          >
-            <Languages className="w-3.5 h-3.5" />
-            <span>{t('nav.switchLangLabel')}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void toggleTheme()}
-            className="ink-btn px-2.5 py-1 text-xs"
-            title={theme === 'sketch-light' ? t('nav.toDarkTitle') : t('nav.toLightTitle')}
-          >
-            {theme === 'sketch-light' ? (
-              <>
-                <Moon className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{t('nav.themeDark')}</span>
-              </>
-            ) : (
-              <>
-                <Sun className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{t('nav.themeLight')}</span>
-              </>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setCommandPaletteOpen(false);
-              setShortcutsOpen((v) => !v);
-            }}
-            aria-label={t('nav.shortcutsAria')}
-            title={t('nav.shortcutsTitle')}
-            className={`ink-btn px-2 py-1 text-xs ${shortcutsOpen ? 'fill-cream' : ''}`}
-          >
-            <HelpCircle className="w-3.5 h-3.5" />
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCommandPaletteOpen(false);
+                setShortcutsOpen((v) => !v);
+              }}
+              aria-label={t('nav.shortcutsAria')}
+              title={t('nav.shortcutsTitle')}
+              className={`ink-btn px-2 py-1 text-xs ${shortcutsOpen ? 'fill-cream' : ''}`}
+            >
+              <HelpCircle className="w-3.5 h-3.5" />
+            </button>
+          </div>
 
           <button
             type="button"
             onClick={() => setSettingsOpen(true, 'api')}
-            className="ink-btn fill-mint px-2.5 py-1 text-xs"
+            className="ink-btn fill-mint px-2.5 py-1.5 lg:py-1 text-xs"
           >
             <Settings className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">{t('nav.settingsFull')}</span>
-            <span className="sm:hidden">{t('nav.settingsShort')}</span>
+            <span className="hidden lg:inline">{t('nav.settingsFull')}</span>
+            <span className="lg:hidden">{t('nav.settingsShort')}</span>
             <span
               className={`h-2 w-2 rounded-full border border-[var(--ink)] ${
                 hasLiveApi ? 'bg-[#10B981]' : 'bg-[#F59E0B]'
@@ -1144,7 +1190,7 @@ export function App() {
 
       {/* Non-blocking Dismissible Error Strip */}
       {error && (
-        <div className="ink-box fill-coral shrink-0 px-3 py-1.5 flex items-center justify-between gap-2 text-xs font-black">
+        <div className="ink-box fill-coral shrink-0 px-3 py-1.5 flex items-center justify-between gap-2 text-xs font-black min-w-0">
           <div className="flex items-center gap-1.5 min-w-0">
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span className="truncate">{error}</span>
@@ -1170,7 +1216,7 @@ export function App() {
       )}
 
       {/* Main Two-Level Stage: Home Desktop <-> Study Workbench */}
-      <main className="flex-1 min-h-0 relative">
+      <main className="flex-1 min-h-0 min-w-0 relative">
         {loading && plugins.length === 0 ? (
           <div className="ink-box h-full min-h-[360px] flex flex-col items-center justify-center gap-3 p-6">
             <PluginIcon kind="book" className="w-16 h-16 animate-bounce" />
@@ -1188,7 +1234,7 @@ export function App() {
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -8 }}
                 transition={{ duration: 0.16, ease: 'easeOut' }}
-                className="h-full min-h-0"
+                className="h-full min-h-0 w-full min-w-0"
               >
                 <OSHome />
               </motion.div>
@@ -1199,7 +1245,7 @@ export function App() {
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -8 }}
                 transition={{ duration: 0.16, ease: 'easeOut' }}
-                className="h-full min-h-0"
+                className="h-full min-h-0 w-full min-w-0"
               >
                 <StudyWorkbench />
               </motion.div>

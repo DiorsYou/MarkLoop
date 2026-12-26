@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
+  BookOpen,
   Check,
+  CheckSquare,
   Clock,
   Flame,
   Globe,
@@ -38,6 +40,8 @@ import { PluginIcon } from '../icons/PluginIcons';
 import { OSHarnessBar } from './OSHarnessBar';
 
 const STICKY_ACCENTS: AccentToken[] = ['cream', 'mint', 'sky', 'coral', 'lilac'];
+
+type MobileHomeTab = 'libraries' | 'ai' | 'plans' | 'stickies';
 
 function accentFillClass(accent: AccentToken): string {
   switch (accent) {
@@ -168,7 +172,7 @@ function StickyTile({
 
   return (
     <div
-      className={`ink-card relative flex flex-col p-2.5 pt-3.5 min-h-[136px] ${accentFillClass(sticky.accent)}`}
+      className={`ink-card relative flex flex-col p-2.5 pt-3.5 min-h-[136px] min-w-0 ${accentFillClass(sticky.accent)}`}
     >
       {/* Hand-drawn top masking tape notch */}
       <span
@@ -179,7 +183,7 @@ function StickyTile({
       />
 
       {/* Top Row: Title + [Pin] [Float on Desktop] [Color] [Lock/Trash] */}
-      <div className="flex items-center gap-1 mb-1">
+      <div className="flex items-center gap-1 mb-1 min-w-0">
         <input
           value={title}
           onChange={(e) => setTitle(e.target.value)}
@@ -191,7 +195,7 @@ function StickyTile({
           }}
           aria-label={t('sticky.titleAria')}
           placeholder={t('sticky.titlePlaceholder')}
-          className="w-full bg-transparent text-[13px] font-black tracking-tight text-[var(--ink)] outline-none placeholder:text-[var(--ink-muted)]"
+          className="flex-1 min-w-0 bg-transparent text-[13px] font-black tracking-tight text-[var(--ink)] outline-none placeholder:text-[var(--ink-muted)]"
         />
         <button
           type="button"
@@ -411,6 +415,7 @@ export function OSHome() {
   const stickies = useOSStore((s) => s.stickies);
   const settings = useOSStore((s) => s.settings);
   const syncState = useOSStore((s) => s.syncState);
+  const osCommandRunning = useOSStore((s) => s.osCommandState.running);
   const bootstrap = useOSStore((s) => s.bootstrap);
   const syncNow = useOSStore((s) => s.syncNow);
   const openPlugin = useOSStore((s) => s.openPlugin);
@@ -430,6 +435,7 @@ export function OSHome() {
   const [planPluginId, setPlanPluginId] = useState('');
   const [planMinutes, setPlanMinutes] = useState(10);
   const [loadingDemo, setLoadingDemo] = useState(false);
+  const [mobileTab, setMobileTab] = useState<MobileHomeTab>('libraries');
   const [connectUrlDraft, setConnectUrlDraft] = useState(() => api.getStoredServerBaseUrl());
   const [connectError, setConnectError] = useState<string | null>(null);
   const [connectingPc, setConnectingPc] = useState(false);
@@ -474,19 +480,24 @@ export function OSHome() {
     [plugins],
   );
 
+  const allSortedStickies = useMemo(
+    () =>
+      [...stickies].sort((a, b) => {
+        const ap = a.pinned ? 1 : 0;
+        const bp = b.pinned ? 1 : 0;
+        if (ap !== bp) return bp - ap;
+        return (
+          Date.parse(b.updatedAt || b.createdAt || '') -
+          Date.parse(a.updatedAt || a.createdAt || '')
+        );
+      }),
+    [stickies],
+  );
+
   const visibleStickies = useMemo(() => {
-    const sorted = [...stickies].sort((a, b) => {
-      const ap = a.pinned ? 1 : 0;
-      const bp = b.pinned ? 1 : 0;
-      if (ap !== bp) return bp - ap;
-      return (
-        Date.parse(b.updatedAt || b.createdAt || '') -
-        Date.parse(a.updatedAt || a.createdAt || '')
-      );
-    });
-    const pinnedCount = sorted.filter((s) => s.pinned).length;
-    return sorted.slice(0, Math.max(6, pinnedCount));
-  }, [stickies]);
+    const pinnedCount = allSortedStickies.filter((s) => s.pinned).length;
+    return allSortedStickies.slice(0, Math.max(6, pinnedCount));
+  }, [allSortedStickies]);
 
   const { dueCards, totalCards, dueCountByPlugin } = useMemo(() => {
     const now = Date.now();
@@ -512,6 +523,7 @@ export function OSHome() {
   }, [plugins]);
 
   const completedPlans = plans.filter((p) => p.done).length;
+  const incompletePlans = plans.length - completedPlans;
   const remainingMinutes = plans
     .filter((p) => !p.done)
     .reduce((sum, item) => sum + (item.estimatedMinutes || 0), 0);
@@ -536,6 +548,7 @@ export function OSHome() {
 
   const handleSendStickyToAI = (sticky: { id: string; title: string; text: string }) => {
     const bodyDesc = sticky.text || sticky.title;
+    setMobileTab('ai');
     void runOSCommand({
       stickyId: sticky.id,
       mode: 'auto',
@@ -556,24 +569,23 @@ export function OSHome() {
     }
   };
 
-  return (
-    <div className="flex flex-col gap-2.5 h-full min-h-0">
-      {/* First-Launch Mobile / APK Onboarding Card */}
-      {showConnectPcCard && (
-        <form
-          onSubmit={handleConnectPc}
-          className="ink-box fill-sky shrink-0 p-3.5 space-y-2.5"
-        >
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="space-y-0.5 min-w-0">
-              <h2 className="text-base font-black tracking-tight flex items-center gap-1.5">
-                <Globe className="w-4 h-4 shrink-0" />
-                <span>{t('home.connectPc.title')}</span>
-              </h2>
-              <p className="text-xs font-bold leading-relaxed text-[var(--ink-soft)]">
-                {t('home.connectPc.desc')}
-              </p>
-            </div>
+  const renderConnectPcCard = (compactMobile: boolean) =>
+    showConnectPcCard ? (
+      <form
+        onSubmit={handleConnectPc}
+        className="ink-box fill-sky shrink-0 p-3 sm:p-3.5 space-y-2.5 w-full min-w-0"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2 min-w-0">
+          <div className="space-y-0.5 min-w-0 flex-1">
+            <h2 className="text-base font-black tracking-tight flex items-center gap-1.5">
+              <Globe className="w-4 h-4 shrink-0" />
+              <span>{t('home.connectPc.title')}</span>
+            </h2>
+            <p className="text-xs font-bold leading-relaxed text-[var(--ink-soft)]">
+              {t('home.connectPc.desc')}
+            </p>
+          </div>
+          {!compactMobile && (
             <button
               type="button"
               onClick={() => setSettingsOpen(true, 'mobile')}
@@ -582,22 +594,36 @@ export function OSHome() {
               <Settings className="w-3.5 h-3.5" />
               <span>{t('home.connectPc.openSettingsBtn')}</span>
             </button>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="url"
-              value={connectUrlDraft}
-              onChange={(e) => {
-                setConnectUrlDraft(e.target.value);
-                if (connectError) setConnectError(null);
-              }}
-              placeholder={t('home.connectPc.urlPlaceholder')}
-              className="ink-input flex-1 min-w-[220px] px-3 py-2 text-xs sm:text-sm"
-            />
+          )}
+        </div>
+        <div
+          className={
+            compactMobile
+              ? 'flex flex-col gap-2 w-full min-w-0'
+              : 'flex flex-wrap items-center gap-2'
+          }
+        >
+          <input
+            type="url"
+            value={connectUrlDraft}
+            onChange={(e) => {
+              setConnectUrlDraft(e.target.value);
+              if (connectError) setConnectError(null);
+            }}
+            placeholder={t('home.connectPc.urlPlaceholder')}
+            className={
+              compactMobile
+                ? 'ink-input w-full min-w-0 px-3 py-2.5 text-sm'
+                : 'ink-input flex-1 min-w-[220px] px-3 py-2 text-xs sm:text-sm'
+            }
+          />
+          <div className={compactMobile ? 'flex items-center gap-2 w-full' : 'contents'}>
             <button
               type="submit"
               disabled={connectingPc || !connectUrlDraft.trim()}
-              className="ink-btn fill-mint px-3.5 py-2 text-xs sm:text-sm shrink-0"
+              className={`ink-btn fill-mint text-xs sm:text-sm ${
+                compactMobile ? 'flex-1 min-h-[42px] px-3 py-2' : 'px-3.5 py-2 shrink-0'
+              }`}
             >
               {connectingPc ? (
                 <>
@@ -611,15 +637,466 @@ export function OSHome() {
                 </>
               )}
             </button>
+            {compactMobile && (
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true, 'mobile')}
+                className="ink-btn bg-[var(--bg-surface)] min-h-[42px] px-3 py-2 text-xs shrink-0"
+              >
+                <Settings className="w-3.5 h-3.5" />
+                <span>{t('home.connectPc.openSettingsBtn')}</span>
+              </button>
+            )}
           </div>
-          {connectError && (
-            <p className="text-xs font-black text-[var(--em-red)]">{connectError}</p>
-          )}
-        </form>
-      )}
+        </div>
+        {connectError && (
+          <p className="text-xs font-black text-[var(--em-red)]">{connectError}</p>
+        )}
+      </form>
+    ) : null;
 
-      {/* Level 0 Freeform OS Harness Command Bar (Ctrl+K) */}
-      <OSHarnessBar />
+  return (
+    <div className="h-full min-h-0 w-full min-w-0">
+      {/* ==================== MOBILE / NARROW VIEWPORT (< lg): SPACIOUS 4-TAB PAGINATION ==================== */}
+      <div className="flex lg:hidden flex-col h-full min-h-0 gap-2 w-full min-w-0">
+        {mobileTab === 'ai' ? (
+          <div className="flex-1 min-h-0 flex flex-col min-w-0">
+            <OSHarnessBar mobileFullPage />
+          </div>
+        ) : (
+          <div className="flex-1 min-h-0 overflow-y-auto ink-scroll flex flex-col gap-2.5 pb-1 min-w-0">
+            {mobileTab === 'libraries' && (
+              <>
+                {renderConnectPcCard(true)}
+
+                <div className="ink-box p-3 space-y-3 min-w-0 grow shrink-0 flex flex-col">
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <h1 className="text-lg font-black tracking-tight truncate">
+                        {t('home.shelfTitle')}
+                      </h1>
+                      {plugins.length > 0 && (
+                        <span className="shrink-0 rounded-lg border-2 border-[var(--ink)] fill-sky px-2 py-0.5 text-[11px] font-black">
+                          {t('home.shelfSummary', { plugins: plugins.length, cards: totalCards })}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setForgeOpen(true)}
+                      className="ink-btn fill-cream px-2.5 py-1.5 text-xs shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{t('common.add')}</span>
+                    </button>
+                  </div>
+
+                  {plugins.length === 0 ? (
+                    <div className="flex-1 min-h-[220px] flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[var(--ink)] bg-[var(--bg-muted)]/45 p-5 text-center gap-3">
+                      <PluginIcon kind="spark" className="w-12 h-12" />
+                      <div className="space-y-1">
+                        <h3 className="text-base font-black tracking-tight">
+                          {t('home.emptyShelfTitle')}
+                        </h3>
+                        <p className="text-xs font-bold leading-relaxed text-[var(--ink-soft)]">
+                          {t('home.emptyShelfPrefix')}
+                          <span className="hl-yellow">{t('home.emptyShelfHighlight')}</span>
+                          {t('home.emptyShelfSuffix')}
+                        </p>
+                      </div>
+                      <div className="flex flex-col w-full gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setForgeOpen(true)}
+                          className="ink-btn fill-cream w-full min-h-[44px] px-4 py-2 text-xs"
+                        >
+                          <Sparkles className="w-4 h-4" />
+                          <span>{t('home.newLibraryCta')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={loadingDemo}
+                          onClick={() => void handleLoadDemo()}
+                          className="ink-btn bg-[var(--bg-surface)] w-full min-h-[42px] px-3 py-2 text-xs"
+                        >
+                          {loadingDemo ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>{t('home.loadingDemo')}</span>
+                            </>
+                          ) : (
+                            <span>{t('home.loadDemo')}</span>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {plugins.map((plugin) => {
+                        const dueCount = dueCountByPlugin.get(plugin.id) ?? 0;
+                        const hasSandbox = plugin.cards.some(
+                          (c) => c.renderKind === 'interactive-html',
+                        );
+                        const hasVideo = plugin.cards.some(
+                          (c) => c.renderKind === 'video-companion',
+                        );
+                        return (
+                          <button
+                            key={plugin.id}
+                            type="button"
+                            onClick={() => void openPlugin(plugin.id)}
+                            className={`ink-card text-left p-3 flex flex-col justify-between gap-2 min-w-0 ${accentFillClass(
+                              plugin.accent,
+                            )}`}
+                          >
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <PluginIcon kind={plugin.icon} className="w-11 h-11 shrink-0" />
+                              <div className="min-w-0 flex-1">
+                                <h3 className="text-[15px] font-black leading-tight truncate">
+                                  {plugin.name}
+                                </h3>
+                                <p className="mt-1 text-xs font-bold leading-snug text-[var(--ink-soft)] line-clamp-2">
+                                  {plugin.tagline}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] font-black">
+                                {t('home.cardCount', { count: plugin.cards.length })}
+                              </span>
+                              {dueCount > 0 && (
+                                <span className="rounded-md border-[1.5px] border-[var(--ink)] fill-coral px-1.5 py-0.5 text-[11px] font-black">
+                                  {t('home.dueCount', { count: dueCount })}
+                                </span>
+                              )}
+                              {hasSandbox && (
+                                <span className="rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] font-extrabold">
+                                  {t('home.interactiveBadge')}
+                                </span>
+                              )}
+                              {hasVideo && (
+                                <span className="rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] font-extrabold">
+                                  {t('home.videoBadge')}
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Compact Model Status Footer on Libraries Page */}
+                  <div className="mt-auto pt-1 flex items-center justify-between gap-2 border-t border-dashed border-[var(--ink)]/35 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className={`h-2.5 w-2.5 rounded-full border-[1.5px] border-[var(--ink)] shrink-0 ${
+                          settings?.primary?.hasApiKey || settings?.primary?.provider === 'ollama'
+                            ? 'bg-[#34D399]'
+                            : 'bg-[#FBBF24]'
+                        }`}
+                      />
+                      <span className="text-[11.5px] font-extrabold truncate">
+                        {settings?.primary?.hasApiKey || settings?.primary?.provider === 'ollama'
+                          ? t('home.modelReady', {
+                              provider: settings?.primary?.provider ?? '',
+                              model: settings?.primary?.model ?? '',
+                            })
+                          : t('home.offlineBanner')}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSettingsOpen(true, 'api')}
+                      className="ink-btn fill-cream px-2 py-1 text-[11px] shrink-0"
+                    >
+                      {t('home.apiSetupBtn')}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {mobileTab === 'plans' && (
+              <div className="ink-box p-3 space-y-3 min-w-0 grow shrink-0 flex flex-col">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <h1 className="text-lg font-black tracking-tight">
+                      {t('home.checklistTitle')}
+                    </h1>
+                    {plans.length > 0 && (
+                      <span className="inline-flex items-center rounded-lg border-2 border-[var(--ink)] fill-cream px-2 py-0.5 text-xs font-black">
+                        {t('home.plansDone', { done: completedPlans, total: plans.length })}
+                      </span>
+                    )}
+                  </div>
+                  {totalCards > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleJumpFirstDue}
+                      className={`ink-btn px-2.5 py-1 text-xs ${
+                        dueCards.length > 0 ? 'fill-coral' : 'fill-mint'
+                      }`}
+                    >
+                      <Flame className="w-3.5 h-3.5" />
+                      <span>
+                        {dueCards.length > 0
+                          ? t('home.reviewDue', { count: dueCards.length })
+                          : t('home.reviewClear')}
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Clean 2-Row Mobile Plan Creator (zero squishing) */}
+                <form onSubmit={handleAddPlan} className="space-y-2 w-full min-w-0">
+                  <input
+                    type="text"
+                    value={planText}
+                    onChange={(e) => setPlanText(e.target.value)}
+                    placeholder={t('home.planPlaceholder')}
+                    className="ink-input w-full min-w-0 px-3 py-2 text-sm"
+                  />
+                  <div className="flex items-center gap-2 w-full min-w-0">
+                    <select
+                      value={planPluginId}
+                      onChange={(e) => setPlanPluginId(e.target.value)}
+                      aria-label={t('home.planLibraryAria')}
+                      className="ink-input flex-1 min-w-0 px-2 py-2 text-xs font-extrabold"
+                    >
+                      <option value="">{t('home.anyLibrary')}</option>
+                      {plugins.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.shortName}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={planMinutes}
+                      onChange={(e) => setPlanMinutes(Number(e.target.value))}
+                      aria-label={t('home.planMinsAria')}
+                      className="ink-input px-2 py-2 text-xs font-extrabold shrink-0"
+                    >
+                      <option value={5}>5m</option>
+                      <option value={10}>10m</option>
+                      <option value={15}>15m</option>
+                      <option value={25}>25m</option>
+                    </select>
+                    <button
+                      type="submit"
+                      className="ink-btn fill-cream px-3.5 py-2 text-xs shrink-0 min-h-[38px]"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{t('common.add')}</span>
+                    </button>
+                  </div>
+                </form>
+
+                <div className="space-y-2 flex-1">
+                  {plans.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-[var(--ink-muted)] py-10 px-4 text-center">
+                      <p className="text-sm font-black">{t('home.emptyPlansTitle')}</p>
+                      <p className="mt-1 text-xs font-semibold text-[var(--ink-muted)]">
+                        {t('home.emptyPlansHint')}
+                      </p>
+                    </div>
+                  ) : (
+                    plans.map((item) => (
+                      <div
+                        key={item.id}
+                        className={`flex items-center gap-2.5 rounded-xl border-2 border-[var(--ink)] px-3 py-2.5 min-w-0 ${
+                          item.done
+                            ? 'bg-[var(--bg-muted)] opacity-75'
+                            : 'bg-[var(--bg-surface)]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => void togglePlan(item.id)}
+                          aria-label={
+                            item.done ? t('home.markIncomplete') : t('home.markComplete')
+                          }
+                          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border-2 border-[var(--ink)] ${
+                            item.done ? 'fill-mint' : 'bg-[var(--bg-surface)]'
+                          }`}
+                        >
+                          {item.done && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                        </button>
+                        <div className="min-w-0 flex-1">
+                          <p
+                            className={`text-sm font-extrabold leading-snug break-words ${
+                              item.done ? 'line-through text-[var(--ink-muted)]' : ''
+                            }`}
+                          >
+                            {item.text}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5 text-[11px] font-extrabold">
+                            {item.estimatedMinutes}m
+                          </span>
+                          {item.pluginId && (
+                            <button
+                              type="button"
+                              onClick={() => void openPlugin(item.pluginId!, item.cardId)}
+                              className="ink-btn fill-sky px-2 py-1 text-[11px]"
+                            >
+                              <ArrowUpRight className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void removePlan(item.id)}
+                            title={t('home.deletePlan')}
+                            className="p-1 text-[var(--ink-muted)] hover:text-[var(--em-red)]"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {mobileTab === 'stickies' && (
+              <div className="ink-box p-3 space-y-3 min-w-0 grow shrink-0 flex flex-col">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <StickyIcon className="w-4 h-4 stroke-[2.5]" />
+                    <h1 className="text-lg font-black tracking-tight">
+                      {t('home.stickiesTitle')}
+                    </h1>
+                    <span className="rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] font-extrabold">
+                      {stickies.length}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleQuickAddSticky}
+                    className="ink-btn fill-cream px-3 py-1.5 text-xs min-h-[38px]"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{t('home.addStickyBtn')}</span>
+                  </button>
+                </div>
+
+                {stickies.length === 0 ? (
+                  <button
+                    type="button"
+                    onClick={handleQuickAddSticky}
+                    className="flex-1 min-h-[200px] flex items-center justify-center gap-2 rounded-[13px] border-2 border-dashed border-[var(--ink)] bg-[var(--bg-surface)]/70 p-6 text-sm font-black hover:bg-[var(--fill-cream)]"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{t('home.emptyStickiesCta')}</span>
+                  </button>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                    {allSortedStickies.map((sticky) => {
+                      const linked = sticky.pluginId ? pluginMap.get(sticky.pluginId) : undefined;
+                      return (
+                        <StickyTile
+                          key={sticky.id}
+                          sticky={sticky}
+                          plugins={plugins}
+                          pluginShortName={linked?.shortName}
+                          onUpdate={updateSticky}
+                          onRemove={removeSticky}
+                          onSendToAI={handleSendStickyToAI}
+                          onJump={
+                            sticky.pluginId
+                              ? () => void openPlugin(sticky.pluginId!, sticky.cardId)
+                              : undefined
+                          }
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Docked Mobile Bottom 4-Tab Bar */}
+        <nav
+          aria-label={t('home.mobileNavAria')}
+          className="shrink-0 ink-box p-1 grid grid-cols-4 gap-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] min-w-0"
+        >
+          <button
+            type="button"
+            onClick={() => setMobileTab('libraries')}
+            className={`relative min-h-[48px] min-w-0 flex flex-col items-center justify-center gap-0.5 rounded-[10px] border-[1.5px] px-1 py-1 text-[11px] font-black transition-colors ${
+              mobileTab === 'libraries'
+                ? 'border-[var(--ink)] fill-cream shadow-[2px_2px_0_var(--shadow-ink)]'
+                : 'border-transparent text-[var(--ink-soft)]'
+            }`}
+          >
+            <BookOpen className="w-4 h-4 stroke-[2.4]" />
+            <span className="leading-none truncate max-w-full">{t('home.mobileTab.libraries')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileTab('ai')}
+            className={`relative min-h-[48px] min-w-0 flex flex-col items-center justify-center gap-0.5 rounded-[10px] border-[1.5px] px-1 py-1 text-[11px] font-black transition-colors ${
+              mobileTab === 'ai'
+                ? 'border-[var(--ink)] fill-sky shadow-[2px_2px_0_var(--shadow-ink)]'
+                : 'border-transparent text-[var(--ink-soft)]'
+            }`}
+          >
+            <Sparkles className="w-4 h-4 stroke-[2.4]" />
+            <span className="leading-none truncate max-w-full">{t('home.mobileTab.ai')}</span>
+            {osCommandRunning && (
+              <span className="absolute top-1.5 right-3 h-2 w-2 rounded-full bg-[#C82829] animate-pulse" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileTab('plans')}
+            className={`relative min-h-[48px] min-w-0 flex flex-col items-center justify-center gap-0.5 rounded-[10px] border-[1.5px] px-1 py-1 text-[11px] font-black transition-colors ${
+              mobileTab === 'plans'
+                ? 'border-[var(--ink)] fill-mint shadow-[2px_2px_0_var(--shadow-ink)]'
+                : 'border-transparent text-[var(--ink-soft)]'
+            }`}
+          >
+            <CheckSquare className="w-4 h-4 stroke-[2.4]" />
+            <span className="leading-none truncate max-w-full">{t('home.mobileTab.plans')}</span>
+            {incompletePlans > 0 && (
+              <span className="absolute top-1 right-2 rounded-full border border-[var(--ink)] fill-coral px-1 text-[9px] font-black leading-tight">
+                {incompletePlans}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileTab('stickies')}
+            className={`relative min-h-[48px] min-w-0 flex flex-col items-center justify-center gap-0.5 rounded-[10px] border-[1.5px] px-1 py-1 text-[11px] font-black transition-colors ${
+              mobileTab === 'stickies'
+                ? 'border-[var(--ink)] fill-lilac shadow-[2px_2px_0_var(--shadow-ink)]'
+                : 'border-transparent text-[var(--ink-soft)]'
+            }`}
+          >
+            <StickyIcon className="w-4 h-4 stroke-[2.4]" />
+            <span className="leading-none truncate max-w-full">{t('home.mobileTab.stickies')}</span>
+            {stickies.length > 0 && (
+              <span className="absolute top-1 right-2 rounded-full border border-[var(--ink)] fill-cream px-1 text-[9px] font-black leading-tight">
+                {stickies.length}
+              </span>
+            )}
+          </button>
+        </nav>
+      </div>
+
+      {/* ==================== DESKTOP VIEWPORT (lg+): UNCHANGED 12-COL SKETCHBOOK ==================== */}
+      <div className="hidden lg:flex flex-col gap-2.5 h-full min-h-0">
+        {renderConnectPcCard(false)}
+
+        {/* Level 0 Freeform OS Harness Command Bar (Ctrl+K) */}
+        <OSHarnessBar />
 
       {/* Main 7/12 + 5/12 Sketchbook Desktop */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 flex-1 min-h-0">
@@ -1025,6 +1502,7 @@ export function OSHome() {
             </div>
           </div>
         </aside>
+      </div>
       </div>
     </div>
   );

@@ -14,18 +14,14 @@ import {
   type DragStartEvent,
 } from '@dnd-kit/core';
 import type { KnowledgeCard } from '@learning-os/shared';
-import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
   BookOpen,
   ChevronRight,
-  ChevronUp,
   LayoutGrid,
   Link2,
   MessageSquare,
   PanelRightOpen,
-  Sparkles,
-  X,
 } from 'lucide-react';
 import { useOSStore } from '../../store/useOSStore';
 import { PluginIcon } from '../icons/PluginIcons';
@@ -184,14 +180,14 @@ function DroppableAgentPane({
   );
 }
 
-function MobileStreamingBadge({ cardId }: { cardId: string }) {
-  const { t } = useWorkbenchI18n();
+function MobileStreamingDot({ cardId }: { cardId: string }) {
   const isStreaming = useOSStore((s) => s.streamingCardId === cardId);
   if (!isStreaming) return null;
   return (
-    <span className="px-1.5 py-0.5 rounded-full border border-current fill-mint text-[10px] font-black animate-pulse">
-      {t('workbench.replying')}
-    </span>
+    <span
+      className="w-2 h-2 rounded-full bg-[#C82829] border border-current animate-pulse shrink-0"
+      aria-hidden="true"
+    />
   );
 }
 
@@ -210,11 +206,10 @@ function StudyWorkbenchImpl() {
   const uiBentoCollapsed = useOSStore((s) => s.uiBentoCollapsed);
 
   const [draggingCard, setDraggingCard] = useState<KnowledgeCard | null>(null);
-  const [mobileView, setMobileView] = useState<'wall' | 'study'>('study');
-  const [mobileAgentOpen, setMobileAgentOpen] = useState(false);
+  const [mobileView, setMobileView] = useState<'study' | 'agent' | 'wall'>('study');
 
   const openMobileAgent = useCallback(() => {
-    setMobileAgentOpen(true);
+    setMobileView('agent');
   }, []);
 
   // Resizable 3-column desktop split state
@@ -696,82 +691,45 @@ function StudyWorkbenchImpl() {
       </DndContext>
 
       {/* ================================================================
-          MOBILE PORTRAIT (< lg) — Fragmented-Time Two-Screen + Agent Bottom Sheet
+          MOBILE / PORTRAIT TABLET (< lg) — Clean 3-Tab Bottom-Bar Paginated Layout
          ================================================================ */}
-      <div className="flex flex-col flex-1 min-h-0 lg:hidden gap-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-        {/* Top Mini Sub-Switcher (44px min touch targets) */}
-        <div className="ink-box fill-paper px-2 py-1.5 flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-1.5 min-w-0">
+      <div className="flex flex-col flex-1 min-h-0 min-w-0 max-w-full overflow-hidden lg:hidden gap-2">
+        {/* Compact Top Sub-Bar (Back + Plugin + Optional Active Compare Badge) */}
+        <div className="ink-box fill-paper px-2 py-1.5 flex items-center justify-between gap-2 shrink-0 min-w-0 max-w-full overflow-hidden">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
             <button
               type="button"
               onClick={goHome}
               aria-label={t('workbench.backDesktopAria')}
-              className="ink-btn fill-paper min-h-[44px] min-w-[44px] inline-flex items-center justify-center shrink-0 cursor-pointer touch-manipulation"
+              className="ink-btn fill-paper min-h-[40px] min-w-[40px] inline-flex items-center justify-center shrink-0 cursor-pointer touch-manipulation"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
             <PluginIcon kind={activePlugin.icon} className="w-6 h-6 shrink-0" />
-            <span className="text-xs font-black truncate">{activePlugin.shortName}</span>
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-black truncate">
+                {activePlugin.name}
+              </div>
+              {activeCard && (
+                <div className="text-[10.5px] font-bold opacity-70 truncate">
+                  {activeCard.title}
+                </div>
+              )}
+            </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setMobileView('wall')}
-              className={`min-h-[44px] px-3 py-1.5 rounded-xl border-[1.5px] border-current text-xs font-black inline-flex items-center gap-1.5 cursor-pointer touch-manipulation ${
-                mobileView === 'wall'
-                  ? 'fill-cream shadow-[2px_2px_0_var(--shadow-ink)]'
-                  : 'fill-paper opacity-75'
-              }`}
-            >
-              <LayoutGrid className="w-4 h-4" />
-              {t('workbench.mobileWall')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setMobileView('study')}
-              className={`min-h-[44px] px-3 py-1.5 rounded-xl border-[1.5px] border-current text-xs font-black inline-flex items-center gap-1.5 cursor-pointer touch-manipulation ${
-                mobileView === 'study'
-                  ? 'fill-sky shadow-[2px_2px_0_var(--shadow-ink)]'
-                  : 'fill-paper opacity-75'
-              }`}
-            >
-              <BookOpen className="w-4 h-4" />
-              {t('workbench.mobileStudy')}
-            </button>
-          </div>
+          {compareCard && (
+            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-current fill-lilac text-[10px] font-black max-w-[125px] shrink-0">
+              <Link2 className="w-3 h-3 shrink-0" />
+              <span className="truncate">{compareCard.title}</span>
+            </span>
+          )}
         </div>
 
-        {/* Screen A: 2-Column Bento Card Wall */}
-        {mobileView === 'wall' ? (
-          <div className="flex-1 min-h-0 flex flex-col pr-1 pb-1">
-            <BentoCardWall
-              plugin={activePlugin}
-              activeCardId={activeCard?.id ?? null}
-              compareCardId={compareCardId}
-              mobileLayout
-              onSelectCard={(cardId) => {
-                void selectCard(cardId);
-                setMobileView('study');
-              }}
-              onCompareCard={(cardId) => {
-                const target = activePlugin.cards.find((c) => c.id === cardId);
-                if (target) {
-                  triggerCompareWithAgent(target);
-                  setMobileView('study');
-                  setMobileAgentOpen(true);
-                }
-              }}
-              onOpenAgentMobile={() => {
-                setMobileView('study');
-                setMobileAgentOpen(true);
-              }}
-            />
-          </div>
-        ) : (
-          /* Screen B: Full-Width Knowledge Surface + Floating Agent Bottom Pill */
-          <div className="flex-1 min-h-0 flex flex-col relative">
-            <div className="ink-box fill-paper flex-1 min-h-0 overflow-hidden pb-[calc(4.5rem+env(safe-area-inset-bottom))]">
+        {/* Full-Height Active Tab Content (Zero Floating Pill Obstruction) */}
+        <div className="flex-1 min-h-0 min-w-0 max-w-full flex flex-col overflow-hidden">
+          {mobileView === 'study' && (
+            <div className="ink-box fill-paper flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
               {activeCard ? (
                 <KnowledgeSurface
                   plugin={activePlugin}
@@ -779,110 +737,127 @@ function StudyWorkbenchImpl() {
                   onOpenAgentMobile={openMobileAgent}
                 />
               ) : (
-                <div className="p-6 text-center space-y-2">
+                <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-2.5">
                   <div className="text-sm font-black">{t('workbench.mobileEmptyStudy')}</div>
                   <button
                     type="button"
                     onClick={() => setMobileView('wall')}
-                    className="ink-btn fill-cream min-h-[44px] px-3.5 py-2 text-xs font-black cursor-pointer touch-manipulation"
+                    className="ink-btn fill-cream min-h-[44px] px-4 py-2 text-xs font-black cursor-pointer touch-manipulation"
                   >
                     {t('workbench.mobileGoWall')}
                   </button>
                 </div>
               )}
             </div>
+          )}
 
-            {/* Fixed Bottom Pill to Expand Agent Bottom Sheet (44px+ touch height + safe-area inset) */}
-            {activeCard && (
-              <div className="fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 right-3 z-30 lg:hidden">
-                <button
-                  type="button"
-                  onClick={() => setMobileAgentOpen(true)}
-                  className="w-full min-h-[48px] ink-box fill-cream px-3.5 py-2.5 flex items-center justify-between gap-2 cursor-pointer touch-manipulation"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="w-7 h-7 rounded-full border-2 border-current fill-sky flex items-center justify-center shrink-0">
-                      <MessageSquare className="w-3.5 h-3.5" />
-                    </span>
-                    <div className="text-left min-w-0">
-                      <div className="text-xs font-black flex items-center gap-1.5">
-                        <span className="truncate">{activePlugin.tutorPersona}</span>
-                        <MobileStreamingBadge cardId={activeCard.id} />
-                      </div>
-                      <div className="text-[11px] font-bold opacity-75 truncate">
-                        {compareCard
-                          ? t('workbench.mobileComparing', { title: compareCard.title })
-                          : t('workbench.mobileOpenTutorHint')}
-                      </div>
-                    </div>
-                  </div>
-                  <span className="inline-flex items-center gap-0.5 px-2.5 py-1.5 rounded-lg border-[1.5px] border-current fill-paper text-[11px] font-black shrink-0">
-                    {t('workbench.mobileExpand')}
-                    <ChevronUp className="w-3.5 h-3.5" />
-                  </span>
-                </button>
-              </div>
-            )}
-
-            {/* Motion Spring-Animated Agent Bottom Sheet */}
-            <AnimatePresence>
-              {mobileAgentOpen && activeCard && (
-                <>
-                  <motion.div
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.18 }}
-                    onClick={() => setMobileAgentOpen(false)}
-                    className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px] lg:hidden"
-                  />
-                  <motion.div
-                    initial={{ y: '100%' }}
-                    animate={{ y: 0 }}
-                    exit={{ y: '100%' }}
-                    transition={{ type: 'spring', damping: 28, stiffness: 320 }}
-                    className="fixed inset-x-0 bottom-0 z-50 h-[76vh] max-h-[640px] px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:hidden flex flex-col"
+          {mobileView === 'agent' && (
+            <div className="ink-box fill-paper flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
+              {activeCard ? (
+                <AgentPane
+                  plugin={activePlugin}
+                  activeCard={activeCard}
+                  compareCard={compareCard}
+                />
+              ) : (
+                <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-2.5">
+                  <div className="text-sm font-black">{t('workbench.mobileEmptyStudy')}</div>
+                  <button
+                    type="button"
+                    onClick={() => setMobileView('wall')}
+                    className="ink-btn fill-cream min-h-[44px] px-4 py-2 text-xs font-black cursor-pointer touch-manipulation"
                   >
-                    <div className="ink-box fill-paper flex-1 min-h-0 flex flex-col overflow-hidden rounded-t-2xl">
-                      {/* Sheet Handle & Header */}
-                      <div className="px-3 py-2 border-b-2 border-current fill-cream flex items-center justify-between gap-2 shrink-0">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <Sparkles className="w-4 h-4 shrink-0" />
-                          <span className="text-xs font-black truncate">
-                            {activePlugin.tutorPersona}
-                          </span>
-                          {compareCard && (
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-current fill-lilac text-[10px] font-black truncate max-w-[120px]">
-                              <Link2 className="w-2.5 h-2.5 shrink-0" />
-                              {compareCard.title}
-                            </span>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setMobileAgentOpen(false)}
-                          className="ink-btn fill-paper min-h-[36px] px-2.5 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer shrink-0 touch-manipulation"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                          {t('workbench.mobileClose')}
-                        </button>
-                      </div>
-
-                      <div className="flex-1 min-h-0">
-                        <AgentPane
-                          plugin={activePlugin}
-                          activeCard={activeCard}
-                          compareCard={compareCard}
-                          compactHeader
-                        />
-                      </div>
-                    </div>
-                  </motion.div>
-                </>
+                    {t('workbench.mobileGoWall')}
+                  </button>
+                </div>
               )}
-            </AnimatePresence>
+            </div>
+          )}
+
+          {mobileView === 'wall' && (
+            <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
+              <BentoCardWall
+                plugin={activePlugin}
+                activeCardId={activeCard?.id ?? null}
+                compareCardId={compareCardId}
+                mobileLayout
+                onSelectCard={(cardId) => {
+                  void selectCard(cardId);
+                  setMobileView('study');
+                }}
+                onCompareCard={(cardId) => {
+                  const target = activePlugin.cards.find((c) => c.id === cardId);
+                  if (target) {
+                    triggerCompareWithAgent(target);
+                    setMobileView('agent');
+                  }
+                }}
+                onOpenAgentMobile={openMobileAgent}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Docked Bottom 3-Tab Navigation Bar (48px Touch Targets + Safe Area Inset) */}
+        <nav
+          aria-label={activePlugin.name}
+          className="shrink-0 pb-[env(safe-area-inset-bottom)] min-w-0 max-w-full"
+        >
+          <div className="grid grid-cols-3 gap-1.5 ink-box fill-paper p-1.5 w-full min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileView('study')}
+              className={`min-h-[48px] px-2 py-1.5 rounded-xl border-[1.5px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-black transition-all cursor-pointer touch-manipulation ${
+                mobileView === 'study'
+                  ? 'border-current fill-sky shadow-[2px_2px_0_var(--shadow-ink)]'
+                  : 'border-transparent fill-paper opacity-75 hover:opacity-100'
+              }`}
+            >
+              <BookOpen className="w-4 h-4 shrink-0" />
+              <span className="truncate leading-none">
+                {t('workbench.mobileStudyShort')}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMobileView('agent')}
+              className={`min-h-[48px] px-2 py-1.5 rounded-xl border-[1.5px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-black transition-all cursor-pointer touch-manipulation ${
+                mobileView === 'agent'
+                  ? 'border-current fill-cream shadow-[2px_2px_0_var(--shadow-ink)]'
+                  : 'border-transparent fill-paper opacity-75 hover:opacity-100'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1">
+                <MessageSquare className="w-4 h-4 shrink-0" />
+                {activeCard && <MobileStreamingDot cardId={activeCard.id} />}
+              </span>
+              <span className="truncate leading-none">
+                {t('workbench.mobileAgent')}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMobileView('wall')}
+              className={`min-h-[48px] px-2 py-1.5 rounded-xl border-[1.5px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-black transition-all cursor-pointer touch-manipulation ${
+                mobileView === 'wall'
+                  ? 'border-current fill-mint shadow-[2px_2px_0_var(--shadow-ink)]'
+                  : 'border-transparent fill-paper opacity-75 hover:opacity-100'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1">
+                <LayoutGrid className="w-4 h-4 shrink-0" />
+                <span className="px-1 rounded border border-current/45 fill-paper text-[9px] font-mono leading-tight">
+                  {activePlugin.cards.length}
+                </span>
+              </span>
+              <span className="truncate leading-none">
+                {t('workbench.mobileWall')}
+              </span>
+            </button>
           </div>
-        )}
+        </nav>
       </div>
     </div>
   );

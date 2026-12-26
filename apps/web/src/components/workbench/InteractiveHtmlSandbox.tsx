@@ -729,12 +729,12 @@ export function InteractiveHtmlSandbox({
       className={
         expanded
           ? 'fixed inset-2.5 sm:inset-4 z-50 ink-box fill-paper p-2.5 flex flex-col gap-2 shadow-[6px_6px_0_var(--shadow-ink)]'
-          : 'flex flex-col gap-2 flex-1 min-h-0'
+          : 'flex flex-col gap-2 flex-1 min-h-0 w-full min-w-0'
       }
     >
       {/* Compact Single-Row Sandbox Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl border-2 border-current/85 fill-paper shrink-0">
-        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+      <div className="w-full min-w-0 max-w-full flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl border-2 border-current/85 fill-paper shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
           {expanded && (
             <span className="text-[11px] font-black px-2 py-0.5 rounded-md border-[1.5px] border-current fill-cream truncate max-w-[220px]">
               {card.title}
@@ -743,35 +743,39 @@ export function InteractiveHtmlSandbox({
 
           {hasStorageState ? (
             <span
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border-[1.5px] border-current text-[11px] font-black transition-transform ${
+              className={`inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-full border-[1.5px] border-current text-[11px] font-black transition-transform ${
                 storageJustSaved ? 'fill-mint scale-105' : 'fill-mint'
               }`}
               title={t('sandbox.storageTooltip', { count: storageSavedCount })}
             >
               <Save className="w-3 h-3 shrink-0" />
-              {t('sandbox.storageSaved')}
-              {storageBadgeHint ? ` · ${storageBadgeHint}` : ''}
+              <span className="truncate">
+                {t('sandbox.storageSaved')}
+                {storageBadgeHint ? ` · ${storageBadgeHint}` : ''}
+              </span>
             </span>
           ) : (
             <span
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border-[1.5px] border-current text-[11px] font-black transition-transform ${
+              className={`inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-full border-[1.5px] border-current text-[11px] font-black transition-transform ${
                 telemetry ? 'fill-mint' : 'fill-cream'
               } ${justSynced ? 'scale-105' : ''}`}
             >
               <Activity className="w-3 h-3 shrink-0" />
-              {telemetry ? t('sandbox.liveSynced') : t('sandbox.interactiveCard')}
+              <span className="truncate">
+                {telemetry ? t('sandbox.liveSynced') : t('sandbox.interactiveCard')}
+              </span>
             </span>
           )}
 
           {customTelemetryEntries.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1 min-w-0 max-w-full">
               {customTelemetryEntries.map(([key, val]) => (
                 <span
                   key={key}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-current/40 text-[11px] font-bold fill-sky"
+                  className="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded-md border border-current/40 text-[11px] font-bold fill-sky"
                 >
-                  <span className="opacity-70">{key}:</span>
-                  <span className="font-black">
+                  <span className="opacity-70 shrink-0">{key}:</span>
+                  <span className="font-black truncate">
                     {formatTelemetryValue(val, locale)}
                   </span>
                 </span>
@@ -780,7 +784,7 @@ export function InteractiveHtmlSandbox({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
           {telemetry && (
             <button
               type="button"
@@ -866,8 +870,8 @@ export function InteractiveHtmlSandbox({
         hideCollapsedTab={!inkDrawMode}
         captureTitle={card.title}
         captureExcerptText={card.summary}
-        className={`flex-1 rounded-xl border-2 border-current overflow-hidden bg-[#FAF6EC] ${
-          expanded ? 'min-h-0 h-full' : 'min-h-[640px]'
+        className={`flex-1 w-full min-w-0 flex flex-col rounded-xl border-2 border-current overflow-hidden bg-[#FAF6EC] ${
+          expanded ? 'min-h-0 h-full' : 'min-h-[460px] sm:min-h-[640px]'
         }`}
       >
         <iframe
@@ -876,8 +880,9 @@ export function InteractiveHtmlSandbox({
           title={card.title}
           sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
           srcDoc={wrappedHtml}
-          className={`w-full border-0 block bg-[#FAF6EC] ${
-            expanded ? 'h-full' : 'h-full min-h-[640px]'
+          style={{ width: '100%' }}
+          className={`w-full min-w-0 flex-1 border-0 block bg-[#FAF6EC] ${
+            expanded ? 'h-full min-h-0' : 'h-full min-h-[460px] sm:min-h-[640px]'
           }`}
         />
       </InkAnnotationOverlay>

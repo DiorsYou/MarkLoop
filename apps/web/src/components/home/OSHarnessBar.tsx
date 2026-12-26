@@ -76,7 +76,11 @@ function formatSessionTime(iso: string): string {
 
 const EMPTY_HOME_SESSIONS: ChatSessionSummary[] = [];
 
-export function OSHarnessBar() {
+export interface OSHarnessBarProps {
+  mobileFullPage?: boolean;
+}
+
+export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {}) {
   const { t } = useOsI18n();
   const osCommandState = useOSStore((s) => s.osCommandState);
   const homeSessions =
@@ -262,6 +266,26 @@ export function OSHarnessBar() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  // Desktop context-menu "Quote & Ask AI" draft injection on Home level
+  useEffect(() => {
+    const onOsDraft = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ text?: string }>).detail;
+      const draftText = typeof detail?.text === 'string' ? detail.text : '';
+      if (!draftText.trim()) return;
+      setInput(draftText);
+      window.requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          const len = el.value.length;
+          el.setSelectionRange(len, len);
+        }
+      });
+    };
+    window.addEventListener('markloop:os-draft', onOsDraft);
+    return () => window.removeEventListener('markloop:os-draft', onOsDraft);
+  }, []);
+
   const appendLocalPaths = (paths: string[]) => {
     if (paths.length === 0) return;
     setLocalPaths((prev) => {
@@ -316,6 +340,419 @@ export function OSHarnessBar() {
   };
 
   const hasDraft = input.trim().length > 0;
+
+  const historyPortal =
+    historyOpen &&
+    popoverCoords &&
+    typeof document !== 'undefined'
+      ? createPortal(
+          <div
+            ref={historyPopoverRef}
+            style={{
+              position: 'fixed',
+              top: popoverCoords.top,
+              left: popoverCoords.left,
+              width: popoverCoords.width,
+            }}
+            className="z-[80] ink-box overflow-hidden flex flex-col max-h-[340px]"
+          >
+            <div className="flex items-center justify-between gap-2 border-b-2 border-[var(--ink)] bg-[var(--bg-muted)] px-3 py-2 shrink-0">
+              <span className="text-xs font-black flex items-center gap-1.5">
+                <History className="w-3.5 h-3.5" />
+                <span>{t('cmdBar.historyPopoverTitle')}</span>
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => void handleStartFreshSession()}
+                  className="ink-btn fill-cream px-2 py-0.5 text-[10.5px]"
+                >
+                  <MessageSquarePlus className="w-3 h-3" />
+                  <span>{t('cmdBar.newSessionBtn')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHistoryOpen(false)}
+                  aria-label={t('common.close')}
+                  className="ink-btn p-1"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto ink-scroll p-2 space-y-1.5 bg-[var(--bg-paper)]">
+              {homeSessions.length === 0 ? (
+                <p className="py-6 text-center text-xs font-bold text-[var(--ink-muted)]">
+                  {t('cmdBar.historyEmpty')}
+                </p>
+              ) : (
+                homeSessions.map((sess) => (
+                  <div
+                    key={sess.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => void handleResumeHomeSession(sess.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        void handleResumeHomeSession(sess.id);
+                      }
+                    }}
+                    className={`rounded-xl border-[1.5px] border-[var(--ink)] px-2.5 py-2 transition-colors cursor-pointer ${
+                      sess.active
+                        ? 'fill-cream shadow-[2px_2px_0_var(--shadow-ink)]'
+                        : 'bg-[var(--bg-surface)] hover:bg-[var(--fill-sky)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {sess.active && (
+                          <span className="shrink-0 rounded border border-[var(--ink)] fill-mint px-1 py-0 text-[9.5px] font-black">
+                            {t('cmdBar.historyActiveBadge')}
+                          </span>
+                        )}
+                        <span className="text-xs font-black truncate">
+                          {sess.title || t('cmdBar.historyUntitled')}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void deleteSession(OS_HOME_CHAT_SCOPE, sess.id);
+                        }}
+                        title={t('cmdBar.historyDeleteTitle')}
+                        aria-label={t('cmdBar.historyDeleteTitle')}
+                        className="p-0.5 rounded text-[var(--ink-soft)] hover:text-[var(--em-red)] shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    {sess.preview && (
+                      <p className="mt-0.5 text-[11px] font-semibold text-[var(--ink-soft)] truncate">
+                        {sess.preview}
+                      </p>
+                    )}
+                    <div className="mt-1 flex items-center justify-between text-[10px] font-bold text-[var(--ink-muted)]">
+                      <span>{t('cmdBar.historyMsgCount', { count: sess.messageCount })}</span>
+                      <span>{formatSessionTime(sess.updatedAt)}</span>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>,
+          document.body,
+        )
+      : null;
+
+  if (mobileFullPage) {
+    const hasConversation =
+      osCommandState.messages.length > 0 ||
+      isRunning ||
+      Boolean(osCommandState.reply) ||
+      Boolean(osCommandState.error) ||
+      osCommandState.aborted;
+
+    return (
+      <section className="flex-1 min-h-0 flex flex-col ink-box fill-paper overflow-hidden min-w-0">
+        {/* Clean Mobile AI Header */}
+        <div className="shrink-0 border-b-2 border-[var(--ink)] fill-cream px-2.5 py-2 flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <PluginIcon kind="spark" className="w-7 h-7 shrink-0" />
+            <span className="text-sm font-black tracking-tight truncate">
+              {t('cmdBar.title')}
+            </span>
+            {isRunning && (
+              <span className="shrink-0 inline-flex items-center gap-1 rounded-md border-[1.5px] border-[var(--ink)] fill-lilac px-1.5 py-0.5 text-[10.5px] font-black font-mono">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                {osCommandState.reply
+                  ? t('cmdBar.writingElapsed', { sec: elapsedSec })
+                  : t('cmdBar.thinkingElapsed', { sec: elapsedSec })}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              ref={historyBtnRef}
+              type="button"
+              onClick={() => setHistoryOpen((v) => !v)}
+              title={t('cmdBar.historyTitle')}
+              className={`ink-btn px-2 py-1 text-[11px] min-h-[34px] ${
+                historyOpen ? 'fill-sky' : 'bg-[var(--bg-surface)]'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>{t('cmdBar.historyBtn')}</span>
+              {homeSessions.length > 0 && (
+                <span className="rounded-full border border-[var(--ink)] fill-cream px-1 text-[9.5px] font-black leading-tight">
+                  {homeSessions.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleStartFreshSession()}
+              title={t('cmdBar.newSessionTitle')}
+              className="ink-btn bg-[var(--bg-surface)] px-2 py-1 text-[11px] min-h-[34px]"
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5" />
+              <span>{t('cmdBar.newSessionBtn')}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={cycleEffort}
+              title={t('cmdBar.effortTitle', {
+                model: primaryModelName || t('cmdBar.modelUnset'),
+              })}
+              className={`ink-btn px-2 py-1 text-[11px] min-h-[34px] ${EFFORT_FILL[reasoningEffort]}`}
+            >
+              <Gauge className="w-3.5 h-3.5" />
+              <span>{t(EFFORT_LABEL_KEYS[reasoningEffort])}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Spacious Full-Height Conversation Body */}
+        <div className="flex-1 min-h-0 overflow-y-auto ink-scroll p-3 space-y-2.5 min-w-0">
+          {!hasConversation ? (
+            <div className="h-full min-h-[200px] flex flex-col items-center justify-center text-center gap-3 px-2 py-4">
+              <PluginIcon kind="spark" className="w-12 h-12" />
+              <div className="space-y-1 max-w-xs">
+                <h2 className="text-base font-black tracking-tight">
+                  {t('cmdBar.mobileEmptyTitle')}
+                </h2>
+                <p className="text-xs font-bold leading-relaxed text-[var(--ink-soft)]">
+                  {t('cmdBar.mobileEmptyHint')}
+                </p>
+              </div>
+              <div className="w-full max-w-sm flex flex-col gap-2 pt-1">
+                {STARTER_INTENT_KEYS.map((intent) => (
+                  <button
+                    key={intent.labelKey}
+                    type="button"
+                    onClick={() => {
+                      setInput(t(intent.promptKey));
+                      textareaRef.current?.focus();
+                    }}
+                    className="w-full min-h-[44px] rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-surface)] hover:bg-[var(--fill-sky)] px-3 py-2 text-left text-xs font-black shadow-[2px_2px_0_var(--shadow-ink)] transition-colors"
+                  >
+                    {t(intent.labelKey)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Persisted Multi-Turn Messages */}
+              {osCommandState.messages.map((msg) => (
+                <div
+                  key={msg.id}
+                  className={`min-w-0 rounded-xl border-2 border-[var(--ink)] px-3 py-2 shadow-[2px_2px_0_var(--shadow-ink)] ${
+                    msg.role === 'user' ? 'fill-cream ml-6' : 'bg-[var(--bg-surface)] mr-2'
+                  }`}
+                >
+                  <div className="mb-1 flex items-center justify-between gap-2 text-[10.5px] font-black text-[var(--ink-soft)]">
+                    <span>
+                      {msg.role === 'user' ? t('cmdBar.roleYou') : t('cmdBar.roleAi')}
+                    </span>
+                    <span>{formatSessionTime(msg.timestamp)}</span>
+                  </div>
+                  {msg.role === 'user' ? (
+                    <p className="text-[13.5px] font-extrabold whitespace-pre-wrap break-words leading-relaxed">
+                      {msg.content}
+                    </p>
+                  ) : (
+                    <SketchMarkdown content={msg.content} compact />
+                  )}
+                </div>
+              ))}
+
+              {/* Active Prompt Bubble (when running or before persisted sync) */}
+              {(isRunning ||
+                (osCommandState.messages.length === 0 && Boolean(osCommandState.prompt))) && (
+                <div className="rounded-xl border-2 border-[var(--ink)] fill-cream ml-6 px-3 py-2 shadow-[2px_2px_0_var(--shadow-ink)]">
+                  <div className="mb-1 text-[10.5px] font-black text-[var(--ink-soft)]">
+                    {t('cmdBar.roleYou')}
+                  </div>
+                  <p className="text-[13.5px] font-extrabold whitespace-pre-wrap break-words leading-relaxed">
+                    {osCommandState.prompt}
+                  </p>
+                </div>
+              )}
+
+              {/* Live Tool Activity Pills */}
+              {osCommandState.toolActivities.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {osCommandState.toolActivities.map((act) => (
+                    <span
+                      key={act.id}
+                      className={`inline-flex max-w-full items-center gap-1 rounded-lg border-[1.5px] border-[var(--ink)] px-2 py-0.5 text-[11px] font-black ${
+                        act.status === 'running'
+                          ? 'fill-cream'
+                          : act.status === 'ok'
+                            ? 'fill-mint'
+                            : 'fill-coral'
+                      }`}
+                    >
+                      {act.status === 'running' ? (
+                        <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                      ) : act.status === 'ok' ? (
+                        <CheckCircle2 className="w-3 h-3 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-3 h-3 shrink-0" />
+                      )}
+                      <span className="max-w-[240px] truncate">{act.summary}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {/* Created Targets Jump Buttons */}
+              {osCommandState.createdTargets.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {osCommandState.createdTargets.map((target, idx) => (
+                    <button
+                      key={`${target.kind}-${target.pluginId ?? ''}-${target.cardId ?? ''}-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        if (target.pluginId) {
+                          void openPlugin(target.pluginId, target.cardId);
+                        }
+                      }}
+                      className="ink-btn fill-cream px-2.5 py-1.5 text-xs"
+                    >
+                      <span>{t('cmdBar.openTarget', { label: target.label })}</span>
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Collapsible Live Thinking Stream */}
+              {osCommandState.reasoning.trim().length > 0 && (
+                <div className="rounded-xl border-[1.5px] border-dashed border-[var(--ink)] bg-[var(--bg-muted)] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUserToggledThinking(true);
+                      setThinkingExpanded((prev) => !prev);
+                    }}
+                    aria-expanded={thinkingExpanded}
+                    aria-label={t('cmdBar.thinkingToggleAria')}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-black text-[var(--ink)]"
+                  >
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <Brain className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
+                        {isRunning && !osCommandState.reply
+                          ? t('cmdBar.thinkingElapsed', { sec: elapsedSec })
+                          : t('cmdBar.thinkingStreamLabel')}
+                      </span>
+                    </span>
+                    {thinkingExpanded ? (
+                      <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                  </button>
+                  {thinkingExpanded && (
+                    <div
+                      ref={reasoningScrollRef}
+                      className="max-h-32 overflow-y-auto ink-scroll border-t border-dashed border-[var(--ink)]/50 px-2.5 py-2 text-[11.5px] leading-relaxed font-semibold text-[var(--ink-soft)] whitespace-pre-wrap break-words"
+                    >
+                      {osCommandState.reasoning}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Live Streaming / Error / Stopped Reply */}
+              {osCommandState.error ? (
+                <div className="rounded-xl border-2 border-[var(--ink)] fill-coral px-3 py-2 text-xs font-black">
+                  {osCommandState.error}
+                </div>
+              ) : isRunning || osCommandState.messages.length === 0 ? (
+                <div className="min-w-0 rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-surface)] mr-2 px-3 py-2.5 shadow-[2px_2px_0_var(--shadow-ink)]">
+                  {osCommandState.reply ? (
+                    <SketchMarkdown content={osCommandState.reply} compact />
+                  ) : isRunning ? (
+                    <span className="text-xs font-bold text-[var(--ink-muted)]">
+                      {osCommandState.reasoning
+                        ? t('cmdBar.thinkingWaitReply', { sec: elapsedSec })
+                        : t('cmdBar.processingElapsed', { sec: elapsedSec })}
+                    </span>
+                  ) : (
+                    <span className="text-xs font-bold text-[var(--ink-soft)]">
+                      {t('cmdBar.stoppedNoOutput')}
+                    </span>
+                  )}
+                </div>
+              ) : null}
+            </>
+          )}
+        </div>
+
+        {/* Comfortable Mobile Bottom Composer */}
+        <div className="shrink-0 border-t-2 border-[var(--ink)] fill-cream p-2.5 space-y-2">
+          <textarea
+            ref={textareaRef}
+            rows={2}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            onCompositionStart={() => setIsComposing(true)}
+            onCompositionEnd={() => setIsComposing(false)}
+            placeholder={
+              isRunning
+                ? t('cmdBar.placeholderRunning')
+                : t('cmdBar.placeholderIdle')
+            }
+            className="ink-input w-full min-w-0 resize-none px-3 py-2 text-[15px] leading-snug max-h-28 ink-scroll"
+          />
+          <div className="flex items-center justify-end gap-2">
+            {isRunning && (
+              <button
+                type="button"
+                onClick={handleStopCommand}
+                className="ink-btn fill-coral px-3 py-2 text-xs min-h-[40px]"
+                title={t('cmdBar.stopTitle')}
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                <span>{t('cmdBar.stopBtn')}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!hasDraft}
+              onClick={() => void handleExecute()}
+              className={`ink-btn px-4 py-2 text-xs min-h-[40px] ${
+                isRunning ? 'fill-coral' : 'fill-sky'
+              }`}
+            >
+              {isRunning ? (
+                <>
+                  <CornerDownLeft className="w-3.5 h-3.5" />
+                  <span>{t('cmdBar.steerBtn')}</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>{t('cmdBar.runBtn')}</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {historyPortal}
+      </section>
+    );
+  }
 
   return (
     <section className="shrink-0 flex flex-col gap-2">
@@ -701,109 +1138,7 @@ export function OSHarnessBar() {
       </AnimatePresence>
 
       {/* Viewport-Clamped Multi-Session History Popover (Portal -> never clips edges) */}
-      {historyOpen &&
-        popoverCoords &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            ref={historyPopoverRef}
-            style={{
-              position: 'fixed',
-              top: popoverCoords.top,
-              left: popoverCoords.left,
-              width: popoverCoords.width,
-            }}
-            className="z-[80] ink-box overflow-hidden flex flex-col max-h-[340px]"
-          >
-            <div className="flex items-center justify-between gap-2 border-b-2 border-[var(--ink)] bg-[var(--bg-muted)] px-3 py-2 shrink-0">
-              <span className="text-xs font-black flex items-center gap-1.5">
-                <History className="w-3.5 h-3.5" />
-                <span>{t('cmdBar.historyPopoverTitle')}</span>
-              </span>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => void handleStartFreshSession()}
-                  className="ink-btn fill-cream px-2 py-0.5 text-[10.5px]"
-                >
-                  <MessageSquarePlus className="w-3 h-3" />
-                  <span>{t('cmdBar.newSessionBtn')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setHistoryOpen(false)}
-                  aria-label={t('common.close')}
-                  className="ink-btn p-1"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </div>
-            </div>
-
-            <div className="flex-1 min-h-0 overflow-y-auto ink-scroll p-2 space-y-1.5 bg-[var(--bg-paper)]">
-              {homeSessions.length === 0 ? (
-                <p className="py-6 text-center text-xs font-bold text-[var(--ink-muted)]">
-                  {t('cmdBar.historyEmpty')}
-                </p>
-              ) : (
-                homeSessions.map((sess) => (
-                  <div
-                    key={sess.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => void handleResumeHomeSession(sess.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        void handleResumeHomeSession(sess.id);
-                      }
-                    }}
-                    className={`rounded-xl border-[1.5px] border-[var(--ink)] px-2.5 py-2 transition-colors cursor-pointer ${
-                      sess.active
-                        ? 'fill-cream shadow-[2px_2px_0_var(--shadow-ink)]'
-                        : 'bg-[var(--bg-surface)] hover:bg-[var(--fill-sky)]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        {sess.active && (
-                          <span className="shrink-0 rounded border border-[var(--ink)] fill-mint px-1 py-0 text-[9.5px] font-black">
-                            {t('cmdBar.historyActiveBadge')}
-                          </span>
-                        )}
-                        <span className="text-xs font-black truncate">
-                          {sess.title || t('cmdBar.historyUntitled')}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void deleteSession(OS_HOME_CHAT_SCOPE, sess.id);
-                        }}
-                        title={t('cmdBar.historyDeleteTitle')}
-                        aria-label={t('cmdBar.historyDeleteTitle')}
-                        className="p-0.5 rounded text-[var(--ink-soft)] hover:text-[var(--em-red)] shrink-0"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    {sess.preview && (
-                      <p className="mt-0.5 text-[11px] font-semibold text-[var(--ink-soft)] truncate">
-                        {sess.preview}
-                      </p>
-                    )}
-                    <div className="mt-1 flex items-center justify-between text-[10px] font-bold text-[var(--ink-muted)]">
-                      <span>{t('cmdBar.historyMsgCount', { count: sess.messageCount })}</span>
-                      <span>{formatSessionTime(sess.updatedAt)}</span>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>,
-          document.body,
-        )}
+      {historyPortal}
     </section>
   );
 }

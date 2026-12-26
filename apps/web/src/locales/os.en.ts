@@ -217,6 +217,11 @@ export const osEn: OsMessages = {
   'home.connectPc.connectingBtn': 'Connecting...',
   'home.connectPc.openSettingsBtn': 'Sync Settings',
   'home.connectPc.invalidUrl': 'Please enter a valid URL starting with http:// or https://',
+  'home.mobileTab.libraries': 'Libraries',
+  'home.mobileTab.ai': 'AI',
+  'home.mobileTab.plans': 'Plan',
+  'home.mobileTab.stickies': 'Notes',
+  'home.mobileNavAria': 'Home navigation tabs',
   'home.sendStickyPrompt':
     'Turn my sticky note "{title}" into actionable study material: {body}. Create a library, study card, interactive HTML widget, or study plan as appropriate, and call update_sticky_note to link this sticky (id: {id}) to the newly created target.',
 
@@ -268,6 +273,8 @@ export const osEn: OsMessages = {
   'cmdBar.roleYou': 'You',
   'cmdBar.roleAi': 'AI',
   'cmdBar.sessionTurnsCount': '{count} messages',
+  'cmdBar.mobileEmptyTitle': 'Ask AI to build, organize, or plan',
+  'cmdBar.mobileEmptyHint': 'Create libraries, build study cards, plan tasks, or turn notes into labs',
   'cmdBar.starter1.label': 'Turn a note into an interactive card',
   'cmdBar.starter1.prompt':
     'Inspect my sticky notes, pick a topic suited for hands-on practice, create an interactive HTML widget card for it, and link the sticky note to the new card.',
@@ -710,4 +717,8 @@ export const osEn: OsMessages = {
   'store.skill.resume.desc': 'Browse and switch back to previous chat sessions',
   'store.skill.clear.name': 'Clear Chat',
   'store.skill.clear.desc': 'Clear the current card’s chat history and start fresh',
+
+  // Desktop right-click context menu actions
+  'contextMenu.askAiFollowup': 'Please explain this excerpt in context.',
+  'contextMenu.stickyFallbackTitle': 'Excerpt Note',
 };

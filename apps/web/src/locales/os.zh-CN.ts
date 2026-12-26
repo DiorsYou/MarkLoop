@@ -212,6 +212,11 @@ export const osZhCN = {
   'home.connectPc.connectingBtn': '连接中...',
   'home.connectPc.openSettingsBtn': '打开连接设置',
   'home.connectPc.invalidUrl': '请输入以 http:// 或 https:// 开头的完整地址',
+  'home.mobileTab.libraries': '书架',
+  'home.mobileTab.ai': 'AI 助手',
+  'home.mobileTab.plans': '计划',
+  'home.mobileTab.stickies': '便签',
+  'home.mobileNavAria': '首页分页导航',
   'home.sendStickyPrompt':
     '请把我的便签《{title}》落地整理：{body}。你可以根据内容选择新建知识库、精读卡片、互动 HTML 小工具或学习计划，并调用 update_sticky_note 把这张便签（id: {id}）挂接到新生成的入口上。',
 
@@ -262,6 +267,8 @@ export const osZhCN = {
   'cmdBar.roleYou': '你',
   'cmdBar.roleAi': 'AI',
   'cmdBar.sessionTurnsCount': '共 {count} 条消息',
+  'cmdBar.mobileEmptyTitle': '直接告诉我你想学什么或整理什么',
+  'cmdBar.mobileEmptyHint': '支持新建知识库、拆卡片、整理计划或把便签做成互动实验卡',
   'cmdBar.starter1.label': '把便签做成互动小工具',
   'cmdBar.starter1.prompt':
     '请查看我桌面的便签内容，选一条适合动手练习的主题，帮我生成一张互动 HTML 小工具卡片，并把对应便签挂接到这个新入口上。',
@@ -684,6 +691,10 @@ export const osZhCN = {
   'store.skill.resume.desc': '查看并切换回到之前的对话记录，不丢失上下文',
   'store.skill.clear.name': '清空本卡对话',
   'store.skill.clear.desc': '立即清空当前卡片的对话历史，开启全新一轮讨论',
+
+  // Desktop right-click context menu actions
+  'contextMenu.askAiFollowup': '请结合当前内容帮我解释这段内容。',
+  'contextMenu.stickyFallbackTitle': '摘录便签',
 } as const;
 
 export type OsMessages = { [K in keyof typeof osZhCN]: string };

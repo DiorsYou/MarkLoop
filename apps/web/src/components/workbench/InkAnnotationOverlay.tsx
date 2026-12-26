@@ -1584,11 +1584,15 @@ export function InkAnnotationOverlay({
     }));
   }, [draftStroke, showInk, strokes, surfaceSize.h, surfaceSize.w]);
 
+  const hasCustomMinHeight = /\bmin-h-/.test(className);
+
   return (
     <div
       ref={rootRef}
       onPointerDownCapture={handleRootPointerDownCapture}
-      className={`relative flex-1 min-h-full ${className}`}
+      className={`relative w-full min-w-0 flex-1 ${
+        hasCustomMinHeight ? '' : 'min-h-full'
+      } ${className}`}
     >
       {/* Single 4-Edge Magnetic Ink Dock (skipped when parent renders ONE shared dock) */}
       {!hideDock && (

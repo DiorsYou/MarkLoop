@@ -125,6 +125,8 @@ export const workbenchEn: WorkbenchMessages = {
   'workbench.backDesktopAria': 'Back to desktop',
   'workbench.mobileWall': 'Cards',
   'workbench.mobileStudy': 'Study',
+  'workbench.mobileStudyShort': 'Study',
+  'workbench.mobileAgent': 'AI Tutor',
   'workbench.mobileEmptyStudy': 'No active study card',
   'workbench.mobileGoWall': 'Go to Cards',
   'workbench.mobileComparing': 'Comparing with "{title}"',
