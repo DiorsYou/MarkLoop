@@ -47,10 +47,9 @@
   - 内置完全离线的本地 PDF 精读视图，支持高分屏按需懒加载、目录大纲跳转、文本划重点，以及随缩放对齐的逐页笔迹。
   - 也附带了实验性的本地视频与桌面窗口伴看截帧记笔记功能（支持暂停圈画当前帧与逐帧删除，仍在持续打磨中）。
 
-- **桌面端与移动端多端同步**
-  - **Windows 独立桌面端**：支持绿色便携模式（数据与缓存全部存放在程序旁 `MarkLoopData`，零 C 盘写入）、系统托盘与自选关闭行为（每次询问 / 隐藏到托盘 / 直接退出）、始终置顶的桌面悬浮便签、外出访问密码复制即自动隐藏保护，以及贴合场景的原生右键菜单（输入框标准剪切/复制/粘贴，学习阅读区选中文本可一键「引用并提问 AI」或「存为便签」）。
-  - **分页布局的 Android `.apk`**：针对手机窄屏做了底部标签分页与零横向溢出排版（首页 4 页、工作台 3 页，对话框不再拥挤），支持离线缓存与多端增量同步（电脑与移动端同时离线圈画后，联网时笔迹会自动合并而非互相覆盖）。
-  - 任何手机或平板浏览器也可以直接访问电脑的局域网扫码地址或个人外网 HTTPS 地址（支持添加到主屏幕打开）。
+- **Windows 桌面端为主力，移动端同步处于早期实验阶段**
+  - **Windows 独立桌面端（主力推荐）**：日常重点打磨的核心体验。支持绿色便携模式（数据与缓存全部存放在程序旁 `MarkLoopData`，零 C 盘写入）、系统托盘与自选关闭行为（每次询问 / 隐藏到托盘 / 直接退出）、始终置顶的桌面悬浮便签、外出访问密码复制即自动隐藏保护，以及贴合场景的原生右键菜单（输入框标准剪切/复制/粘贴，学习阅读区选中文本可一键「引用并提问 AI」或「存为便签」）。
+  - **Android `.apk` 与移动端同步（早期实验预览）**：针对手机窄屏做了底部标签分页排版（首页 4 页、工作台 3 页）并接入了离线缓存与增量笔迹合并，但**目前尚未经过大量真机日常实战，仍处于早期实验阶段并持续打磨中**；你也可以直接用手机或平板浏览器访问电脑局域网扫码地址或个人外网 HTTPS 地址尝鲜体验。
 
 ## 目录结构
 
@@ -119,9 +118,9 @@ npm run desktop:install  # 打包并安装到 %LOCALAPPDATA%\Programs\MarkLoop\
 node apps/desktop/scripts/install-local.mjs --dir D:\MarkLoop --portable
 ```
 
-### 6. 成品安装包下载（Windows / Android）与移动访问
-- **Windows 与 Android 直接下载**：在 [GitHub Releases](https://github.com/DiorsYou/MarkLoop/releases) 页面直接下载 Windows 安装版（`MarkLoop-Windows-Setup.exe`）、绿色便携版（`MarkLoop-Windows-Portable.zip`，解压即用且已内置 `portable.flag` 零 C 盘写入）或 Android 客户端（`MarkLoop-Android.apk`）。安卓端安装后，在「设置 → 同步与远程访问」填写电脑局域网地址或个人外网 HTTPS 地址即可同步。
-- **手机 / 平板浏览器直接访问**：同局域网扫码或打开个人外网 HTTPS 地址即可在浏览器中使用，也支持添加到主屏幕以独立窗口打开。
+### 6. 成品安装包下载（Windows 推荐 / Android 实验版）
+- **Windows 桌面端（主力推荐）**：在 [GitHub Releases](https://github.com/DiorsYou/MarkLoop/releases) 页面直接下载 Windows 安装版（`MarkLoop-Windows-Setup.exe`）或绿色便携版（`MarkLoop-Windows-Portable.zip`，解压即用且已内置 `portable.flag` 零 C 盘写入）。
+- **Android 客户端（早期实验测试版，调试签名）**：同一 Releases 页面也提供 `MarkLoop-Android.apk` 供尝鲜测试；安装后在「设置 → 同步与远程访问」填写电脑局域网地址或个人外网 HTTPS 地址即可尝试连接同步（手机/平板浏览器亦可直接访问同一地址）。
 
 ## 自定义快捷命令（`vault/skills/*.md`）
 

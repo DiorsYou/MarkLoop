@@ -47,10 +47,9 @@ One local desk for everything you want to learn — ask AI to organize new topic
   - Built-in offline PDF reader with lazy high-DPI page rendering, table of contents navigation, selectable text, and zoom-locked per-page ink annotations.
   - Also includes an experimental local video / course-window frame-note companion (with paused-frame circling and per-frame deletion, still being refined).
 
-- **Windows Desktop, Paginated Android App & Mobile Browser Sync**
-  - **Windows Desktop App**: portable mode (keeps all data & cache beside the `.exe` in `MarkLoopData`, zero `AppData` writes), system tray with configurable close behavior (`Ask` / `Hide to Tray` / `Quit`), always-on-top floating sticky notes, auto-hiding one-time remote passwords, and a context-aware native right-click menu (standard cut/copy/paste in inputs; study-area selections add **Quote & Ask AI** and **Save as Sticky Note**).
-  - **Paginated Android `.apk`**: designed for phone screens with clean bottom-tab pagination (4 tabs on Home, 3 tabs in Workbench, roomy full-height AI chat, zero horizontal overflow), offline cache, and conflict-safe multi-device sync that merges simultaneous PC and mobile ink strokes cleanly instead of overwriting them.
-  - Any phone or tablet browser can also open your PC's LAN QR link or personal remote HTTPS URL directly (with Add to Home Screen support).
+- **Windows Desktop First, Experimental Mobile Sync Preview**
+  - **Windows Desktop App (Primary)**: the core, daily-driven experience. Includes portable mode (keeps all data & cache beside the `.exe` in `MarkLoopData`, zero `AppData` writes), system tray with configurable close behavior (`Ask` / `Hide to Tray` / `Quit`), always-on-top floating sticky notes, auto-hiding one-time remote passwords, and a context-aware native right-click menu (standard cut/copy/paste in inputs; study-area selections add **Quote & Ask AI** and **Save as Sticky Note**).
+  - **Android `.apk` & Mobile Browser Sync (Early Experimental Preview)**: includes phone bottom-tab pagination (4 tabs on Home, 3 tabs in Workbench), offline caching, and incremental stroke-merging sync, but is **still an early experimental preview not yet heavily battle-tested on real daily devices** and continues to be refined. Any phone or tablet browser can also open your PC's LAN QR link or personal remote HTTPS URL directly to try it out.
 
 ## Project Structure
 
@@ -119,9 +118,9 @@ For portable mode on any drive (storing all cache and vault data inside `<dir>\M
 node apps/desktop/scripts/install-local.mjs --dir D:\MarkLoop --portable
 ```
 
-### 6. Prebuilt Downloads (Windows & Android) & Mobile Access
-- **Windows & Android Downloads**: Download **`MarkLoop-Windows-Setup.exe`** (installer), **`MarkLoop-Windows-Portable.zip`** (unzip-and-run portable edition with `portable.flag` enabled), or **`MarkLoop-Android.apk`** directly from [GitHub Releases](https://github.com/DiorsYou/MarkLoop/releases). On Android, open **Settings → Sync & Remote Access** and enter your PC's LAN or remote HTTPS address to sync.
-- **Phone / Tablet Browser Access**: Open your PC's LAN QR link or personal remote HTTPS URL directly in any mobile browser (also supports Add to Home Screen).
+### 6. Prebuilt Downloads (Windows Primary / Experimental Android Preview)
+- **Windows Desktop (Recommended Primary)**: Download **`MarkLoop-Windows-Setup.exe`** (installer) or **`MarkLoop-Windows-Portable.zip`** (unzip-and-run portable edition with `portable.flag` enabled) directly from [GitHub Releases](https://github.com/DiorsYou/MarkLoop/releases).
+- **Android APK (Early Experimental Preview, Debug-Signed)**: `MarkLoop-Android.apk` is also available on Releases for early testing; after installing, open **Settings → Sync & Remote Access** and enter your PC's LAN or remote HTTPS address to try syncing (mobile/tablet browsers can also open the same URL directly).
 
 ## Custom Slash Commands (`vault/skills/*.md`)
 
