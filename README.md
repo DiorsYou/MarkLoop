@@ -12,7 +12,7 @@ One local desk for everything you want to learn — ask AI to organize new topic
 
 ---
 
-**MarkLoop (圈圈划划)** is an open-source, local-first learning workspace and desktop app with built-in Chinese / English (`中文` / `EN`) switching. Your libraries, cards, local file indexes, ink notes, chat histories, plans, and sticky notes stay on your own disk. Without an API key, it works cleanly offline as a personal study notebook and PDF reader; connect any model API you prefer (BYOK), and you can ask AI to organize new topics straight into your library and answer questions whenever you get stuck.
+**MarkLoop (圈圈划划)** is an open-source, local-first learning workspace and desktop app with built-in Chinese / English (`中文` / `EN`) switching. Your libraries, cards, local file indexes, ink notes, chat histories, plans, and sticky notes stay on your own disk. Without an API key, it works cleanly offline as a personal study notebook and PDF reader; connect any model API you prefer (BYOK), and it becomes a controllable study Harness that organizes new topics into your library, answers questions when you get stuck, and grows new interactive cards and reusable tools as you need them.
 
 ## Screenshots
 
@@ -35,8 +35,12 @@ One local desk for everything you want to learn — ask AI to organize new topic
 - **Sketch as You Read, Ask AI When Stuck**
   - Annotate directly on Markdown cards, local PDF pages, or interactive cards with a collapsible **4-edge magnetic ink dock** (snap to left/right/top/bottom; cursor and pen modes are decoupled so collapsing the dock keeps your pen ready; includes pencil, gel pen, highlighter, basic shapes, and a whole-stroke eraser).
   - Highlight text in 4 colors (**highlight / underline / wavy**) with inline margin notes from a floating selection bubble that hides as soon as selection clears.
-  - **No manual screenshotting**: your AI tutor automatically perceives what you circled, underlined, and noted on the active card. Both card chats and the Home Command Bar keep **multi-session history & `/resume`** (`/clear` archives the old chat instead of deleting it), with a live thinking stream, `Esc` stop, `Enter` mid-stream steer, and `Ctrl+Enter` queue.
-  - **12 built-in `/` commands** (`/card`, `/lab`, `/plan`, `/sticky`, `/quiz`, `/feynman`, `/compare`, `/deep`, `/review`, `/resume`, `/compact`, `/clear`), including `/lab` for offline hand-drawn interactive study labs (simulators, SVG/Canvas visualizers, debuggers, trackers) with live patching and 1-click revision rollback—plus custom `vault/skills/*.md` commands, HTTP/stdio MCP servers, approval-gated Python tools ([`examples/tools/paper_search.py`](./examples/tools/paper_search.py)), and 1-click live model discovery across DeepSeek, OpenAI, Claude, Gemini, Ollama, and OpenAI-compatible endpoints.
+  - **No manual screenshotting**: your AI tutor automatically perceives what you circled, underlined, and noted on the active card. Both card chats and the Home Command Bar keep **multi-session history & `/resume`** (`/clear` archives the old chat instead of deleting it), with a live thinking stream, `Esc` stop, `Enter` mid-stream steer, `Ctrl+Enter` queue, and 1-click live model discovery across DeepSeek, OpenAI, Claude, Gemini, Ollama, and OpenAI-compatible endpoints.
+
+- **Built as an Extensible Harness: AI That Builds Its Own Tools & Study Plugins**
+  - **Self-authored reusable tools (approval-gated)**: When built-in capabilities aren't enough (e.g. multi-source paper lookup, custom data parsing, or domain utilities), ask AI to draft a standalone Python tool; once you review the source and approve it, the tool lives in `vault/tools/` for reuse (guarded by static safety checks and env-stripped execution; see [`examples/tools/paper_search.py`](./examples/tools/paper_search.py)), and results can be saved straight into your reference library with automatic indexing.
+  - **On-demand workspaces & `/lab` interactive cards**: Ask AI to organize a new subject into a workspace or type `/lab` to craft offline sketch-style interactive labs (simulators, SVG/Canvas visualizers, debuggers, trackers) with live patching and 1-click revision rollback.
+  - **Open extension & full visibility (Skills / MCP / X-Ray)**: Includes **12 built-in `/` commands** (`/card`, `/lab`, `/plan`, `/sticky`, `/quiz`, `/feynman`, `/compare`, `/deep`, `/review`, `/resume`, `/compact`, `/clear`), custom Markdown commands in `vault/skills/*.md`, external HTTP/stdio MCP servers, and an **X-Ray** inspector showing live tool calls, arguments, and context budget usage.
 
 - **Local Library Mounting & Offline PDF Reading**
   - Link local files or whole directories (`PDF`, `EPUB`, `DOCX`, `XLSX`, `CSV`, `Markdown`, `SRT`, images, audio, and video) **without copying files**, import webpages / `llms.txt` / GitHub repos as offline Markdown snapshots, and search across enabled sources with inline citations.
@@ -130,7 +134,7 @@ Summarize the 3 most common edge-case pitfalls from the current card and my high
 
 ## About This Project
 
-MarkLoop started from a simple everyday goal: keeping everything you want to learn in one local place instead of bouncing between readers, note apps, and chat tabs. When something new catches your interest, you can ask AI to organize it into your library, study along, and ask whenever you get stuck—or skip AI completely and just use it offline as a clean local study notebook. It is a living desk built side-by-side by a human and **Gemini Neon**, continuously evolving as we study with it—MIT open-source and ready for you to adapt to your own workflow.
+MarkLoop started from a simple everyday goal: keeping everything you want to learn in one local place instead of bouncing between readers, note apps, and chat tabs. When something new catches your interest, you can treat it as a controllable study Harness—asking AI to organize topics into your library, grow new interactive cards and reusable tools as needed, and help whenever you get stuck—or skip AI completely and just use it offline as a clean local study notebook. It is a living desk built side-by-side by a human and **Gemini Neon**, continuously evolving as we study with it—MIT open-source and ready for you to adapt to your own workflow.
 
 ## License
 
