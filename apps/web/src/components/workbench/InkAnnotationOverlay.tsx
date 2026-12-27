@@ -8,6 +8,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
+import { createPortal } from 'react-dom';
 import type { InkAnchorKind, InkStroke, InkToolKind } from '@learning-os/shared';
 import {
   ArrowUpRight,
@@ -34,12 +35,17 @@ import {
 } from 'lucide-react';
 import { fetchAnnotationDoc, saveAnnotationDoc } from '../../lib/api';
 import {
+  ERASER_RADIUS_PX,
+  ERASER_SIZE_PRESETS,
   INK_COLORS,
   INK_WIDTHS,
   captureAnnotatedRegionDataUrl,
+  eraseStrokesPrecision,
+  eraseStrokesWhole,
   extractInkRegionContext,
-  hitTestStroke,
   renderStrokeToSvg,
+  type EraserMode,
+  type EraserSizePreset,
 } from '../../lib/inkEngine';
 import { useOSStore } from '../../store/useOSStore';
 import { useWorkbenchI18n, type WorkbenchMessageKey } from './workbenchI18n';
@@ -47,9 +53,10 @@ import { useWorkbenchI18n, type WorkbenchMessageKey } from './workbenchI18n';
 export type InkDockSide = 'left' | 'right' | 'top' | 'bottom';
 export type ActiveInkTool = InkToolKind | 'eraser';
 export type ShapeToolKind = 'line' | 'arrow' | 'ellipse' | 'rect';
-type OpenFlyout = 'shapes' | 'style' | null;
+type OpenFlyout = 'shapes' | 'style' | 'eraser' | null;
 
 const DOCK_STORAGE_KEY = 'markloop-ink-dock-side';
+const ERASER_PREFS_STORAGE_KEY = 'markloop:ink-eraser-prefs-v1';
 const SAVE_DEBOUNCE_MS = 600;
 const MAX_HISTORY = 40;
 const SHAPE_TOOLS: ReadonlySet<InkToolKind> = new Set([
@@ -58,6 +65,63 @@ const SHAPE_TOOLS: ReadonlySet<InkToolKind> = new Set([
   'ellipse',
   'rect',
 ]);
+
+interface SharedEraserPrefs {
+  mode: EraserMode;
+  size: EraserSizePreset;
+  highlighterOnly: boolean;
+}
+
+const ERASER_SIZE_LABEL_KEYS: Record<EraserSizePreset, WorkbenchMessageKey> = {
+  sm: 'ink.eraser.sizeSm',
+  md: 'ink.eraser.sizeMd',
+  lg: 'ink.eraser.sizeLg',
+};
+
+const ERASER_DOT_PREVIEW_PX: Record<EraserSizePreset, number> = {
+  sm: 8,
+  md: 13,
+  lg: 18,
+};
+
+function readStoredEraserPrefs(): SharedEraserPrefs {
+  if (typeof window === 'undefined') {
+    return { mode: 'precision', size: 'md', highlighterOnly: false };
+  }
+  try {
+    const raw = window.localStorage.getItem(ERASER_PREFS_STORAGE_KEY);
+    if (!raw) return { mode: 'precision', size: 'md', highlighterOnly: false };
+    const parsed = JSON.parse(raw) as Partial<SharedEraserPrefs>;
+    const mode: EraserMode = parsed.mode === 'stroke' ? 'stroke' : 'precision';
+    const size: EraserSizePreset =
+      parsed.size === 'sm' || parsed.size === 'lg' ? parsed.size : 'md';
+    const highlighterOnly = Boolean(parsed.highlighterOnly);
+    return { mode, size, highlighterOnly };
+  } catch {
+    return { mode: 'precision', size: 'md', highlighterOnly: false };
+  }
+}
+
+let sharedEraserPrefsCache: SharedEraserPrefs = readStoredEraserPrefs();
+const eraserPrefListeners = new Set<(prefs: SharedEraserPrefs) => void>();
+
+function updateSharedEraserPrefs(patch: Partial<SharedEraserPrefs>): void {
+  const next: SharedEraserPrefs = {
+    ...sharedEraserPrefsCache,
+    ...patch,
+  };
+  sharedEraserPrefsCache = next;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(ERASER_PREFS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage write failures
+    }
+  }
+  for (const listener of eraserPrefListeners) {
+    listener(next);
+  }
+}
 
 const COLOR_LABEL_KEYS: Record<
   (typeof INK_COLORS)[number]['id'],
@@ -170,6 +234,12 @@ export interface InkToolSession {
   setActiveColor: (hex: string) => void;
   activeWidth: number;
   setActiveWidth: (width: number) => void;
+  eraserMode: EraserMode;
+  setEraserMode: (mode: EraserMode) => void;
+  eraserSize: EraserSizePreset;
+  setEraserSize: (size: EraserSizePreset) => void;
+  eraserHighlighterOnly: boolean;
+  setEraserHighlighterOnly: (only: boolean) => void;
   showInk: boolean;
   setShowInk: (show: boolean | ((v: boolean) => boolean)) => void;
   hasSeenStylus: boolean;
@@ -189,8 +259,32 @@ export function useInkToolSession(
   const [lastShapeTool, setLastShapeTool] = useState<ShapeToolKind>('arrow');
   const [activeColor, setActiveColor] = useState<string>(INK_COLORS[1].hex);
   const [activeWidth, setActiveWidth] = useState<number>(INK_WIDTHS[1].width);
+  const [eraserPrefs, setEraserPrefs] = useState<SharedEraserPrefs>(
+    () => sharedEraserPrefsCache
+  );
   const [showInk, setShowInk] = useState(true);
   const [hasSeenStylus, setHasSeenStylus] = useState(false);
+
+  useEffect(() => {
+    setEraserPrefs(sharedEraserPrefsCache);
+    const onUpdate = (next: SharedEraserPrefs) => setEraserPrefs(next);
+    eraserPrefListeners.add(onUpdate);
+    return () => {
+      eraserPrefListeners.delete(onUpdate);
+    };
+  }, []);
+
+  const setEraserMode = useCallback((mode: EraserMode) => {
+    updateSharedEraserPrefs({ mode });
+  }, []);
+
+  const setEraserSize = useCallback((size: EraserSizePreset) => {
+    updateSharedEraserPrefs({ size });
+  }, []);
+
+  const setEraserHighlighterOnly = useCallback((highlighterOnly: boolean) => {
+    updateSharedEraserPrefs({ highlighterOnly });
+  }, []);
 
   const isDrawMode =
     controlledDrawMode !== undefined ? controlledDrawMode : internalDrawMode;
@@ -235,6 +329,12 @@ export function useInkToolSession(
       setActiveColor,
       activeWidth,
       setActiveWidth,
+      eraserMode: eraserPrefs.mode,
+      setEraserMode,
+      eraserSize: eraserPrefs.size,
+      setEraserSize,
+      eraserHighlighterOnly: eraserPrefs.highlighterOnly,
+      setEraserHighlighterOnly,
       showInk,
       setShowInk,
       hasSeenStylus,
@@ -245,12 +345,18 @@ export function useInkToolSession(
       activeColor,
       activeTool,
       activeWidth,
+      eraserPrefs.highlighterOnly,
+      eraserPrefs.mode,
+      eraserPrefs.size,
       hasSeenStylus,
       isDockOpen,
       isDrawMode,
       lastShapeTool,
       markStylusSeen,
       setDrawMode,
+      setEraserHighlighterOnly,
+      setEraserMode,
+      setEraserSize,
       showInk,
     ]
   );
@@ -285,10 +391,18 @@ export function InkDockControl({
 }: InkDockControlProps) {
   const { t } = useWorkbenchI18n();
   const dockViewportRef = useRef<HTMLDivElement | null>(null);
+  const eraserTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const eraserPopoverRef = useRef<HTMLDivElement | null>(null);
   const confirmClearTimerRef = useRef<number | null>(null);
 
   const [dockSide, setDockSide] = useState<InkDockSide>(readStoredDockSide);
   const [openFlyout, setOpenFlyout] = useState<OpenFlyout>(null);
+  const [eraserPopoverPos, setEraserPopoverPos] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    placeAbove: boolean;
+  } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [dockDrag, setDockDrag] = useState<{
     dx: number;
@@ -309,10 +423,74 @@ export function InkDockControl({
     setActiveColor,
     activeWidth,
     setActiveWidth,
+    eraserMode,
+    setEraserMode,
+    eraserSize,
+    setEraserSize,
+    eraserHighlighterOnly,
+    setEraserHighlighterOnly,
     showInk,
     setShowInk,
     dockRootRef,
   } = session;
+
+  const updateEraserPopoverPosition = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const width = Math.min(252, window.innerWidth - 24);
+    const trigger = eraserTriggerRef.current;
+    if (trigger && trigger.getClientRects().length > 0) {
+      const rect = trigger.getBoundingClientRect();
+      if (dockSide === 'left') {
+        const left = Math.max(
+          12,
+          Math.min(rect.right + 10, window.innerWidth - width - 12)
+        );
+        const top = Math.max(
+          12,
+          Math.min(rect.top - 16, window.innerHeight - 210)
+        );
+        setEraserPopoverPos({ top, left, width, placeAbove: false });
+        return;
+      }
+      if (dockSide === 'right') {
+        const left = Math.max(
+          12,
+          Math.min(rect.left - width - 10, window.innerWidth - width - 12)
+        );
+        const top = Math.max(
+          12,
+          Math.min(rect.top - 16, window.innerHeight - 210)
+        );
+        setEraserPopoverPos({ top, left, width, placeAbove: false });
+        return;
+      }
+      const left = Math.max(
+        12,
+        Math.min(rect.left + rect.width / 2 - width / 2, window.innerWidth - width - 12)
+      );
+      const placeAbove =
+        dockSide === 'bottom' ||
+        (window.innerHeight - rect.bottom < 210 && rect.top > 210);
+      const top = placeAbove
+        ? Math.max(12, rect.top - 10)
+        : Math.min(window.innerHeight - 12, rect.bottom + 10);
+      setEraserPopoverPos({ top, left, width, placeAbove });
+      return;
+    }
+    const left = Math.max(12, Math.round((window.innerWidth - width) / 2));
+    setEraserPopoverPos({ top: 72, left, width, placeAbove: false });
+  }, [dockSide]);
+
+  useEffect(() => {
+    if (openFlyout !== 'eraser') return;
+    updateEraserPopoverPosition();
+    window.addEventListener('resize', updateEraserPopoverPosition);
+    window.addEventListener('scroll', updateEraserPopoverPosition, true);
+    return () => {
+      window.removeEventListener('resize', updateEraserPopoverPosition);
+      window.removeEventListener('scroll', updateEraserPopoverPosition, true);
+    };
+  }, [openFlyout, updateEraserPopoverPosition]);
 
   useEffect(() => {
     return () => {
@@ -335,17 +513,14 @@ export function InkDockControl({
     }
   }, [isDockOpen]);
 
-  // Close flyout on outside click
+  // Close flyout on outside click (respecting portal eraser popover)
   useEffect(() => {
     if (!openFlyout) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (
-        dockRootRef.current &&
-        e.target instanceof Node &&
-        !dockRootRef.current.contains(e.target)
-      ) {
-        setOpenFlyout(null);
-      }
+      if (!(e.target instanceof Node)) return;
+      if (dockRootRef.current?.contains(e.target)) return;
+      if (eraserPopoverRef.current?.contains(e.target)) return;
+      setOpenFlyout(null);
     };
     window.addEventListener('pointerdown', onPointerDown, true);
     return () => window.removeEventListener('pointerdown', onPointerDown, true);
@@ -801,12 +976,29 @@ export function InkDockControl({
               <ActiveShapeIcon className="w-3.5 h-3.5" />
             </button>
 
-            {/* Whole-Stroke Eraser */}
+            {/* GoodNotes-Style Dual-Mode & 3-Size Eraser */}
             <button
+              ref={eraserTriggerRef}
               type="button"
-              onClick={() => handleSelectTool('eraser')}
+              data-testid="ink-tool-eraser"
+              onClick={() => {
+                if (isDrawMode && activeTool === 'eraser') {
+                  if (openFlyout === 'eraser') {
+                    setOpenFlyout(null);
+                  } else {
+                    updateEraserPopoverPosition();
+                    setOpenFlyout('eraser');
+                  }
+                } else {
+                  setActiveTool('eraser');
+                  setDrawMode(true);
+                  updateEraserPopoverPosition();
+                  setOpenFlyout('eraser');
+                }
+              }}
               title={t('ink.tool.eraser')}
               aria-label={t('ink.tool.eraser')}
+              aria-expanded={openFlyout === 'eraser'}
               className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-all touch-none cursor-pointer shrink-0 ${
                 isDrawMode && activeTool === 'eraser'
                   ? 'border-current fill-coral shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
@@ -1011,6 +1203,134 @@ export function InkDockControl({
             )}
           </div>
         )}
+
+        {/* Viewport-Clamped GoodNotes Eraser Options Popover (Mode + 3 Sizes + Highlighter-Only) */}
+        {isDockOpen &&
+          openFlyout === 'eraser' &&
+          eraserPopoverPos &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div
+              ref={eraserPopoverRef}
+              data-testid="ink-eraser-options"
+              data-ink-overlay="true"
+              data-no-ai-context="true"
+              style={{
+                position: 'fixed',
+                top: eraserPopoverPos.top,
+                left: eraserPopoverPos.left,
+                width: eraserPopoverPos.width,
+                transform: eraserPopoverPos.placeAbove
+                  ? 'translateY(-100%)'
+                  : undefined,
+              }}
+              className="z-[85] rounded-xl border-2 border-current fill-paper shadow-[4px_4px_0_var(--shadow-ink)] p-2.5 space-y-2.5 select-none max-w-[calc(100vw-24px)]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-black inline-flex items-center gap-1">
+                  <Eraser className="w-3.5 h-3.5 shrink-0" />
+                  {t('ink.eraser.optionsTitle')}
+                </span>
+                <span className="px-1.5 py-0.5 rounded border border-current/45 fill-cream text-[9.5px] font-mono font-black">
+                  {ERASER_RADIUS_PX[eraserSize] * 2}px
+                </span>
+              </div>
+
+              {/* Dual-Mode Toggle: Precision vs Entire Stroke */}
+              <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg border-[1.5px] border-current bg-[var(--bg-muted)]">
+                <button
+                  type="button"
+                  data-testid="eraser-mode-precision"
+                  onClick={() => setEraserMode('precision')}
+                  title={t('ink.eraser.modePrecisionHint')}
+                  className={`px-2 py-1 rounded-md text-[11px] font-black transition-all cursor-pointer truncate ${
+                    eraserMode === 'precision'
+                      ? 'border border-current fill-coral shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                      : 'border border-transparent opacity-75 hover:opacity-100'
+                  }`}
+                >
+                  {t('ink.eraser.modePrecision')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="eraser-mode-stroke"
+                  onClick={() => setEraserMode('stroke')}
+                  title={t('ink.eraser.modeStrokeHint')}
+                  className={`px-2 py-1 rounded-md text-[11px] font-black transition-all cursor-pointer truncate ${
+                    eraserMode === 'stroke'
+                      ? 'border border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                      : 'border border-transparent opacity-75 hover:opacity-100'
+                  }`}
+                >
+                  {t('ink.eraser.modeStroke')}
+                </button>
+              </div>
+
+              {/* 3 Tactile Circular Size Dots (sm: 10px, md: 22px, lg: 40px) */}
+              <div className="space-y-1">
+                <div className="text-[10px] font-extrabold opacity-75">
+                  {t('ink.eraser.sizeLabel')}
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {ERASER_SIZE_PRESETS.map((preset) => {
+                    const active = eraserSize === preset.id;
+                    const dotPx = ERASER_DOT_PREVIEW_PX[preset.id];
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        data-testid={`eraser-size-${preset.id}`}
+                        onClick={() => setEraserSize(preset.id)}
+                        className={`min-h-[36px] px-1.5 py-1 rounded-lg border-[1.5px] inline-flex items-center justify-center gap-1.5 text-[11px] font-black transition-all cursor-pointer ${
+                          active
+                            ? 'border-current fill-sky shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                            : 'border-current/35 fill-paper hover:bg-[var(--bg-muted)]'
+                        }`}
+                      >
+                        <span
+                          className="rounded-full border-[1.5px] border-dashed border-current fill-coral inline-block shrink-0"
+                          style={{ width: dotPx, height: dotPx }}
+                        />
+                        <span>{t(ERASER_SIZE_LABEL_KEYS[preset.id])}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Highlighter-Only Toggle Switch */}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={eraserHighlighterOnly}
+                data-testid="eraser-highlighter-only"
+                onClick={() => setEraserHighlighterOnly(!eraserHighlighterOnly)}
+                title={t('ink.eraser.highlighterOnlyHint')}
+                className={`w-full px-2 py-1.5 rounded-lg border-[1.5px] flex items-center justify-between gap-2 text-[11px] font-black transition-all cursor-pointer ${
+                  eraserHighlighterOnly
+                    ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                    : 'border-current/40 fill-paper hover:bg-[var(--bg-muted)]'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                  <Highlighter className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    {t('ink.eraser.highlighterOnly')}
+                  </span>
+                </span>
+                <span
+                  className={`w-7 h-4 rounded-full border-[1.5px] border-current p-[1px] inline-flex items-center transition-colors shrink-0 ${
+                    eraserHighlighterOnly
+                      ? 'bg-[#15803D] justify-end'
+                      : 'bg-[var(--bg-muted)] justify-start'
+                  }`}
+                >
+                  <span className="w-2.5 h-2.5 rounded-full bg-white border border-current block" />
+                </span>
+              </button>
+            </div>,
+            document.body
+          )}
       </div>
     </div>
   );
@@ -1098,6 +1418,9 @@ export function InkAnnotationOverlay({
     activeTool,
     activeColor,
     activeWidth,
+    eraserMode,
+    eraserSize,
+    eraserHighlighterOnly,
     showInk,
     setShowInk,
     hasSeenStylus,
@@ -1109,6 +1432,9 @@ export function InkAnnotationOverlay({
   const [draftStroke, setDraftStroke] = useState<InkStroke | null>(null);
   const [undoStack, setUndoStack] = useState<InkStroke[][]>([]);
   const [redoStack, setRedoStack] = useState<InkStroke[][]>([]);
+  const [eraserCursor, setEraserCursor] = useState<{ x: number; y: number } | null>(
+    null
+  );
   const [surfaceSize, setSurfaceSize] = useState<{ w: number; h: number }>({
     w: 640,
     h: 480,
@@ -1121,9 +1447,17 @@ export function InkAnnotationOverlay({
   const activePointerIdRef = useRef<number | null>(null);
   const eraserSessionSnapshotRef = useRef<InkStroke[] | null>(null);
   const eraserDidEraseRef = useRef<boolean>(false);
+  const lastEraserPtRef = useRef<[number, number] | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const dirtyTargetKeyRef = useRef<string | null>(null);
   const fetchSeqRef = useRef<number>(0);
+
+  // Clear live eraser ring cursor when leaving eraser tool or draw mode
+  useEffect(() => {
+    if (!isDrawMode || activeTool !== 'eraser') {
+      setEraserCursor(null);
+    }
+  }, [activeTool, isDrawMode]);
 
   // Keep SVG coordinate dimensions & viewport height synced
   useEffect(() => {
@@ -1368,18 +1702,44 @@ export function InkAnnotationOverlay({
     []
   );
 
-  const eraseAtPoint = useCallback((nx: number, ny: number) => {
-    const current = strokesRef.current;
-    const next = current.filter((s) => !hitTestStroke(s, nx, ny, 0.025));
-    if (next.length !== current.length) {
-      if (!eraserSessionSnapshotRef.current) {
-        eraserSessionSnapshotRef.current = current;
+  const updateEraserCursorFromEvent = useCallback(
+    (ev: PointerEvent | ReactPointerEvent) => {
+      if (!isDrawMode || activeTool !== 'eraser') return;
+      const el = rootRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      setEraserCursor({
+        x: ev.clientX - rect.left,
+        y: ev.clientY - rect.top,
+      });
+    },
+    [activeTool, isDrawMode]
+  );
+
+  const applyEraseSegment = useCallback(
+    (prevPt: readonly [number, number], currPt: readonly [number, number]) => {
+      const current = strokesRef.current;
+      if (current.length === 0) return;
+      const w = rootRef.current?.clientWidth || surfaceSize.w;
+      const h = rootRef.current?.clientHeight || surfaceSize.h;
+      const radiusPx = ERASER_RADIUS_PX[eraserSize];
+      const opts = { highlighterOnly: eraserHighlighterOnly };
+      const res =
+        eraserMode === 'precision'
+          ? eraseStrokesPrecision(current, prevPt, currPt, radiusPx, w, h, opts)
+          : eraseStrokesWhole(current, prevPt, currPt, radiusPx, w, h, opts);
+      if (res.changed) {
+        if (!eraserSessionSnapshotRef.current) {
+          eraserSessionSnapshotRef.current = current;
+        }
+        eraserDidEraseRef.current = true;
+        strokesRef.current = res.strokes;
+        setStrokes(res.strokes);
       }
-      eraserDidEraseRef.current = true;
-      strokesRef.current = next;
-      setStrokes(next);
-    }
-  }, []);
+    },
+    [eraserHighlighterOnly, eraserMode, eraserSize, surfaceSize.h, surfaceSize.w]
+  );
 
   const beginStrokeFromPointer = useCallback(
     (e: ReactPointerEvent) => {
@@ -1400,7 +1760,10 @@ export function InkAnnotationOverlay({
       if (activeTool === 'eraser') {
         eraserSessionSnapshotRef.current = strokesRef.current;
         eraserDidEraseRef.current = false;
-        eraseAtPoint(pt[0], pt[1]);
+        const startPt: [number, number] = [pt[0], pt[1]];
+        lastEraserPtRef.current = startPt;
+        updateEraserCursorFromEvent(e);
+        applyEraseSegment(startPt, startPt);
         return;
       }
 
@@ -1428,12 +1791,13 @@ export function InkAnnotationOverlay({
       activeWidth,
       anchorKind,
       anchorTargetId,
-      eraseAtPoint,
+      applyEraseSegment,
       onPageActive,
       pageActionHandle,
       setShowInk,
       surfaceSize.w,
       toNormalizedPoint,
+      updateEraserCursorFromEvent,
     ]
   );
 
@@ -1487,6 +1851,9 @@ export function InkAnnotationOverlay({
 
   const handleSvgPointerMove = useCallback(
     (e: ReactPointerEvent<SVGSVGElement>) => {
+      if (isDrawMode && activeTool === 'eraser') {
+        updateEraserCursorFromEvent(e);
+      }
       if (activePointerIdRef.current !== e.pointerId) return;
       e.preventDefault();
 
@@ -1500,7 +1867,11 @@ export function InkAnnotationOverlay({
       if (activeTool === 'eraser') {
         for (const ev of events) {
           const pt = toNormalizedPoint(ev);
-          if (pt) eraseAtPoint(pt[0], pt[1]);
+          if (!pt) continue;
+          const nextPt: [number, number] = [pt[0], pt[1]];
+          const prevPt = lastEraserPtRef.current ?? nextPt;
+          applyEraseSegment(prevPt, nextPt);
+          lastEraserPtRef.current = nextPt;
         }
         return;
       }
@@ -1539,13 +1910,20 @@ export function InkAnnotationOverlay({
         setDraftStroke(updated);
       }
     },
-    [activeTool, eraseAtPoint, toNormalizedPoint]
+    [
+      activeTool,
+      applyEraseSegment,
+      isDrawMode,
+      toNormalizedPoint,
+      updateEraserCursorFromEvent,
+    ]
   );
 
   const finalizeActiveStroke = useCallback(
     (pointerId: number) => {
       if (activePointerIdRef.current !== pointerId) return;
       activePointerIdRef.current = null;
+      lastEraserPtRef.current = null;
       try {
         if (svgRef.current?.hasPointerCapture(pointerId)) {
           svgRef.current.releasePointerCapture(pointerId);
@@ -1620,10 +1998,19 @@ export function InkAnnotationOverlay({
         data-ink-overlay="true"
         viewBox={`0 0 ${surfaceSize.w} ${surfaceSize.h}`}
         preserveAspectRatio="none"
+        onPointerEnter={updateEraserCursorFromEvent}
         onPointerDown={handleSvgPointerDown}
         onPointerMove={handleSvgPointerMove}
         onPointerUp={(e) => finalizeActiveStroke(e.pointerId)}
-        onPointerCancel={(e) => finalizeActiveStroke(e.pointerId)}
+        onPointerLeave={() => {
+          if (activePointerIdRef.current === null) {
+            setEraserCursor(null);
+          }
+        }}
+        onPointerCancel={(e) => {
+          setEraserCursor(null);
+          finalizeActiveStroke(e.pointerId);
+        }}
         style={{
           touchAction: isDrawMode
             ? hasSeenStylus
@@ -1634,7 +2021,9 @@ export function InkAnnotationOverlay({
         className={`absolute inset-0 w-full h-full z-20 select-none ${
           isDrawMode
             ? activeTool === 'eraser'
-              ? 'pointer-events-auto cursor-cell'
+              ? eraserCursor
+                ? 'pointer-events-auto cursor-none'
+                : 'pointer-events-auto cursor-cell'
               : 'pointer-events-auto cursor-crosshair'
             : 'pointer-events-none'
         }`}
@@ -1654,6 +2043,32 @@ export function InkAnnotationOverlay({
           ) : null
         )}
       </svg>
+
+      {/* Live Translucent Circular Eraser Ring Cursor (Exact 2 * radiusPx Diameter) */}
+      {isDrawMode && activeTool === 'eraser' && eraserCursor && (() => {
+        const r = ERASER_RADIUS_PX[eraserSize];
+        const diameter = r * 2;
+        return (
+          <div
+            data-testid="ink-eraser-cursor"
+            data-ink-overlay="true"
+            aria-hidden="true"
+            style={{
+              width: diameter,
+              height: diameter,
+              transform: `translate3d(${eraserCursor.x - r}px, ${eraserCursor.y - r}px, 0)`,
+              backgroundColor: eraserHighlighterOnly
+                ? 'rgba(255, 231, 122, 0.28)'
+                : eraserMode === 'stroke'
+                  ? 'rgba(200, 40, 41, 0.16)'
+                  : 'rgba(252, 223, 216, 0.3)',
+            }}
+            className="pointer-events-none absolute top-0 left-0 z-30 rounded-full border-2 border-dashed border-[#1E1D1B] flex items-center justify-center"
+          >
+            <span className="w-1 h-1 rounded-full bg-[#1E1D1B]/75" />
+          </div>
+        );
+      })()}
     </div>
   );
 }

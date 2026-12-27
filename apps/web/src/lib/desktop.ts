@@ -5,6 +5,8 @@ import type {
   DesktopCaptureSource,
   DesktopCloseBehavior,
   DesktopContextActionPayload,
+  DesktopPetEvent,
+  DesktopPetPayload,
 } from '@learning-os/shared';
 import { getStoredLocale, tOs } from './i18nCore';
 
@@ -440,6 +442,94 @@ export function onDesktopContextAction(
         (raw.action === 'ask-ai' || raw.action === 'pin-sticky') &&
         typeof raw.text === 'string'
       ) {
+        handler(raw);
+      }
+    });
+    return typeof unsubscribe === 'function' ? unsubscribe : () => {};
+  } catch {
+    return () => {};
+  }
+}
+
+export async function openDesktopPet(
+  pet: DesktopPetPayload,
+): Promise<{ ok: boolean; open: boolean }> {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.openDesktopPet !== 'function') {
+    return { ok: false, open: false };
+  }
+  try {
+    const res = await bridge.openDesktopPet(pet);
+    return res && typeof res === 'object'
+      ? { ok: Boolean(res.ok), open: Boolean(res.open) }
+      : { ok: true, open: true };
+  } catch {
+    return { ok: false, open: false };
+  }
+}
+
+export async function updateDesktopPet(
+  pet: DesktopPetPayload,
+): Promise<{ ok: boolean; open: boolean }> {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.updateDesktopPet !== 'function') {
+    return { ok: false, open: false };
+  }
+  try {
+    const res = await bridge.updateDesktopPet(pet);
+    return res && typeof res === 'object'
+      ? { ok: Boolean(res.ok), open: Boolean(res.open) }
+      : { ok: true, open: true };
+  } catch {
+    return { ok: false, open: false };
+  }
+}
+
+export async function closeDesktopPet(): Promise<{ ok: boolean; open: boolean }> {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.closeDesktopPet !== 'function') {
+    return { ok: false, open: false };
+  }
+  try {
+    const res = await bridge.closeDesktopPet();
+    return res && typeof res === 'object'
+      ? { ok: Boolean(res.ok), open: Boolean(res.open) }
+      : { ok: true, open: false };
+  } catch {
+    return { ok: false, open: false };
+  }
+}
+
+export async function isDesktopPetOpen(): Promise<boolean> {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.isDesktopPetOpen !== 'function') {
+    return false;
+  }
+  try {
+    return Boolean(await bridge.isDesktopPetOpen());
+  } catch {
+    return false;
+  }
+}
+
+const VALID_PET_EVENT_TYPES = new Set<DesktopPetEvent['type']>([
+  'closed',
+  'focus_main',
+  'switch_mascot',
+  'open_stamps',
+  'poked',
+]);
+
+export function subscribeDesktopPetEvent(
+  handler: (event: DesktopPetEvent) => void,
+): () => void {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.onDesktopPetEvent !== 'function') {
+    return () => {};
+  }
+  try {
+    const unsubscribe = bridge.onDesktopPetEvent((raw) => {
+      if (raw && typeof raw === 'object' && VALID_PET_EVENT_TYPES.has(raw.type)) {
         handler(raw);
       }
     });

@@ -60,4 +60,22 @@ contextBridge.exposeInMainWorld('learningOSDesktop', {
       ipcRenderer.removeListener('desktop:context-action', listener);
     };
   },
+  openDesktopPet: (pet) => ipcRenderer.invoke('desktop:pet-open', pet),
+  updateDesktopPet: (pet) => ipcRenderer.invoke('desktop:pet-update-state', pet),
+  closeDesktopPet: () => ipcRenderer.invoke('desktop:pet-close-from-main'),
+  isDesktopPetOpen: () => ipcRenderer.invoke('desktop:pet-is-open'),
+  onDesktopPetEvent: (handler) => {
+    if (typeof handler !== 'function') return () => {};
+    const listener = (_event, payload) => {
+      try {
+        handler(payload);
+      } catch {
+        // Ignore renderer callback errors
+      }
+    };
+    ipcRenderer.on('desktop:pet-event', listener);
+    return () => {
+      ipcRenderer.removeListener('desktop:pet-event', listener);
+    };
+  },
 });

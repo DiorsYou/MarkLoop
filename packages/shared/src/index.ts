@@ -493,6 +493,24 @@ export interface DesktopContextActionPayload {
   text: string;
 }
 
+export interface DesktopPetPayload {
+  id: string;
+  name: string;
+  imageSrc: string;
+  accent?: AccentToken;
+  locale?: AppLocale;
+  quotes?: string[];
+  bubbleText?: string;
+  mood?: 'idle' | 'thinking' | 'celebrate' | 'encourage' | 'focus_done' | 'error';
+  focusTimerText?: string;
+  availableMascots?: Array<{ id: string; name: string }>;
+}
+
+export interface DesktopPetEvent {
+  type: 'closed' | 'focus_main' | 'switch_mascot' | 'open_stamps' | 'poked';
+  mascotId?: string;
+}
+
 export interface DesktopBridge {
   isDesktop: boolean;
   platform: string;
@@ -518,6 +536,11 @@ export interface DesktopBridge {
   }) => Promise<void>;
   onCloseBehaviorChanged?: (handler: (behavior: DesktopCloseBehavior) => void) => () => void;
   onContextAction?: (handler: (payload: DesktopContextActionPayload) => void) => () => void;
+  openDesktopPet?: (pet: DesktopPetPayload) => Promise<{ ok: boolean; open: boolean }>;
+  updateDesktopPet?: (pet: DesktopPetPayload) => Promise<{ ok: boolean; open: boolean }>;
+  closeDesktopPet?: () => Promise<{ ok: boolean; open: boolean }>;
+  isDesktopPetOpen?: () => Promise<boolean>;
+  onDesktopPetEvent?: (handler: (event: DesktopPetEvent) => void) => () => void;
 }
 
 export interface NetworkInfoResponse {

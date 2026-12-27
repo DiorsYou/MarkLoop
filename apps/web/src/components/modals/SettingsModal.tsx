@@ -208,10 +208,13 @@ export function SettingsModal() {
   const mascotEnabled = useOSStore((s) => s.mascotEnabled);
   const mascotId = useOSStore((s) => s.mascotId);
   const customMascot = useOSStore((s) => s.customMascot);
+  const desktopPetOpen = useOSStore((s) => s.desktopPetOpen);
   const studyStampStats = useOSStore((s) => s.studyStampStats);
   const setSettingsOpen = useOSStore((s) => s.setSettingsOpen);
   const setSettingsTab = useOSStore((s) => s.setSettingsTab);
   const setMascotEnabled = useOSStore((s) => s.setMascotEnabled);
+  const launchDesktopPet = useOSStore((s) => s.launchDesktopPet);
+  const dismissDesktopPet = useOSStore((s) => s.dismissDesktopPet);
   const setStampsOpen = useOSStore((s) => s.setStampsOpen);
   const saveSettings = useOSStore((s) => s.saveSettings);
   const updatePreferences = useOSStore((s) => s.updatePreferences);
@@ -1477,7 +1480,7 @@ export function SettingsModal() {
                             <img
                               src={activeMascotPreview.imageSrc}
                               alt={activeMascotPreview.name}
-                              className="h-9 w-9 rounded-xl border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] object-cover shrink-0"
+                              className="h-9 w-9 rounded-xl border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] object-contain p-0.5 shrink-0"
                             />
                             <div className="min-w-0">
                               <p className="text-[11.5px] font-black leading-tight truncate">
@@ -1489,6 +1492,31 @@ export function SettingsModal() {
                             </div>
                           </div>
                           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            {isDesktopApp() && (
+                              <button
+                                type="button"
+                                data-testid="settings-desktop-pet-toggle"
+                                onClick={() => {
+                                  if (desktopPetOpen && mascotEnabled) {
+                                    void dismissDesktopPet();
+                                  } else {
+                                    void launchDesktopPet();
+                                  }
+                                }}
+                                className={`ink-btn px-2.5 py-1 text-[11px] ${
+                                  desktopPetOpen && mascotEnabled
+                                    ? 'fill-sky'
+                                    : 'bg-[var(--bg-surface)]'
+                                }`}
+                              >
+                                <Monitor className="w-3.5 h-3.5" />
+                                <span>
+                                  {desktopPetOpen && mascotEnabled
+                                    ? t('fun.settings.desktopPetOn')
+                                    : t('fun.settings.desktopPetOff')}
+                                </span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               data-testid="settings-mascot-toggle"

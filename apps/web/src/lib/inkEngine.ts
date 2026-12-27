@@ -25,6 +25,35 @@ export const INK_WIDTHS: readonly InkWidthPreset[] = [
   { id: 'bold', width: 8 },
 ] as const;
 
+export type EraserMode = 'precision' | 'stroke';
+export type EraserSizePreset = 'sm' | 'md' | 'lg';
+
+export interface EraserSizeConfig {
+  id: EraserSizePreset;
+  radiusPx: number;
+}
+
+export const ERASER_SIZE_PRESETS: readonly EraserSizeConfig[] = [
+  { id: 'sm', radiusPx: 10 },
+  { id: 'md', radiusPx: 22 },
+  { id: 'lg', radiusPx: 40 },
+] as const;
+
+export const ERASER_RADIUS_PX: Record<EraserSizePreset, number> = {
+  sm: 10,
+  md: 22,
+  lg: 40,
+};
+
+export interface EraseStrokesOptions {
+  highlighterOnly?: boolean;
+}
+
+export interface EraseStrokesResult {
+  strokes: InkStroke[];
+  changed: boolean;
+}
+
 export interface RenderedStrokeSvg {
   d: string;
   fill?: string;
@@ -554,6 +583,483 @@ export function hitTestStroke(
     }
   }
   return false;
+}
+
+const SHAPE_STROKE_TOOLS: ReadonlySet<InkToolKind> = new Set([
+  'line',
+  'arrow',
+  'rect',
+  'ellipse',
+]);
+
+let splitStrokeSeq = 0;
+
+function createSplitStrokeId(): string {
+  splitStrokeSeq = (splitStrokeSeq + 1) % 1_000_000;
+  return `stk-${Date.now()}-${splitStrokeSeq.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function buildSweepCenters(
+  prevNormPt: readonly [number, number],
+  currNormPt: readonly [number, number],
+  radiusPx: number,
+  canvasW: number,
+  canvasH: number,
+): Array<{ cx: number; cy: number }> {
+  const x0 = clamp(prevNormPt[0], 0, 1) * canvasW;
+  const y0 = clamp(prevNormPt[1], 0, 1) * canvasH;
+  const x1 = clamp(currNormPt[0], 0, 1) * canvasW;
+  const y1 = clamp(currNormPt[1], 0, 1) * canvasH;
+  const sweepDist = Math.hypot(x1 - x0, y1 - y0);
+  if (sweepDist <= 1e-4) {
+    return [{ cx: x1, cy: y1 }];
+  }
+  const stepPx = Math.max(3, radiusPx * 0.45);
+  const steps = Math.max(1, Math.ceil(sweepDist / stepPx));
+  const out: Array<{ cx: number; cy: number }> = [];
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps;
+    out.push({ cx: x0 + (x1 - x0) * t, cy: y0 + (y1 - y0) * t });
+  }
+  return out;
+}
+
+function getStrokePixelBbox(pts: PixelPoint[]): {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+} {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const pt of pts) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+function polylinePixelLength(pts: PixelPoint[]): number {
+  let len = 0;
+  for (let i = 1; i < pts.length; i += 1) {
+    len += dist2D(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y);
+  }
+  return len;
+}
+
+function hitTestShapeInPixels(
+  tool: InkToolKind,
+  pts: PixelPoint[],
+  cx: number,
+  cy: number,
+  radiusPx: number,
+): boolean {
+  if (pts.length === 0) return false;
+  if (pts.length === 1) {
+    return dist2D(cx, cy, pts[0].x, pts[0].y) <= radiusPx;
+  }
+  const p0 = pts[0];
+  const p1 = pts[pts.length - 1];
+
+  if (tool === 'line' || tool === 'arrow') {
+    return pointToSegmentDistance(cx, cy, p0.x, p0.y, p1.x, p1.y) <= radiusPx;
+  }
+
+  if (tool === 'rect') {
+    const x0 = Math.min(p0.x, p1.x);
+    const y0 = Math.min(p0.y, p1.y);
+    const x1 = Math.max(p0.x, p1.x);
+    const y1 = Math.max(p0.y, p1.y);
+    return (
+      pointToSegmentDistance(cx, cy, x0, y0, x1, y0) <= radiusPx ||
+      pointToSegmentDistance(cx, cy, x1, y0, x1, y1) <= radiusPx ||
+      pointToSegmentDistance(cx, cy, x1, y1, x0, y1) <= radiusPx ||
+      pointToSegmentDistance(cx, cy, x0, y1, x0, y0) <= radiusPx
+    );
+  }
+
+  if (tool === 'ellipse') {
+    const ecx = (p0.x + p1.x) * 0.5;
+    const ecy = (p0.y + p1.y) * 0.5;
+    const rx = Math.abs(p1.x - p0.x) * 0.5;
+    const ry = Math.abs(p1.y - p0.y) * 0.5;
+    if (rx < 0.5 && ry < 0.5) {
+      return dist2D(cx, cy, ecx, ecy) <= radiusPx;
+    }
+    const steps = 32;
+    let prevX = ecx + rx;
+    let prevY = ecy;
+    for (let i = 1; i <= steps; i += 1) {
+      const theta = (i / steps) * Math.PI * 2;
+      const curX = ecx + Math.cos(theta) * rx;
+      const curY = ecy + Math.sin(theta) * ry;
+      if (pointToSegmentDistance(cx, cy, prevX, prevY, curX, curY) <= radiusPx) {
+        return true;
+      }
+      prevX = curX;
+      prevY = curY;
+    }
+    return false;
+  }
+
+  return false;
+}
+
+function interpPixelPoint(a: PixelPoint, b: PixelPoint, t: number): PixelPoint {
+  return {
+    x: a.x + (b.x - a.x) * t,
+    y: a.y + (b.y - a.y) * t,
+    pressure: clamp(a.pressure + (b.pressure - a.pressure) * t, 0.05, 1),
+  };
+}
+
+function appendUniquePixelPoint(list: PixelPoint[], pt: PixelPoint): void {
+  const prev = list[list.length - 1];
+  if (!prev || dist2D(prev.x, prev.y, pt.x, pt.y) > 1e-3) {
+    list.push(pt);
+  }
+}
+
+/**
+ * Analytical line-segment vs circle subtraction for a single freehand polyline.
+ * Returns surviving sub-polylines outside circle (cx, cy, r) plus whether anything was cut.
+ */
+function subtractCircleFromPolyline(
+  pts: PixelPoint[],
+  cx: number,
+  cy: number,
+  r: number,
+): { pieces: PixelPoint[][]; cut: boolean } {
+  if (pts.length === 0) return { pieces: [], cut: false };
+  if (pts.length === 1) {
+    if (dist2D(pts[0].x, pts[0].y, cx, cy) <= r) {
+      return { pieces: [], cut: true };
+    }
+    return { pieces: [pts], cut: false };
+  }
+
+  const rSq = r * r;
+  const pieces: PixelPoint[][] = [];
+  let current: PixelPoint[] = [];
+  let cut = false;
+
+  const flush = () => {
+    if (current.length >= 2) {
+      pieces.push(current);
+    }
+    current = [];
+  };
+
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const fx = a.x - cx;
+    const fy = a.y - cy;
+    const qa = dx * dx + dy * dy;
+
+    if (qa <= 1e-10) {
+      const inside = fx * fx + fy * fy <= rSq;
+      if (inside) {
+        cut = true;
+        flush();
+      } else {
+        appendUniquePixelPoint(current, a);
+      }
+      continue;
+    }
+
+    const qb = 2 * (fx * dx + fy * dy);
+    const qc = fx * fx + fy * fy - rSq;
+    const disc = qb * qb - 4 * qa * qc;
+
+    if (disc <= 0) {
+      // Line never enters the circle interior
+      appendUniquePixelPoint(current, a);
+      appendUniquePixelPoint(current, b);
+      continue;
+    }
+
+    const sqrtDisc = Math.sqrt(disc);
+    const t1 = (-qb - sqrtDisc) / (2 * qa);
+    const t2 = (-qb + sqrtDisc) / (2 * qa);
+
+    // No intersection with segment [0, 1]
+    if (t2 <= 0 || t1 >= 1) {
+      appendUniquePixelPoint(current, a);
+      appendUniquePixelPoint(current, b);
+      continue;
+    }
+
+    const eps = 1e-6;
+    cut = true;
+
+    if (t1 <= eps && t2 >= 1 - eps) {
+      // Entire segment lies inside the eraser circle
+      flush();
+    } else if (t1 > eps && t2 < 1 - eps) {
+      // Eraser cuts cleanly through the interior of this segment -> splits into 2 pieces
+      appendUniquePixelPoint(current, a);
+      appendUniquePixelPoint(current, interpPixelPoint(a, b, t1));
+      flush();
+      appendUniquePixelPoint(current, interpPixelPoint(a, b, t2));
+      appendUniquePixelPoint(current, b);
+    } else if (t1 > eps) {
+      // Starts outside, ends inside
+      appendUniquePixelPoint(current, a);
+      appendUniquePixelPoint(current, interpPixelPoint(a, b, t1));
+      flush();
+    } else {
+      // Starts inside, exits outside
+      flush();
+      appendUniquePixelPoint(current, interpPixelPoint(a, b, t2));
+      appendUniquePixelPoint(current, b);
+    }
+  }
+
+  flush();
+  return { pieces, cut };
+}
+
+/**
+ * Finds all stroke IDs touched by a swept circular eraser from prevNormPt -> currNormPt
+ * in true CSS pixel space (always circular regardless of canvas aspect ratio).
+ */
+export function findHitStrokeIds(
+  strokes: InkStroke[],
+  prevNormPt: readonly [number, number],
+  currNormPt: readonly [number, number],
+  radiusPx: number,
+  canvasW: number,
+  canvasH: number,
+  opts?: EraseStrokesOptions,
+): Set<string> {
+  const hits = new Set<string>();
+  if (!Array.isArray(strokes) || strokes.length === 0) return hits;
+
+  const safeW = Math.max(1, canvasW);
+  const safeH = Math.max(1, canvasH);
+  const safeR = Math.max(2, radiusPx);
+  const highlighterOnly = Boolean(opts?.highlighterOnly);
+
+  const centers = buildSweepCenters(prevNormPt, currNormPt, safeR, safeW, safeH);
+  const x0 = clamp(prevNormPt[0], 0, 1) * safeW;
+  const y0 = clamp(prevNormPt[1], 0, 1) * safeH;
+  const x1 = clamp(currNormPt[0], 0, 1) * safeW;
+  const y1 = clamp(currNormPt[1], 0, 1) * safeH;
+
+  for (const stroke of strokes) {
+    if (highlighterOnly && stroke.tool !== 'highlighter') continue;
+    const pts = toPixelPoints(stroke, safeW, safeH);
+    if (pts.length === 0) continue;
+
+    const hitR =
+      stroke.tool === 'highlighter'
+        ? safeR + resolveScaledWidth(stroke, safeW) * 0.75
+        : safeR;
+
+    const bbox = getStrokePixelBbox(pts);
+    if (
+      Math.max(x0, x1) + hitR < bbox.minX ||
+      Math.min(x0, x1) - hitR > bbox.maxX ||
+      Math.max(y0, y1) + hitR < bbox.minY ||
+      Math.min(y0, y1) - hitR > bbox.maxY
+    ) {
+      continue;
+    }
+
+    let matched = false;
+    if (SHAPE_STROKE_TOOLS.has(stroke.tool)) {
+      for (const c of centers) {
+        if (hitTestShapeInPixels(stroke.tool, pts, c.cx, c.cy, hitR)) {
+          matched = true;
+          break;
+        }
+      }
+    } else if (pts.length === 1) {
+      for (const c of centers) {
+        if (dist2D(pts[0].x, pts[0].y, c.cx, c.cy) <= hitR) {
+          matched = true;
+          break;
+        }
+      }
+    } else {
+      outer: for (const c of centers) {
+        for (let i = 0; i < pts.length - 1; i += 1) {
+          const a = pts[i];
+          const b = pts[i + 1];
+          if (pointToSegmentDistance(c.cx, c.cy, a.x, a.y, b.x, b.y) <= hitR) {
+            matched = true;
+            break outer;
+          }
+        }
+      }
+    }
+
+    if (matched) {
+      hits.add(stroke.id);
+    }
+  }
+
+  return hits;
+}
+
+/**
+ * GoodNotes-style Whole-Stroke Eraser: deletes any touched stroke along the pixel-space sweep.
+ */
+export function eraseStrokesWhole(
+  strokes: InkStroke[],
+  prevNormPt: readonly [number, number],
+  currNormPt: readonly [number, number],
+  radiusPx: number,
+  canvasW: number,
+  canvasH: number,
+  opts?: EraseStrokesOptions,
+): EraseStrokesResult {
+  const hitIds = findHitStrokeIds(
+    strokes,
+    prevNormPt,
+    currNormPt,
+    radiusPx,
+    canvasW,
+    canvasH,
+    opts,
+  );
+  if (hitIds.size === 0) {
+    return { strokes, changed: false };
+  }
+  return {
+    strokes: strokes.filter((s) => !hitIds.has(s.id)),
+    changed: true,
+  };
+}
+
+/**
+ * GoodNotes-style Precision / Partial Eraser:
+ * - Converts normalized [0..1] coordinates into true CSS pixels so eraser circles are never stretched.
+ * - Sweeps continuously from prevNormPt -> currNormPt (every max(3, radiusPx * 0.45) px) so fast swipes never skip.
+ * - Analytically splits freehand strokes (pencil / pen / highlighter) at exact circle intersections with
+ *   interpolated boundary points, emits fresh unique stroke IDs, and discards degenerate (<2 pts or <2px) fragments.
+ * - Removes geometric shapes (line / arrow / rect / ellipse) cleanly when touched.
+ */
+export function eraseStrokesPrecision(
+  strokes: InkStroke[],
+  prevNormPt: readonly [number, number],
+  currNormPt: readonly [number, number],
+  radiusPx: number,
+  canvasW: number,
+  canvasH: number,
+  opts?: EraseStrokesOptions,
+): EraseStrokesResult {
+  if (!Array.isArray(strokes) || strokes.length === 0) {
+    return { strokes, changed: false };
+  }
+
+  const safeW = Math.max(1, canvasW);
+  const safeH = Math.max(1, canvasH);
+  const safeR = Math.max(2, radiusPx);
+  const highlighterOnly = Boolean(opts?.highlighterOnly);
+
+  const centers = buildSweepCenters(prevNormPt, currNormPt, safeR, safeW, safeH);
+  const x0 = clamp(prevNormPt[0], 0, 1) * safeW;
+  const y0 = clamp(prevNormPt[1], 0, 1) * safeH;
+  const x1 = clamp(currNormPt[0], 0, 1) * safeW;
+  const y1 = clamp(currNormPt[1], 0, 1) * safeH;
+  const sweepMinX = Math.min(x0, x1) - safeR;
+  const sweepMaxX = Math.max(x0, x1) + safeR;
+  const sweepMinY = Math.min(y0, y1) - safeR;
+  const sweepMaxY = Math.max(y0, y1) + safeR;
+
+  const nextStrokes: InkStroke[] = [];
+  let changed = false;
+
+  for (const stroke of strokes) {
+    if (highlighterOnly && stroke.tool !== 'highlighter') {
+      nextStrokes.push(stroke);
+      continue;
+    }
+
+    const pts = toPixelPoints(stroke, safeW, safeH);
+    if (pts.length === 0) continue;
+
+    const bbox = getStrokePixelBbox(pts);
+    if (
+      sweepMaxX < bbox.minX ||
+      sweepMinX > bbox.maxX ||
+      sweepMaxY < bbox.minY ||
+      sweepMinY > bbox.maxY
+    ) {
+      nextStrokes.push(stroke);
+      continue;
+    }
+
+    if (SHAPE_STROKE_TOOLS.has(stroke.tool)) {
+      let hitShape = false;
+      for (const c of centers) {
+        if (hitTestShapeInPixels(stroke.tool, pts, c.cx, c.cy, safeR)) {
+          hitShape = true;
+          break;
+        }
+      }
+      if (hitShape) {
+        changed = true;
+      } else {
+        nextStrokes.push(stroke);
+      }
+      continue;
+    }
+
+    // Freehand stroke (pencil / pen / highlighter): sequentially carve with every swept circle
+    let activePieces: PixelPoint[][] = [pts];
+    let strokeWasCut = false;
+
+    for (const c of centers) {
+      if (activePieces.length === 0) break;
+      const nextPieces: PixelPoint[][] = [];
+      for (const piece of activePieces) {
+        const res = subtractCircleFromPolyline(piece, c.cx, c.cy, safeR);
+        if (res.cut) strokeWasCut = true;
+        for (const p of res.pieces) {
+          nextPieces.push(p);
+        }
+      }
+      activePieces = nextPieces;
+    }
+
+    if (!strokeWasCut) {
+      nextStrokes.push(stroke);
+      continue;
+    }
+
+    changed = true;
+    for (const piece of activePieces) {
+      if (piece.length < 2 || polylinePixelLength(piece) < 2) {
+        continue;
+      }
+      const normPoints: Array<[number, number, number]> = piece.map((pt) => [
+        clamp(pt.x / safeW, 0, 1),
+        clamp(pt.y / safeH, 0, 1),
+        clamp(pt.pressure, 0.05, 1),
+      ]);
+      nextStrokes.push({
+        id: createSplitStrokeId(),
+        tool: stroke.tool,
+        color: stroke.color,
+        width: stroke.width,
+        opacity: stroke.opacity,
+        anchor: { ...stroke.anchor },
+        points: normPoints,
+        createdAt: stroke.createdAt,
+      });
+    }
+  }
+
+  return changed ? { strokes: nextStrokes, changed: true } : { strokes, changed: false };
 }
 
 function round3(n: number): number {

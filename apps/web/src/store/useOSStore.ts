@@ -12,6 +12,7 @@ import type {
   ContextBudgetSnapshot,
   CustomToolDefinition,
   DesktopCloseBehavior,
+  DesktopPetPayload,
   ExtractCardsRequest,
   ExtractCardsResponse,
   ForgePluginRequest,
@@ -37,9 +38,12 @@ import {
   type AmbientSoundMode,
 } from '../lib/ambientAudio';
 import {
+  BUILTIN_MASCOTS,
   clearCustomMascot,
+  getMascotQuote,
   isValidMascotId,
   loadCustomMascot,
+  resolveActiveMascot,
   saveCustomMascot,
   type CustomMascot,
   type MascotId,
@@ -47,6 +51,7 @@ import {
 } from '../lib/mascots';
 import {
   applyStudyActivity,
+  getStudyStampDef,
   loadStudyStampStats,
   saveStudyStampStats,
   type StudyActivityKind,
@@ -54,9 +59,12 @@ import {
   type StudyStampStats,
 } from '../lib/studyStamps';
 import {
+  closeDesktopPet,
   isCapacitorNativeApp,
   isDesktopApp,
+  openDesktopPet,
   setDesktopCloseBehavior,
+  updateDesktopPet,
 } from '../lib/desktop';
 import * as offlineDb from '../lib/offlineDb';
 import { runFullOrDeltaSync } from '../lib/syncClient';
@@ -75,6 +83,26 @@ export type ChatScopeMode = 'card' | 'plugin';
 
 const CHAT_SCOPE_MODE_STORAGE_KEY = 'markloop-chat-scope-mode';
 const FUN_PACK_STORAGE_KEY = 'markloop:fun-pack-v1';
+const DESKTOP_PET_OPEN_STORAGE_KEY = 'markloop:desktop-pet-open';
+
+function readStoredDesktopPetOpen(): boolean {
+  if (!isDesktopApp()) return false;
+  if (typeof window === 'undefined') return false;
+  try {
+    return localStorage.getItem(DESKTOP_PET_OPEN_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function persistDesktopPetOpen(open: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(DESKTOP_PET_OPEN_STORAGE_KEY, open ? 'true' : 'false');
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
 
 const VALID_TUTOR_STYLES = new Set<TutorVoiceSkin>([
   'default',
@@ -95,7 +123,7 @@ interface StoredFunPrefs {
 
 function readStoredFunPrefs(): StoredFunPrefs {
   const fallback: StoredFunPrefs = {
-    mascotEnabled: true,
+    mascotEnabled: false,
     mascotId: 'neon-cat',
     tutorStyle: 'default',
     ambientMode: 'off',
@@ -109,7 +137,7 @@ function readStoredFunPrefs(): StoredFunPrefs {
     if (!parsed || typeof parsed !== 'object') return fallback;
     const obj = parsed as Record<string, unknown>;
     return {
-      mascotEnabled: typeof obj.mascotEnabled === 'boolean' ? obj.mascotEnabled : true,
+      mascotEnabled: typeof obj.mascotEnabled === 'boolean' ? obj.mascotEnabled : false,
       mascotId: isValidMascotId(obj.mascotId) ? obj.mascotId : 'neon-cat',
       tutorStyle:
         typeof obj.tutorStyle === 'string' && VALID_TUTOR_STYLES.has(obj.tutorStyle as TutorVoiceSkin)
@@ -962,6 +990,7 @@ export interface OSStoreState {
   mascotEnabled: boolean;
   mascotId: MascotId;
   customMascot: CustomMascot | null;
+  desktopPetOpen: boolean;
   tutorStyle: TutorVoiceSkin;
   ambientMode: AmbientSoundMode;
   ambientVolume: number;
@@ -1060,6 +1089,11 @@ export interface OSStoreState {
   setMascotEnabled: (v: boolean) => void;
   setMascotId: (id: MascotId) => void;
   setCustomMascot: (custom: CustomMascot | null) => void;
+  setDesktopPetOpenState: (open: boolean) => void;
+  buildDesktopPetPayload: (includeBubble?: boolean) => DesktopPetPayload;
+  launchDesktopPet: () => Promise<void>;
+  dismissDesktopPet: () => Promise<void>;
+  syncDesktopPet: (includeBubble?: boolean) => Promise<void>;
   setTutorStyle: (style: TutorVoiceSkin) => void;
   setAmbientMode: (mode: AmbientSoundMode) => void;
   setAmbientVolume: (volume: number) => void;
@@ -1147,6 +1181,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   mascotEnabled: INITIAL_FUN_PREFS.mascotEnabled,
   mascotId: INITIAL_FUN_PREFS.mascotId,
   customMascot: loadCustomMascot(),
+  desktopPetOpen: readStoredDesktopPetOpen(),
   tutorStyle: INITIAL_FUN_PREFS.tutorStyle,
   ambientMode: INITIAL_FUN_PREFS.ambientMode,
   ambientVolume: INITIAL_FUN_PREFS.ambientVolume,
@@ -3587,6 +3622,113 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       clearCustomMascot();
       set({ customMascot: null });
     }
+  },
+
+  setDesktopPetOpenState: (open) => {
+    persistDesktopPetOpen(open);
+    set({ desktopPetOpen: open });
+  },
+
+  buildDesktopPetPayload: (includeBubble = false) => {
+    const s = get();
+    const active = resolveActiveMascot(s.mascotId, s.customMascot, s.locale);
+    const pokeQuotes: string[] = [
+      getMascotQuote(s.mascotId, 'idle', s.locale),
+      getMascotQuote(s.mascotId, 'celebrate', s.locale),
+      getMascotQuote(s.mascotId, 'encourage', s.locale),
+      getMascotQuote(s.mascotId, 'focus_done', s.locale),
+    ];
+
+    let focusTimerText: string | undefined;
+    if (s.focusTimer) {
+      if (s.focusTimer.remainingSec <= 0) {
+        focusTimerText = tOs(s.locale, 'timer.done');
+      } else {
+        const safe = Math.max(0, Math.floor(s.focusTimer.remainingSec));
+        const mins = Math.floor(safe / 60);
+        const secs = safe % 60;
+        focusTimerText = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+      }
+    }
+
+    let bubbleText: string | undefined;
+    if (includeBubble) {
+      if (s.recentUnlockedStampId) {
+        const stampDef = getStudyStampDef(s.recentUnlockedStampId);
+        if (stampDef) {
+          bubbleText = tOs(s.locale, 'fun.mascot.stampUnlockedBubble', {
+            title: stampDef.title[s.locale],
+          });
+        }
+      }
+      if (!bubbleText) {
+        bubbleText =
+          s.mascotMood.customQuote ||
+          getMascotQuote(s.mascotId, s.mascotMood.mood, s.locale);
+      }
+    }
+
+    const availableMascots: Array<{ id: string; name: string }> = BUILTIN_MASCOTS.map((m) => ({
+      id: m.id,
+      name: m.name[s.locale],
+    }));
+    if (s.customMascot) {
+      availableMascots.push({
+        id: 'custom',
+        name: s.customMascot.name,
+      });
+    }
+
+    return {
+      id: active.id,
+      name: active.name,
+      imageSrc: active.imageSrc,
+      accent: active.accent,
+      locale: s.locale,
+      quotes: pokeQuotes,
+      mood: s.mascotMood.mood,
+      ...(bubbleText ? { bubbleText } : {}),
+      ...(focusTimerText ? { focusTimerText } : {}),
+      availableMascots,
+    };
+  },
+
+  launchDesktopPet: async () => {
+    persistDesktopPetOpen(true);
+    set((s) => {
+      persistFunPrefs({
+        mascotEnabled: true,
+        mascotId: s.mascotId,
+        tutorStyle: s.tutorStyle,
+        ambientMode: s.ambientMode,
+        ambientVolume: s.ambientVolume,
+      });
+      return {
+        mascotEnabled: true,
+        desktopPetOpen: true,
+      };
+    });
+    if (!isDesktopApp()) return;
+    const payload = get().buildDesktopPetPayload(true);
+    const res = await openDesktopPet(payload);
+    if (!res.ok && !res.open) {
+      persistDesktopPetOpen(false);
+      set({ desktopPetOpen: false });
+    }
+  },
+
+  dismissDesktopPet: async () => {
+    persistDesktopPetOpen(false);
+    set({ desktopPetOpen: false });
+    if (!isDesktopApp()) return;
+    await closeDesktopPet();
+  },
+
+  syncDesktopPet: async (includeBubble = false) => {
+    if (!isDesktopApp()) return;
+    const s = get();
+    if (!s.desktopPetOpen || !s.mascotEnabled) return;
+    await updateDesktopPet(get().buildDesktopPetPayload(includeBubble));
   },
 
   setTutorStyle: (style) => {

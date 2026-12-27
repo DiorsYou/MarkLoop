@@ -6,6 +6,7 @@ import {
   Coffee,
   EyeOff,
   Flame,
+  Monitor,
   Pencil,
   RotateCcw,
   Upload,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { AccentToken } from '@learning-os/shared';
 import type { AmbientSoundMode } from '../../lib/ambientAudio';
+import { isDesktopApp } from '../../lib/desktop';
 import {
   BUILTIN_MASCOTS,
   getMascotQuote,
@@ -59,6 +61,7 @@ export function StudyMascotDock() {
   const mascotEnabled = useOSStore((s) => s.mascotEnabled);
   const mascotId = useOSStore((s) => s.mascotId);
   const customMascot = useOSStore((s) => s.customMascot);
+  const desktopPetOpen = useOSStore((s) => s.desktopPetOpen);
   const ambientMode = useOSStore((s) => s.ambientMode);
   const ambientVolume = useOSStore((s) => s.ambientVolume);
   const studyStampStats = useOSStore((s) => s.studyStampStats);
@@ -68,6 +71,7 @@ export function StudyMascotDock() {
   const setMascotEnabled = useOSStore((s) => s.setMascotEnabled);
   const setMascotId = useOSStore((s) => s.setMascotId);
   const setCustomMascot = useOSStore((s) => s.setCustomMascot);
+  const launchDesktopPet = useOSStore((s) => s.launchDesktopPet);
   const setAmbientMode = useOSStore((s) => s.setAmbientMode);
   const setAmbientVolume = useOSStore((s) => s.setAmbientVolume);
   const setStampsOpen = useOSStore((s) => s.setStampsOpen);
@@ -162,7 +166,9 @@ export function StudyMascotDock() {
     };
   }, [popoverOpen]);
 
-  if (!mascotEnabled) return null;
+  // Zero duplicate mascots: when floating native Windows Desktop Pet is open, hide in-window dock
+  const desktopMode = isDesktopApp();
+  if (!mascotEnabled || (desktopMode && desktopPetOpen)) return null;
 
   const unlockedCount = studyStampStats.unlockedStamps.length;
   const totalStamps = STUDY_STAMP_DEFS.length;
@@ -271,7 +277,7 @@ export function StudyMascotDock() {
           <img
             src={activeMascot.imageSrc}
             alt={activeMascot.name}
-            className="h-full w-full rounded-[12px] object-cover select-none pointer-events-none"
+            className="h-full w-full rounded-[12px] object-contain select-none pointer-events-none"
             draggable={false}
           />
           {ambientMode !== 'off' && (
@@ -308,7 +314,7 @@ export function StudyMascotDock() {
                 <img
                   src={activeMascot.imageSrc}
                   alt={activeMascot.name}
-                  className="h-8 w-8 rounded-xl border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] object-cover shrink-0"
+                  className="h-8 w-8 rounded-xl border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] object-contain p-0.5 shrink-0"
                 />
                 <div className="min-w-0">
                   <p className="text-xs font-black leading-tight truncate">
@@ -344,12 +350,38 @@ export function StudyMascotDock() {
             </div>
 
             <div className="p-3 space-y-3 bg-[var(--bg-surface)] min-w-0">
-              {/* 4x2 Built-In Mascot Grid */}
+              {desktopMode && !desktopPetOpen && (
+                <button
+                  type="button"
+                  data-testid="float-desktop-pet-btn"
+                  title={t('fun.mascot.floatDesktopTitle')}
+                  onClick={() => {
+                    setPopoverOpen(false);
+                    void launchDesktopPet();
+                  }}
+                  className="ink-btn fill-sky w-full px-3 py-1.5 text-xs"
+                >
+                  <Monitor className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t('fun.mascot.floatDesktopBtn')}</span>
+                </button>
+              )}
+
+              {/* Sleek 2-Slot Chooser: Built-in Quanquan + Custom Transparent PNG/WebP */}
               <div className="space-y-1.5 min-w-0">
                 <p className="text-[11px] font-black text-[var(--ink-soft)]">
                   {t('fun.mascot.chooseTitle')}
                 </p>
-                <div className="grid grid-cols-4 gap-1.5">
+
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/webp,image/*"
+                  onChange={(e) => void handleFileChange(e)}
+                  className="hidden"
+                />
+
+                <div className="grid grid-cols-2 gap-2">
+                  {/* Slot 1: Iconic Original Built-in Quanquan */}
                   {BUILTIN_MASCOTS.map((m) => {
                     const selected = !customMascot && mascotId === m.id;
                     return (
@@ -358,7 +390,7 @@ export function StudyMascotDock() {
                         type="button"
                         onClick={() => setMascotId(m.id)}
                         title={m.tagline[locale]}
-                        className={`group flex flex-col items-center gap-1 rounded-xl border-2 p-1 transition-all min-w-0 ${
+                        className={`flex flex-col items-center gap-1.5 rounded-xl border-2 p-2 transition-all min-w-0 ${
                           selected
                             ? `border-[var(--ink)] ${accentFill(m.accent)} shadow-[2px_2px_0_var(--shadow-ink)]`
                             : 'border-[var(--ink)]/35 bg-[var(--bg-paper)] hover:border-[var(--ink)]'
@@ -367,52 +399,60 @@ export function StudyMascotDock() {
                         <img
                           src={m.imageSrc}
                           alt={m.name[locale]}
-                          className="w-full aspect-square rounded-lg object-cover border border-[var(--ink)]/30"
-                          loading="lazy"
+                          className="h-16 w-16 rounded-xl object-contain p-0.5 bg-[var(--bg-surface)]/80 border border-[var(--ink)]/25"
                         />
-                        <span className="w-full truncate text-center text-[10px] font-black leading-tight">
-                          {m.name[locale]}
-                        </span>
+                        <div className="w-full text-center min-w-0">
+                          <span className="block truncate text-xs font-black leading-tight">
+                            {m.name[locale]}
+                          </span>
+                          <span className="block truncate text-[10px] font-bold text-[var(--ink-soft)] mt-0.5">
+                            {t('fun.mascot.builtinTag')}
+                          </span>
+                        </div>
                       </button>
                     );
                   })}
+
+                  {/* Slot 2: Custom Transparent PNG/WebP Upload */}
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={() => fileInputRef.current?.click()}
+                    className={`flex flex-col items-center justify-center gap-1.5 rounded-xl border-2 p-2 transition-all min-w-0 ${
+                      customMascot
+                        ? 'border-[var(--ink)] fill-cream shadow-[2px_2px_0_var(--shadow-ink)]'
+                        : 'border-dashed border-[var(--ink)]/60 bg-[var(--bg-paper)] hover:border-[var(--ink)] hover:bg-[var(--fill-cream)]'
+                    }`}
+                  >
+                    {customMascot ? (
+                      <img
+                        src={customMascot.imageSrc}
+                        alt={customMascot.name}
+                        className="h-16 w-16 rounded-xl object-contain p-0.5 bg-[var(--bg-surface)]/80 border border-[var(--ink)]/25"
+                      />
+                    ) : (
+                      <span className="inline-flex h-16 w-16 items-center justify-center rounded-xl border-2 border-dashed border-[var(--ink)]/45 bg-[var(--bg-surface)]/75">
+                        <Upload className="w-5 h-5 text-[var(--ink-soft)]" />
+                      </span>
+                    )}
+                    <div className="w-full text-center min-w-0">
+                      <span className="block truncate text-xs font-black leading-tight">
+                        {customMascot
+                          ? customMascot.name
+                          : t('fun.mascot.customUploadBtn')}
+                      </span>
+                      <span className="block truncate text-[10px] font-bold text-[var(--ink-soft)] mt-0.5">
+                        {customMascot
+                          ? t('fun.mascot.customReplaceBtn')
+                          : t('fun.mascot.customUploadHint')}
+                      </span>
+                    </div>
+                  </button>
                 </div>
 
-                {/* Custom Local Mascot Upload Row */}
-                <div className="pt-1 space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept="image/*"
-                      onChange={(e) => void handleFileChange(e)}
-                      className="hidden"
-                    />
-                    <button
-                      type="button"
-                      disabled={uploading}
-                      onClick={() => fileInputRef.current?.click()}
-                      className="ink-btn bg-[var(--bg-paper)] px-2.5 py-1 text-[11px]"
-                    >
-                      <Upload className="w-3 h-3" />
-                      <span>{t('fun.mascot.customUploadBtn')}</span>
-                    </button>
-                    {customMascot && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCustomMascot(null);
-                          setUploadError(null);
-                        }}
-                        className="ink-btn fill-coral px-2 py-1 text-[11px]"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        <span>{t('fun.mascot.customClearBtn')}</span>
-                      </button>
-                    )}
-                  </div>
-
-                  {customMascot && (
+                {/* Custom Name & Reset Row (shown when a custom avatar is uploaded) */}
+                {customMascot && (
+                  <div className="pt-1 flex items-center gap-1.5 min-w-0">
                     <input
                       type="text"
                       value={customNameDraft}
@@ -423,16 +463,27 @@ export function StudyMascotDock() {
                       }}
                       maxLength={24}
                       placeholder={t('fun.mascot.customNamePlaceholder')}
-                      className="ink-input w-full min-w-0 px-2.5 py-1 text-xs"
+                      className="ink-input flex-1 min-w-0 px-2.5 py-1 text-xs"
                     />
-                  )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomMascot(null);
+                        setUploadError(null);
+                      }}
+                      className="ink-btn fill-coral px-2 py-1 text-[11px] shrink-0"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>{t('fun.mascot.customClearBtn')}</span>
+                    </button>
+                  </div>
+                )}
 
-                  {uploadError && (
-                    <p className="text-[11px] font-black text-[var(--em-red)] break-words">
-                      {uploadError}
-                    </p>
-                  )}
-                </div>
+                {uploadError && (
+                  <p className="text-[11px] font-black text-[var(--em-red)] break-words">
+                    {uploadError}
+                  </p>
+                )}
               </div>
 
               {/* Offline Ambience Audio Controls */}

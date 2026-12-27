@@ -51,19 +51,31 @@ function safeStderr(text) {
  * `%APPDATA%` is restricted/unwritable).
  */
 function resolveWritableUserDataDir() {
+  const tryEnsureWritable = (dir) => {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const probe = path.join(dir, `.write-probe-${process.pid}`);
+      fs.writeFileSync(probe, 'ok', 'utf8');
+      fs.rmSync(probe, { force: true });
+      return dir;
+    } catch {
+      return null;
+    }
+  };
+
   if (IS_SMOKE_TEST) {
     const smokeBase = process.env.LEARNING_OS_VAULT_DIR || process.env.VAULT_DIR;
     if (smokeBase && smokeBase.trim()) {
       const smokeUserData = path.join(path.resolve(smokeBase.trim()), '.electron-user-data');
-      fs.mkdirSync(smokeUserData, { recursive: true });
-      return smokeUserData;
+      const ok = tryEnsureWritable(smokeUserData);
+      if (ok) return ok;
     }
   }
 
   if (process.env.LEARNING_OS_USER_DATA_DIR && process.env.LEARNING_OS_USER_DATA_DIR.trim()) {
     const explicit = path.resolve(process.env.LEARNING_OS_USER_DATA_DIR.trim());
-    fs.mkdirSync(explicit, { recursive: true });
-    return explicit;
+    const ok = tryEnsureWritable(explicit);
+    if (ok) return ok;
   }
 
   // Portable mode: if `portable.flag` or `MarkLoopData/` exists beside the packaged executable,
@@ -73,15 +85,8 @@ function resolveWritableUserDataDir() {
     const portableFlag = path.join(exeDir, 'portable.flag');
     const portableDataDir = path.join(exeDir, 'MarkLoopData');
     if (fs.existsSync(portableFlag) || fs.existsSync(portableDataDir)) {
-      try {
-        fs.mkdirSync(portableDataDir, { recursive: true });
-        const probe = path.join(portableDataDir, `.write-probe-${process.pid}`);
-        fs.writeFileSync(probe, 'ok', 'utf8');
-        fs.rmSync(probe, { force: true });
-        return portableDataDir;
-      } catch {
-        // Fall through to standard candidates if executable directory is read-only
-      }
+      const ok = tryEnsureWritable(portableDataDir);
+      if (ok) return ok;
     }
   }
 
@@ -92,20 +97,14 @@ function resolveWritableUserDataDir() {
   if (app.isPackaged) {
     candidates.push(path.join(path.dirname(process.execPath), 'markloop-userdata'));
   } else {
+    candidates.push(path.resolve(__dirname, '.smoke-tmp/markloop-userdata'));
     candidates.push(path.resolve(__dirname, '../../.tmp/markloop-userdata'));
   }
   candidates.push(path.join(os.tmpdir(), 'markloop-userdata'));
 
   for (const dir of candidates) {
-    try {
-      fs.mkdirSync(dir, { recursive: true });
-      const probe = path.join(dir, `.write-probe-${process.pid}`);
-      fs.writeFileSync(probe, 'ok', 'utf8');
-      fs.rmSync(probe, { force: true });
-      return dir;
-    } catch {
-      // Try next fallback location
-    }
+    const ok = tryEnsureWritable(dir);
+    if (ok) return ok;
   }
   return null;
 }
@@ -176,6 +175,10 @@ process.on('unhandledRejection', (reason) => {
 
 let mainWindow = null;
 const stickyWindows = new Map();
+let petWindow = null;
+let petWindowReady = false;
+let currentPetState = null;
+let petClosingSilently = false;
 let appTray = null;
 let embeddedServerHandle = null;
 let serverPort = PREFERRED_PORT;
@@ -319,6 +322,22 @@ function buildTrayMenu() {
       label: isEn ? 'Open MarkLoop' : '打开主窗口',
       click: () => showAndFocusMainWindow(),
     },
+    {
+      label: isDesktopPetOpen()
+        ? isEn
+          ? 'Hide Desktop Pet'
+          : '隐藏桌面桌宠'
+        : isEn
+          ? 'Summon Desktop Pet'
+          : '召唤桌面桌宠',
+      click: () => {
+        if (isDesktopPetOpen()) {
+          closeDesktopPetWindow();
+        } else {
+          openOrUpdateDesktopPetWindow(currentPetState || {}, { createIfClosed: true });
+        }
+      },
+    },
   ];
 
   if (stickyCount > 0) {
@@ -415,6 +434,7 @@ function performFullQuit() {
   isShuttingDown = true;
   bootLog('APP_QUIT', 'Full application quit initiated.');
   closeAllStickyWindows();
+  closeDesktopPetWindow({ silent: true });
   destroyTray();
   if (mainWindow && !mainWindow.isDestroyed()) {
     try {
@@ -836,6 +856,113 @@ function registerIpcHandlers() {
     handleCloseDecision(decision);
   });
 
+  ipcMain.handle('desktop:pet-open', async (_event, rawPet) => {
+    return openOrUpdateDesktopPetWindow(rawPet, { createIfClosed: true });
+  });
+
+  ipcMain.handle('desktop:pet-update-state', async (_event, rawPet) => {
+    return openOrUpdateDesktopPetWindow(rawPet, { createIfClosed: false });
+  });
+
+  ipcMain.handle('desktop:pet-close-from-main', async () => {
+    closeDesktopPetWindow({ silent: true });
+    return { ok: true, open: false };
+  });
+
+  ipcMain.handle('desktop:pet-is-open', async () => {
+    return isDesktopPetOpen();
+  });
+
+  ipcMain.on('desktop:pet-set-position', (event, coords) => {
+    if (!petWindow || petWindow.isDestroyed() || event.sender !== petWindow.webContents) return;
+    if (!coords || typeof coords !== 'object') return;
+    const rawX = Number(coords.x);
+    const rawY = Number(coords.y);
+    if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) return;
+    try {
+      const clamped = clampPetDragPosition(rawX, rawY);
+      petWindow.setBounds({
+        x: clamped.x,
+        y: clamped.y,
+        width: PET_WIN_WIDTH,
+        height: PET_WIN_HEIGHT,
+      });
+    } catch {
+      // Ignore rapid drag bounds errors
+    }
+  });
+
+  ipcMain.handle('desktop:pet-get-position', async (event) => {
+    if (!petWindow || petWindow.isDestroyed() || event.sender !== petWindow.webContents) {
+      return getDefaultPetPosition();
+    }
+    try {
+      const [x, y] = petWindow.getPosition();
+      return { x, y };
+    } catch {
+      return getDefaultPetPosition();
+    }
+  });
+
+  ipcMain.handle('desktop:pet-save-position', async (event, coords) => {
+    if (!petWindow || petWindow.isDestroyed() || event.sender !== petWindow.webContents) {
+      return getDefaultPetPosition();
+    }
+    let rawX = coords && Number.isFinite(Number(coords.x)) ? Number(coords.x) : NaN;
+    let rawY = coords && Number.isFinite(Number(coords.y)) ? Number(coords.y) : NaN;
+    if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) {
+      try {
+        const [x, y] = petWindow.getPosition();
+        rawX = x;
+        rawY = y;
+      } catch {
+        const def = getDefaultPetPosition();
+        rawX = def.x;
+        rawY = def.y;
+      }
+    }
+    const saved = savePetPosition(rawX, rawY);
+    try {
+      petWindow.setBounds({
+        x: saved.x,
+        y: saved.y,
+        width: PET_WIN_WIDTH,
+        height: PET_WIN_HEIGHT,
+      });
+    } catch {
+      // Ignore teardown race
+    }
+    return saved;
+  });
+
+  ipcMain.handle('desktop:pet-context-menu', async (event) => {
+    if (!petWindow || petWindow.isDestroyed() || event.sender !== petWindow.webContents) return;
+    showDesktopPetContextMenu();
+  });
+
+  ipcMain.handle('desktop:pet-focus-main', async (event) => {
+    if (!petWindow || petWindow.isDestroyed() || event.sender !== petWindow.webContents) return;
+    showAndFocusMainWindow();
+    emitDesktopPetEvent({ type: 'focus_main' });
+  });
+
+  ipcMain.handle('desktop:pet-close', async (event) => {
+    if (!petWindow || petWindow.isDestroyed() || event.sender !== petWindow.webContents) return;
+    closeDesktopPetWindow();
+  });
+
+  ipcMain.on('desktop:pet-poked', (event) => {
+    if (!petWindow || petWindow.isDestroyed() || event.sender !== petWindow.webContents) return;
+    emitDesktopPetEvent({ type: 'poked' });
+  });
+
+  ipcMain.handle('desktop:pet-switch-next', async (event) => {
+    if (!petWindow || petWindow.isDestroyed() || event.sender !== petWindow.webContents) {
+      return { ok: false };
+    }
+    return switchToNextDesktopPetMascot();
+  });
+
   ipcMain.handle('desktop:list-capture-sources', async () => {
     try {
       const sources = await desktopCapturer.getSources({
@@ -845,7 +972,7 @@ function registerIpcHandlers() {
       });
 
       const ownMediaIds = new Set();
-      for (const win of [mainWindow, ...stickyWindows.values()]) {
+      for (const win of [mainWindow, petWindow, ...stickyWindows.values()]) {
         if (!win || win.isDestroyed()) continue;
         try {
           const mediaId = win.getMediaSourceId();
@@ -1593,6 +1720,1029 @@ function closeAllStickyWindows() {
   stickyWindows.clear();
 }
 
+const PET_WIN_WIDTH = 240;
+const PET_WIN_HEIGHT = 240;
+const VALID_PET_MOODS = new Set(['idle', 'thinking', 'celebrate', 'encourage', 'focus_done', 'error']);
+
+const BUILTIN_PET_DEFAULTS = [
+  { id: 'neon-cat', nameZh: '圈圈', nameEn: 'Quanquan', imageSrc: './mascots/neon-cat.webp', accent: 'lilac' },
+];
+
+function isDesktopPetOpen() {
+  return Boolean(petWindow && !petWindow.isDestroyed());
+}
+
+function emitDesktopPetEvent(payload) {
+  if (
+    !mainWindow ||
+    mainWindow.isDestroyed() ||
+    !mainWindow.webContents ||
+    mainWindow.webContents.isDestroyed()
+  ) {
+    return;
+  }
+  try {
+    mainWindow.webContents.send('desktop:pet-event', payload);
+  } catch {
+    // Ignore teardown race
+  }
+}
+
+function getDesktopPetPosFilePath() {
+  return path.join(resolvedUserDataDir || app.getPath('userData'), 'desktop-pet-pos.json');
+}
+
+function getDefaultPetPosition() {
+  try {
+    const area = screen.getPrimaryDisplay().workArea;
+    return {
+      x: Math.round(area.x + area.width - PET_WIN_WIDTH - 24),
+      y: Math.round(area.y + area.height - PET_WIN_HEIGHT - 16),
+    };
+  } catch {
+    return { x: 80, y: 80 };
+  }
+}
+
+function clampPetPosition(x, y) {
+  try {
+    const cx = Math.round(x + PET_WIN_WIDTH / 2);
+    const cy = Math.round(y + PET_WIN_HEIGHT / 2);
+    const display = screen.getDisplayNearestPoint({ x: cx, y: cy }) || screen.getPrimaryDisplay();
+    const area = display.workArea;
+    const minX = area.x;
+    const maxX = Math.max(area.x, area.x + area.width - PET_WIN_WIDTH);
+    const minY = area.y;
+    const maxY = Math.max(area.y, area.y + area.height - PET_WIN_HEIGHT);
+    return {
+      x: Math.round(Math.min(maxX, Math.max(minX, x))),
+      y: Math.round(Math.min(maxY, Math.max(minY, y))),
+    };
+  } catch {
+    return { x: Math.round(x), y: Math.round(y) };
+  }
+}
+
+function clampPetDragPosition(x, y) {
+  try {
+    const cx = Math.round(x + PET_WIN_WIDTH / 2);
+    const cy = Math.round(y + PET_WIN_HEIGHT / 2);
+    const display = screen.getDisplayNearestPoint({ x: cx, y: cy }) || screen.getPrimaryDisplay();
+    const area = display.workArea;
+    const margin = 48;
+    const minX = area.x - PET_WIN_WIDTH + margin;
+    const maxX = area.x + area.width - margin;
+    const minY = area.y - 24;
+    const maxY = area.y + area.height - margin;
+    return {
+      x: Math.round(Math.min(maxX, Math.max(minX, x))),
+      y: Math.round(Math.min(maxY, Math.max(minY, y))),
+    };
+  } catch {
+    return { x: Math.round(x), y: Math.round(y) };
+  }
+}
+
+function readSavedPetPosition() {
+  const posPath = getDesktopPetPosFilePath();
+  try {
+    if (fs.existsSync(posPath)) {
+      const parsed = JSON.parse(fs.readFileSync(posPath, 'utf8'));
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        Number.isFinite(Number(parsed.x)) &&
+        Number.isFinite(Number(parsed.y))
+      ) {
+        return clampPetPosition(Number(parsed.x), Number(parsed.y));
+      }
+    }
+  } catch {
+    // Ignore corrupted position file and fall back to default
+  }
+  return getDefaultPetPosition();
+}
+
+function savePetPosition(x, y) {
+  const clamped = clampPetPosition(x, y);
+  const posPath = getDesktopPetPosFilePath();
+  try {
+    fs.mkdirSync(path.dirname(posPath), { recursive: true });
+    const serialized = `${JSON.stringify({ x: clamped.x, y: clamped.y }, null, 2)}\n`;
+    const tmpPath = `${posPath}.${process.pid}.${Date.now()}.tmp`;
+    try {
+      fs.writeFileSync(tmpPath, serialized, 'utf8');
+      fs.renameSync(tmpPath, posPath);
+    } catch {
+      try {
+        fs.rmSync(tmpPath, { force: true });
+      } catch {
+        // Ignore temp cleanup race
+      }
+      fs.writeFileSync(posPath, serialized, 'utf8');
+    }
+  } catch (err) {
+    bootLog('PET_POS_WRITE_ERR', err instanceof Error ? err.message : String(err));
+  }
+  return clamped;
+}
+
+function normalizeDesktopPetPayload(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const locale =
+    src.locale === 'en'
+      ? 'en'
+      : src.locale === 'zh-CN'
+        ? 'zh-CN'
+        : currentPetState && currentPetState.locale
+          ? currentPetState.locale
+          : readLocaleFromDisk();
+  const isEn = locale === 'en';
+
+  const id =
+    typeof src.id === 'string' && src.id.trim()
+      ? src.id.trim().slice(0, 40)
+      : currentPetState && currentPetState.id
+        ? currentPetState.id
+        : 'neon-cat';
+
+  const builtinMatch = BUILTIN_PET_DEFAULTS.find((b) => b.id === id) || BUILTIN_PET_DEFAULTS[0];
+  const name =
+    typeof src.name === 'string' && src.name.trim()
+      ? src.name.trim().slice(0, 40)
+      : isEn
+        ? builtinMatch.nameEn
+        : builtinMatch.nameZh;
+
+  let imageDataUri = resolveStickyMascotDataUri(src.imageSrc);
+  if (!imageDataUri && currentPetState && currentPetState.id === id && currentPetState.imageDataUri) {
+    imageDataUri = currentPetState.imageDataUri;
+  }
+  if (!imageDataUri) {
+    imageDataUri =
+      resolveStickyMascotDataUri(builtinMatch.imageSrc) ||
+      resolveStickyMascotDataUri('./mascots/neon-cat.webp') ||
+      '';
+  }
+
+  const accent =
+    typeof src.accent === 'string' && STICKY_ACCENTS[src.accent]
+      ? src.accent
+      : builtinMatch.accent;
+
+  const mood =
+    typeof src.mood === 'string' && VALID_PET_MOODS.has(src.mood) ? src.mood : 'idle';
+
+  const fallbackQuotes = isEn
+    ? [
+        'Poke! Ready to highlight the next key idea?',
+        'One small card at a time — you got this!',
+        'Double-click me anytime to jump back to MarkLoop!',
+      ]
+    : [
+        '戳我干嘛～今天准备先圈哪一段重点呀？',
+        '一张一张来，我已经把荧光笔准备好啦！',
+        '双击我就能随时唤回圈圈划划主窗口哦～',
+      ];
+
+  const rawQuotes = Array.isArray(src.quotes)
+    ? src.quotes
+        .filter((q) => typeof q === 'string' && q.trim().length > 0)
+        .map((q) => q.trim().slice(0, 140))
+        .slice(0, 12)
+    : [];
+  const quotes = rawQuotes.length > 0 ? rawQuotes : fallbackQuotes;
+
+  const bubbleText =
+    typeof src.bubbleText === 'string' && src.bubbleText.trim()
+      ? src.bubbleText.trim().slice(0, 140)
+      : '';
+
+  const focusTimerText =
+    typeof src.focusTimerText === 'string' && src.focusTimerText.trim()
+      ? src.focusTimerText.trim().slice(0, 32)
+      : '';
+
+  const rawAvailable = Array.isArray(src.availableMascots)
+    ? src.availableMascots
+        .filter((m) => m && typeof m === 'object' && typeof m.id === 'string' && m.id.trim())
+        .map((m) => ({
+          id: m.id.trim().slice(0, 40),
+          name:
+            typeof m.name === 'string' && m.name.trim()
+              ? m.name.trim().slice(0, 40)
+              : m.id.trim().slice(0, 40),
+        }))
+        .slice(0, 16)
+    : [];
+
+  const availableMascots =
+    rawAvailable.length > 0
+      ? rawAvailable
+      : BUILTIN_PET_DEFAULTS.map((b) => ({
+          id: b.id,
+          name: isEn ? b.nameEn : b.nameZh,
+        }));
+
+  return {
+    id,
+    name,
+    imageDataUri,
+    accent,
+    locale,
+    quotes,
+    bubbleText,
+    mood,
+    focusTimerText,
+    availableMascots,
+  };
+}
+
+function safeInlineJson(obj) {
+  return JSON.stringify(obj)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+function buildDesktopPetHtml(initialState) {
+  const isEn = initialState.locale === 'en';
+  const htmlLang = isEn ? 'en' : 'zh-CN';
+  const initialJson = safeInlineJson(initialState);
+
+  return `<!DOCTYPE html>
+<html lang="${htmlLang}">
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+<title>${escapeHtml(initialState.name || 'MarkLoop Pet')}</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: ${PET_WIN_WIDTH}px;
+    height: ${PET_WIN_HEIGHT}px;
+    background: transparent !important;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+    font-family: "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", system-ui, sans-serif;
+    color: #1E1D1B;
+  }
+  .pet-root {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    padding: 6px 8px 6px 8px;
+  }
+  .bubble-slot {
+    width: 100%;
+    min-height: 64px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding-bottom: 6px;
+    pointer-events: none;
+  }
+  .speech-bubble {
+    position: relative;
+    max-width: 214px;
+    padding: 6px 10px;
+    border-radius: 12px;
+    border: 2px solid #1E1D1B;
+    background: #FFFDF7;
+    box-shadow: 3px 3px 0 #1E1D1B;
+    font-size: 12px;
+    line-height: 1.36;
+    font-weight: 600;
+    color: #1E1D1B;
+    text-align: center;
+    cursor: pointer;
+    pointer-events: auto;
+    opacity: 0;
+    transform: translateY(6px) scale(0.92);
+    transition: opacity 180ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    visibility: hidden;
+    word-break: break-word;
+  }
+  .speech-bubble.visible {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    visibility: visible;
+  }
+  .speech-bubble::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: -9px;
+    transform: translateX(-50%);
+    border-width: 8px 7px 0 7px;
+    border-style: solid;
+    border-color: #1E1D1B transparent transparent transparent;
+  }
+  .speech-bubble::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: -6px;
+    transform: translateX(-50%);
+    border-width: 6px 5px 0 5px;
+    border-style: solid;
+    border-color: #FFFDF7 transparent transparent transparent;
+  }
+  .bubble-text {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .pet-interactive {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+  }
+  .pet-stage {
+    position: relative;
+    width: 128px;
+    height: 128px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: grab;
+    touch-action: none;
+  }
+  .pet-root.dragging .pet-stage {
+    cursor: grabbing;
+  }
+  .pet-avatar {
+    width: 128px;
+    height: 128px;
+    object-fit: contain;
+    display: block;
+    pointer-events: none;
+    filter: drop-shadow(0 4px 6px rgba(30, 29, 27, 0.28));
+    animation: petFloat 3.2s ease-in-out infinite;
+    transform-origin: center bottom;
+    will-change: transform;
+  }
+  .pet-stage.poked .pet-avatar {
+    animation: petPoke 460ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+  }
+  .mood-spark {
+    position: absolute;
+    top: 2px;
+    right: 4px;
+    font-size: 16px;
+    line-height: 1;
+    pointer-events: none;
+    opacity: 0;
+    transform: scale(0.7);
+    transition: opacity 180ms ease, transform 180ms ease;
+    filter: drop-shadow(0 1px 1px rgba(30, 29, 27, 0.35));
+  }
+  .mood-spark.visible {
+    opacity: 1;
+    transform: scale(1);
+  }
+  @keyframes petFloat {
+    0%, 100% { transform: translateY(0px); }
+    50% { transform: translateY(-4px); }
+  }
+  @keyframes petPoke {
+    0% { transform: scale(1, 1) translateY(0px); }
+    22% { transform: scale(1.12, 0.88) translateY(4px); }
+    52% { transform: scale(0.93, 1.09) translateY(-10px); }
+    78% { transform: scale(1.04, 0.96) translateY(1px); }
+    100% { transform: scale(1, 1) translateY(0px); }
+  }
+  .foot-strip {
+    position: relative;
+    height: 28px;
+    margin-top: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+  }
+  .timer-pill {
+    display: none;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    border: 1.5px solid #1E1D1B;
+    background: #FFFDF7;
+    box-shadow: 2px 2px 0 #1E1D1B;
+    font-size: 11px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.02em;
+    color: #1E1D1B;
+    white-space: nowrap;
+    transition: opacity 150ms ease;
+  }
+  .timer-pill.active {
+    display: inline-flex;
+  }
+  .hover-bar {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(4px);
+    transition: opacity 150ms ease, transform 150ms ease;
+  }
+  .pet-interactive:hover .hover-bar {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(0);
+  }
+  .pet-interactive:hover .timer-pill.active {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .pet-root.dragging .hover-bar {
+    opacity: 0 !important;
+    pointer-events: none !important;
+  }
+  .pill-btn {
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    border: 1.5px solid #1E1D1B;
+    background: #FFFDF7;
+    color: #1E1D1B;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: 1.5px 1.5px 0 #1E1D1B;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 90ms ease, background 120ms ease;
+    white-space: nowrap;
+  }
+  .pill-btn:hover {
+    background: #FDF0C4;
+    transform: translate(-0.5px, -0.5px);
+  }
+  .pill-btn:active {
+    transform: translate(1px, 1px);
+    box-shadow: none;
+  }
+  .pill-btn.hidden {
+    display: none;
+  }
+</style>
+</head>
+<body>
+  <div id="petRoot" class="pet-root">
+    <div class="bubble-slot">
+      <div id="speechBubble" class="speech-bubble" role="status" aria-live="polite">
+        <span id="bubbleText" class="bubble-text"></span>
+      </div>
+    </div>
+    <div class="pet-interactive">
+      <div id="petStage" class="pet-stage">
+        <span id="moodSpark" class="mood-spark" aria-hidden="true"></span>
+        <img id="petAvatar" class="pet-avatar" draggable="false" src="${initialState.imageDataUri}" alt="${escapeHtml(initialState.name)}" />
+      </div>
+      <div class="foot-strip">
+        <span id="timerPill" class="timer-pill"></span>
+        <div id="hoverBar" class="hover-bar">
+          <button id="btnMain" class="pill-btn" type="button"></button>
+          <button id="btnSwap" class="pill-btn" type="button"></button>
+          <button id="btnHide" class="pill-btn" type="button"></button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script>
+    (function () {
+      var state = ${initialJson};
+      var rootEl = document.getElementById('petRoot');
+      var bubbleEl = document.getElementById('speechBubble');
+      var bubbleTextEl = document.getElementById('bubbleText');
+      var stageEl = document.getElementById('petStage');
+      var avatarEl = document.getElementById('petAvatar');
+      var sparkEl = document.getElementById('moodSpark');
+      var timerPillEl = document.getElementById('timerPill');
+      var btnMain = document.getElementById('btnMain');
+      var btnSwap = document.getElementById('btnSwap');
+      var btnHide = document.getElementById('btnHide');
+
+      var bubbleTimer = null;
+      var pokeTimer = null;
+      var quoteIdx = -1;
+      var lastBubbleShown = '';
+
+      function showBubble(text) {
+        var clean = typeof text === 'string' ? text.trim() : '';
+        if (!clean) return;
+        bubbleTextEl.textContent = clean;
+        bubbleEl.classList.add('visible');
+        lastBubbleShown = clean;
+        if (bubbleTimer) clearTimeout(bubbleTimer);
+        bubbleTimer = setTimeout(function () {
+          bubbleEl.classList.remove('visible');
+        }, 5500);
+      }
+
+      function hideBubble() {
+        if (bubbleTimer) {
+          clearTimeout(bubbleTimer);
+          bubbleTimer = null;
+        }
+        bubbleEl.classList.remove('visible');
+      }
+
+      function triggerPokeAnimation() {
+        stageEl.classList.remove('poked');
+        void stageEl.offsetWidth;
+        stageEl.classList.add('poked');
+        if (pokeTimer) clearTimeout(pokeTimer);
+        pokeTimer = setTimeout(function () {
+          stageEl.classList.remove('poked');
+        }, 480);
+      }
+
+      function pickNextQuote() {
+        var list = Array.isArray(state.quotes) && state.quotes.length > 0 ? state.quotes : [];
+        if (list.length === 0) return state.name || '';
+        quoteIdx = (quoteIdx + 1) % list.length;
+        return list[quoteIdx];
+      }
+
+      function updateSpark(mood) {
+        var icon = '';
+        if (mood === 'celebrate') icon = '✨';
+        else if (mood === 'thinking') icon = '💭';
+        else if (mood === 'focus_done') icon = '🎉';
+        else if (mood === 'encourage') icon = '💪';
+        else if (mood === 'error') icon = '⚡';
+        sparkEl.textContent = icon;
+        if (icon) sparkEl.classList.add('visible');
+        else sparkEl.classList.remove('visible');
+      }
+
+      function applyState(next, isInitial) {
+        var prevId = state ? state.id : '';
+        var prevMood = state ? state.mood : 'idle';
+        state = next || state;
+        var isEn = state.locale === 'en';
+        document.documentElement.lang = isEn ? 'en' : 'zh-CN';
+        document.title = state.name || 'MarkLoop Pet';
+
+        if (state.imageDataUri && avatarEl.getAttribute('src') !== state.imageDataUri) {
+          avatarEl.setAttribute('src', state.imageDataUri);
+        }
+        avatarEl.setAttribute('alt', state.name || 'Mascot');
+        stageEl.setAttribute(
+          'title',
+          isEn
+            ? (state.name || 'Buddy') + ' · Click to poke · Drag to move · Double-click for MarkLoop'
+            : (state.name || '小搭档') + ' · 点我戳一戳 · 拖拽移动 · 双击唤回主窗'
+        );
+
+        btnMain.textContent = isEn ? 'Main' : '主窗';
+        btnSwap.textContent = isEn ? 'Swap' : '换只';
+        btnHide.textContent = isEn ? 'Hide' : '收起';
+        var canSwap = Array.isArray(state.availableMascots) && state.availableMascots.length > 1;
+        btnSwap.classList.toggle('hidden', !canSwap);
+
+        if (state.focusTimerText) {
+          timerPillEl.textContent = '⏱ ' + state.focusTimerText;
+          timerPillEl.classList.add('active');
+        } else {
+          timerPillEl.textContent = '';
+          timerPillEl.classList.remove('active');
+        }
+
+        updateSpark(state.mood);
+
+        if (state.bubbleText && (isInitial || state.bubbleText !== lastBubbleShown || prevId !== state.id || prevMood !== state.mood)) {
+          showBubble(state.bubbleText);
+          if (!isInitial && (state.mood === 'celebrate' || state.mood === 'focus_done' || prevId !== state.id)) {
+            triggerPokeAnimation();
+          }
+        } else if (!isInitial && prevId && state.id && prevId !== state.id) {
+          quoteIdx = -1;
+          triggerPokeAnimation();
+          showBubble(pickNextQuote());
+        }
+      }
+
+      bubbleEl.addEventListener('click', function (e) {
+        e.stopPropagation();
+        hideBubble();
+      });
+
+      btnMain.addEventListener('click', function (e) {
+        e.stopPropagation();
+        if (window.petBridge) window.petBridge.focusMain();
+      });
+
+      btnSwap.addEventListener('click', function (e) {
+        e.stopPropagation();
+        if (window.petBridge) window.petBridge.switchNextMascot();
+      });
+
+      btnHide.addEventListener('click', function (e) {
+        e.stopPropagation();
+        if (window.petBridge) window.petBridge.closePet();
+      });
+
+      // Pointer drag (zero DPI drift via screenX/screenY delta from DIP window position) + poke click
+      var pointerActive = false;
+      var activePointerId = null;
+      var dragged = false;
+      var startScreenX = 0;
+      var startScreenY = 0;
+      var startWinX = 0;
+      var startWinY = 0;
+      var latestTargetX = 0;
+      var latestTargetY = 0;
+      var rafScheduled = false;
+
+      stageEl.addEventListener('pointerdown', function (e) {
+        if (e.button !== 0) return;
+        pointerActive = true;
+        activePointerId = e.pointerId;
+        dragged = false;
+        startScreenX = e.screenX;
+        startScreenY = e.screenY;
+        startWinX = window.screenX;
+        startWinY = window.screenY;
+        latestTargetX = startWinX;
+        latestTargetY = startWinY;
+        try {
+          stageEl.setPointerCapture(e.pointerId);
+        } catch (err) {}
+        if (window.petBridge && typeof window.petBridge.getPosition === 'function') {
+          window.petBridge.getPosition().then(function (pos) {
+            if (!pointerActive || dragged) return;
+            if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
+              startWinX = pos.x;
+              startWinY = pos.y;
+              latestTargetX = pos.x;
+              latestTargetY = pos.y;
+            }
+          }).catch(function () {});
+        }
+      });
+
+      stageEl.addEventListener('pointermove', function (e) {
+        if (!pointerActive || e.pointerId !== activePointerId) return;
+        var dx = Math.round(e.screenX - startScreenX);
+        var dy = Math.round(e.screenY - startScreenY);
+        if (!dragged && Math.hypot(dx, dy) >= 4) {
+          dragged = true;
+          rootEl.classList.add('dragging');
+        }
+        if (dragged) {
+          latestTargetX = startWinX + dx;
+          latestTargetY = startWinY + dy;
+          if (!rafScheduled) {
+            rafScheduled = true;
+            requestAnimationFrame(function () {
+              rafScheduled = false;
+              if (pointerActive && dragged && window.petBridge) {
+                window.petBridge.setPosition(latestTargetX, latestTargetY);
+              }
+            });
+          }
+        }
+      });
+
+      function finishPointer(e, canceled) {
+        if (!pointerActive || (activePointerId !== null && e.pointerId !== activePointerId)) return;
+        var wasDragged = dragged;
+        pointerActive = false;
+        activePointerId = null;
+        dragged = false;
+        rootEl.classList.remove('dragging');
+        try {
+          stageEl.releasePointerCapture(e.pointerId);
+        } catch (err) {}
+        if (wasDragged) {
+          if (window.petBridge && typeof window.petBridge.savePosition === 'function') {
+            window.petBridge.savePosition(latestTargetX, latestTargetY);
+          }
+        } else if (!canceled) {
+          triggerPokeAnimation();
+          showBubble(pickNextQuote());
+          if (window.petBridge && typeof window.petBridge.notifyPoked === 'function') {
+            window.petBridge.notifyPoked();
+          }
+        }
+      }
+
+      stageEl.addEventListener('pointerup', function (e) { finishPointer(e, false); });
+      stageEl.addEventListener('pointercancel', function (e) { finishPointer(e, true); });
+
+      stageEl.addEventListener('dblclick', function (e) {
+        e.preventDefault();
+        if (window.petBridge && typeof window.petBridge.focusMain === 'function') {
+          window.petBridge.focusMain();
+        }
+      });
+
+      document.addEventListener('contextmenu', function (e) {
+        e.preventDefault();
+        if (window.petBridge && typeof window.petBridge.openContextMenu === 'function') {
+          window.petBridge.openContextMenu();
+        }
+      });
+
+      if (window.petBridge && typeof window.petBridge.onUpdate === 'function') {
+        window.petBridge.onUpdate(function (nextState) {
+          applyState(nextState, false);
+        });
+      }
+
+      applyState(state, true);
+    })();
+  </script>
+</body>
+</html>`;
+}
+
+function switchToNextDesktopPetMascot() {
+  const locale = (currentPetState && currentPetState.locale) || readLocaleFromDisk();
+  const isEn = locale === 'en';
+  const list =
+    currentPetState &&
+    Array.isArray(currentPetState.availableMascots) &&
+    currentPetState.availableMascots.length > 0
+      ? currentPetState.availableMascots
+      : BUILTIN_PET_DEFAULTS.map((b) => ({ id: b.id, name: isEn ? b.nameEn : b.nameZh }));
+  if (list.length <= 1) return { ok: false };
+  const currentId = currentPetState ? currentPetState.id : list[0].id;
+  const idx = list.findIndex((m) => m.id === currentId);
+  const next = list[(idx + 1) % list.length];
+  if (!next || !next.id) return { ok: false };
+
+  emitDesktopPetEvent({ type: 'switch_mascot', mascotId: next.id });
+
+  // Optimistically update built-in mascot right away so switching feels instantaneous even if main window is hidden
+  const builtin = BUILTIN_PET_DEFAULTS.find((b) => b.id === next.id);
+  if (builtin) {
+    openOrUpdateDesktopPetWindow(
+      {
+        ...(currentPetState || {}),
+        id: builtin.id,
+        name: next.name || (isEn ? builtin.nameEn : builtin.nameZh),
+        imageSrc: builtin.imageSrc,
+        accent: builtin.accent,
+        locale,
+        bubbleText: '',
+      },
+      { createIfClosed: false },
+    );
+  }
+  return { ok: true, mascotId: next.id };
+}
+
+function showDesktopPetContextMenu() {
+  if (!petWindow || petWindow.isDestroyed()) return;
+  const locale = (currentPetState && currentPetState.locale) || readLocaleFromDisk();
+  const isEn = locale === 'en';
+  const list =
+    currentPetState &&
+    Array.isArray(currentPetState.availableMascots) &&
+    currentPetState.availableMascots.length > 0
+      ? currentPetState.availableMascots
+      : BUILTIN_PET_DEFAULTS.map((b) => ({ id: b.id, name: isEn ? b.nameEn : b.nameZh }));
+  const activeId = currentPetState ? currentPetState.id : 'neon-cat';
+
+  const template = [
+    {
+      label: isEn ? 'Show MarkLoop Main Window' : '打开圈圈划划主窗口',
+      click: () => {
+        showAndFocusMainWindow();
+        emitDesktopPetEvent({ type: 'focus_main' });
+      },
+    },
+    ...(list.length > 1
+      ? [
+          {
+            label: isEn ? 'Switch Companion' : '切换学习小搭档',
+            submenu: list.map((m) => ({
+              label: m.name,
+              type: 'radio',
+              checked: m.id === activeId,
+              click: () => {
+                emitDesktopPetEvent({ type: 'switch_mascot', mascotId: m.id });
+                const builtin = BUILTIN_PET_DEFAULTS.find((b) => b.id === m.id);
+                if (builtin) {
+                  openOrUpdateDesktopPetWindow(
+                    {
+                      ...(currentPetState || {}),
+                      id: builtin.id,
+                      name: m.name,
+                      imageSrc: builtin.imageSrc,
+                      accent: builtin.accent,
+                      locale,
+                      bubbleText: '',
+                    },
+                    { createIfClosed: false },
+                  );
+                }
+              },
+            })),
+          },
+        ]
+      : []),
+    {
+      label: isEn ? 'View Study Stamps' : '查看学习印章',
+      click: () => {
+        showAndFocusMainWindow();
+        emitDesktopPetEvent({ type: 'open_stamps' });
+      },
+    },
+    { type: 'separator' },
+    {
+      label: isEn ? 'Hide Desktop Pet' : '收起桌面桌宠',
+      click: () => {
+        closeDesktopPetWindow();
+      },
+    },
+  ];
+
+  try {
+    Menu.buildFromTemplate(template).popup({ window: petWindow });
+  } catch (err) {
+    bootLog('PET_MENU_ERR', err instanceof Error ? err.message : String(err));
+  }
+}
+
+function openOrUpdateDesktopPetWindow(rawPayload, options = {}) {
+  const createIfClosed = options.createIfClosed !== false;
+  const nextState = normalizeDesktopPetPayload(rawPayload);
+  currentPetState = nextState;
+
+  if (petWindow && !petWindow.isDestroyed()) {
+    try {
+      petWindow.setTitle(nextState.name || '圈圈划划');
+      if (petWindowReady && petWindow.webContents && !petWindow.webContents.isDestroyed()) {
+        petWindow.webContents.send('desktop:pet-update', nextState);
+      }
+      if (!IS_SMOKE_TEST) {
+        petWindow.setAlwaysOnTop(true, 'floating');
+        if (!petWindow.isVisible()) {
+          petWindow.showInactive();
+        }
+      }
+      refreshTrayMenu();
+      return { ok: true, open: true };
+    } catch (err) {
+      bootLog('PET_UPDATE_ERR', err instanceof Error ? err.message : String(err));
+      return { ok: false, open: isDesktopPetOpen() };
+    }
+  }
+
+  if (!createIfClosed) {
+    return { ok: true, open: false };
+  }
+
+  try {
+    const pos = readSavedPetPosition();
+    const win = new BrowserWindow({
+      width: PET_WIN_WIDTH,
+      height: PET_WIN_HEIGHT,
+      x: pos.x,
+      y: pos.y,
+      transparent: true,
+      frame: false,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      resizable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      hasShadow: false,
+      backgroundColor: '#00000000',
+      show: false,
+      title: nextState.name || '圈圈划划',
+      icon: resolveWindowIcon(),
+      webPreferences: {
+        preload: path.join(__dirname, 'pet-preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+
+    petWindow = win;
+    petWindowReady = false;
+    win.setAlwaysOnTop(true, 'floating');
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (event, url) => {
+      if (!url.startsWith('data:text/html')) {
+        event.preventDefault();
+      }
+    });
+
+    win.webContents.once('did-finish-load', () => {
+      if (petWindow !== win || win.isDestroyed()) return;
+      petWindowReady = true;
+      if (currentPetState && currentPetState !== nextState) {
+        try {
+          win.webContents.send('desktop:pet-update', currentPetState);
+        } catch {
+          // Ignore sync race
+        }
+      }
+    });
+
+    let revealed = false;
+    const revealPet = (reason) => {
+      if (revealed || win.isDestroyed() || IS_SMOKE_TEST) return;
+      revealed = true;
+      try {
+        win.setAlwaysOnTop(true, 'floating');
+        win.showInactive();
+        bootLog('PET_OPEN', JSON.stringify({ id: nextState.id, reason, bounds: win.getBounds() }));
+      } catch (err) {
+        bootLog('PET_REVEAL_ERR', err instanceof Error ? err.message : String(err));
+      }
+    };
+
+    if (!IS_SMOKE_TEST) {
+      win.once('ready-to-show', () => revealPet('ready-to-show'));
+      const fallbackTimer = setTimeout(() => revealPet('fallback-250ms'), 250);
+      win.once('closed', () => clearTimeout(fallbackTimer));
+    } else {
+      bootLog('PET_OPEN', JSON.stringify({ id: nextState.id, smoke: true }));
+    }
+
+    win.on('closed', () => {
+      const wasSilent = petClosingSilently;
+      if (petWindow === win) {
+        petWindow = null;
+        petWindowReady = false;
+      }
+      refreshTrayMenu();
+      if (!wasSilent && !isQuitting && !isShuttingDown) {
+        emitDesktopPetEvent({ type: 'closed' });
+      }
+    });
+
+    const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(buildDesktopPetHtml(nextState))}`;
+    win.loadURL(dataUrl).catch((err) => {
+      bootLog('PET_LOAD_ERR', err instanceof Error ? err.message : String(err));
+    });
+
+    refreshTrayMenu();
+    return { ok: true, open: true };
+  } catch (err) {
+    bootLog('PET_CREATE_ERR', err instanceof Error ? err.message : String(err));
+    petWindow = null;
+    petWindowReady = false;
+    return { ok: false, open: false };
+  }
+}
+
+function closeDesktopPetWindow(options = {}) {
+  const silent = Boolean(options && options.silent);
+  const win = petWindow;
+  if (!win) {
+    refreshTrayMenu();
+    return;
+  }
+  petWindow = null;
+  petWindowReady = false;
+  const prevSilent = petClosingSilently;
+  if (silent) {
+    petClosingSilently = true;
+  }
+  try {
+    if (!win.isDestroyed()) {
+      win.destroy();
+    }
+  } catch {
+    // Ignore teardown race
+  } finally {
+    petClosingSilently = prevSilent;
+    refreshTrayMenu();
+    if (!silent && !isQuitting && !isShuttingDown) {
+      emitDesktopPetEvent({ type: 'closed' });
+    }
+  }
+}
+
 /**
  * Prefer `assets/icon.png` for BrowserWindow icons because Electron's
  * `nativeImage` reads PNG reliably from inside `app.asar` on Windows (whereas
@@ -1795,6 +2945,7 @@ function createMainWindow() {
   win.on('close', (event) => {
     if (isQuitting || isShuttingDown || IS_SMOKE_TEST) {
       closeAllStickyWindows();
+      closeDesktopPetWindow({ silent: true });
       destroyTray();
       return;
     }
@@ -1804,7 +2955,10 @@ function createMainWindow() {
       event.preventDefault();
       ensureTray();
       win.hide();
-      bootLog('WINDOW_HIDE_TO_TRAY', JSON.stringify({ behavior: 'tray', stickyCount: stickyWindows.size }));
+      bootLog(
+        'WINDOW_HIDE_TO_TRAY',
+        JSON.stringify({ behavior: 'tray', stickyCount: stickyWindows.size, petOpen: isDesktopPetOpen() }),
+      );
       return;
     }
 
@@ -1812,6 +2966,7 @@ function createMainWindow() {
       isQuitting = true;
       isShuttingDown = true;
       closeAllStickyWindows();
+      closeDesktopPetWindow({ silent: true });
       destroyTray();
       return;
     }
@@ -1839,6 +2994,7 @@ function createMainWindow() {
     if (mainWindow === win) {
       mainWindow = null;
       closeAllStickyWindows();
+      closeDesktopPetWindow({ silent: true });
       destroyTray();
     }
   });
@@ -1898,6 +3054,11 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
         hasRespondCloseRequest: Boolean(bridge && typeof bridge.respondCloseRequest === 'function'),
         hasOnCloseBehaviorChanged: Boolean(bridge && typeof bridge.onCloseBehaviorChanged === 'function'),
         hasContextActionBridge: Boolean(bridge && typeof bridge.onContextAction === 'function'),
+        hasOpenDesktopPet: Boolean(bridge && typeof bridge.openDesktopPet === 'function'),
+        hasUpdateDesktopPet: Boolean(bridge && typeof bridge.updateDesktopPet === 'function'),
+        hasCloseDesktopPet: Boolean(bridge && typeof bridge.closeDesktopPet === 'function'),
+        hasIsDesktopPetOpen: Boolean(bridge && typeof bridge.isDesktopPetOpen === 'function'),
+        hasOnDesktopPetEvent: Boolean(bridge && typeof bridge.onDesktopPetEvent === 'function'),
         rootTextLen: latestText.length,
       };
     })()
@@ -1912,6 +3073,15 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
       probe.hasOnCloseRequested &&
       probe.hasRespondCloseRequest &&
       probe.hasOnCloseBehaviorChanged,
+  );
+
+  const hasDesktopPetBridge = Boolean(
+    probe &&
+      probe.hasOpenDesktopPet &&
+      probe.hasUpdateDesktopPet &&
+      probe.hasCloseDesktopPet &&
+      probe.hasIsDesktopPetOpen &&
+      probe.hasOnDesktopPetEvent,
   );
 
   let floatStickyIpcOk = false;
@@ -1973,6 +3143,115 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
     }
   }
 
+  let desktopPetIpcOk = false;
+  if (hasDesktopPetBridge) {
+    try {
+      const openRes = await win.webContents.executeJavaScript(
+        `window.learningOSDesktop.openDesktopPet({
+          id: 'neon-cat',
+          name: '圈圈',
+          imageSrc: './mascots/neon-cat.webp',
+          accent: 'lilac',
+          locale: 'zh-CN',
+          quotes: ['喵～测试冒泡'],
+          bubbleText: '圈圈桌宠就位！',
+          mood: 'celebrate',
+          focusTimerText: '24:59',
+          availableMascots: [
+            { id: 'neon-cat', name: '圈圈' },
+            { id: 'custom', name: '自定义桌宠' }
+          ]
+        })`,
+        true,
+      );
+      const isOpenAfterOpen = await win.webContents.executeJavaScript(
+        `window.learningOSDesktop.isDesktopPetOpen()`,
+        true,
+      );
+      let petDomOk = false;
+      if (petWindow && !petWindow.isDestroyed()) {
+        petWindow.webContents.on('console-message', (details, legacyLevel, legacyMessage) => {
+          const isObj = details && typeof details === 'object' && 'level' in details;
+          const isErr = isObj ? details.level === 'error' : legacyLevel >= 3;
+          const msg = isObj ? String(details.message || '') : String(legacyMessage || '');
+          if (isErr && msg) {
+            smokeConsoleErrors.push(`[pet] ${msg.slice(0, 280)}`);
+          }
+        });
+        if (petWindow.webContents.isLoading()) {
+          await new Promise((resolve) => {
+            const t = setTimeout(resolve, 2000);
+            petWindow.webContents.once('did-finish-load', () => {
+              clearTimeout(t);
+              resolve();
+            });
+          });
+        }
+        const petProbe = await petWindow.webContents
+          .executeJavaScript(
+            `(() => {
+              const img = document.getElementById('petAvatar');
+              const src = img ? img.getAttribute('src') || '' : '';
+              return {
+                hasBridge: Boolean(window.petBridge && typeof window.petBridge.setPosition === 'function' && typeof window.petBridge.openContextMenu === 'function'),
+                hasInlineWebp: src.startsWith('data:image/webp;base64,'),
+                hasBubble: Boolean(document.getElementById('speechBubble')),
+                hasHoverBar: Boolean(document.getElementById('hoverBar')),
+              };
+            })()`,
+            true,
+          )
+          .catch(() => null);
+        petDomOk = Boolean(
+          petProbe &&
+            petProbe.hasBridge &&
+            petProbe.hasInlineWebp &&
+            petProbe.hasBubble &&
+            petProbe.hasHoverBar &&
+            petWindow.isAlwaysOnTop(),
+        );
+      }
+      const updateRes = await win.webContents.executeJavaScript(
+        `window.learningOSDesktop.updateDesktopPet({
+          id: 'custom',
+          name: 'Quanquan',
+          imageSrc: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+          accent: 'lilac',
+          locale: 'en',
+          mood: 'idle',
+          focusTimerText: '19:00'
+        })`,
+        true,
+      );
+      const closeRes = await win.webContents.executeJavaScript(
+        `window.learningOSDesktop.closeDesktopPet()`,
+        true,
+      );
+      const isOpenAfterClose = await win.webContents.executeJavaScript(
+        `window.learningOSDesktop.isDesktopPetOpen()`,
+        true,
+      );
+      desktopPetIpcOk = Boolean(
+        openRes &&
+          openRes.ok === true &&
+          openRes.open === true &&
+          isOpenAfterOpen === true &&
+          petDomOk &&
+          updateRes &&
+          updateRes.ok === true &&
+          updateRes.open === true &&
+          closeRes &&
+          closeRes.ok === true &&
+          closeRes.open === false &&
+          isOpenAfterClose === false,
+      );
+    } catch {
+      desktopPetIpcOk = false;
+    } finally {
+      closeDesktopPetWindow({ silent: true });
+    }
+  }
+
   let closeBehaviorIpcOk = false;
   if (hasCloseBridge) {
     try {
@@ -2023,8 +3302,10 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
       probe.hasSelectCaptureSource &&
       hasCloseBridge &&
       Boolean(probe.hasContextActionBridge) &&
+      hasDesktopPetBridge &&
       floatStickyIpcOk &&
       stickyPinToggleOk &&
+      desktopPetIpcOk &&
       closeBehaviorIpcOk &&
       probe.rootTextLen >= 120 &&
       smokeConsoleErrors.length === 0 &&
@@ -2045,8 +3326,10 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
     hasCaptureBridge: Boolean(probe && probe.hasListCaptureSources && probe.hasSelectCaptureSource),
     hasCloseBridge,
     hasContextActionBridge: Boolean(probe && probe.hasContextActionBridge),
+    hasDesktopPetBridge,
     floatStickyIpcOk,
     stickyPinToggleOk,
+    desktopPetIpcOk,
     closeBehaviorIpcOk,
     rootTextLen: probe ? probe.rootTextLen : 0,
     consoleErrorCount: smokeConsoleErrors.length,
@@ -2092,6 +3375,7 @@ app.on('before-quit', () => {
   isQuitting = true;
   isShuttingDown = true;
   closeAllStickyWindows();
+  closeDesktopPetWindow({ silent: true });
   destroyTray();
   stopEmbeddedServerAsync().catch(() => {});
 });
@@ -2107,6 +3391,7 @@ process.on('SIGINT', () => {
   isQuitting = true;
   isShuttingDown = true;
   closeAllStickyWindows();
+  closeDesktopPetWindow({ silent: true });
   destroyTray();
   stopEmbeddedServerAsync()
     .catch(() => {})
@@ -2119,6 +3404,7 @@ process.on('SIGTERM', () => {
   isQuitting = true;
   isShuttingDown = true;
   closeAllStickyWindows();
+  closeDesktopPetWindow({ silent: true });
   destroyTray();
   stopEmbeddedServerAsync()
     .catch(() => {})

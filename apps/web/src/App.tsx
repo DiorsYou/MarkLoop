@@ -49,10 +49,15 @@ import {
   onDesktopCloseRequested,
   onDesktopContextAction,
   respondDesktopCloseRequest,
+  subscribeDesktopPetEvent,
 } from './lib/desktop';
 import { setupAutoSync } from './lib/syncClient';
 import { ambientAudio } from './lib/ambientAudio';
-import { getMascotQuote, resolveActiveMascot } from './lib/mascots';
+import {
+  getMascotQuote,
+  isValidMascotId,
+  resolveActiveMascot,
+} from './lib/mascots';
 import { useOsI18n, type OsMessageKey } from './lib/i18n';
 import { useOSStore } from './store/useOSStore';
 import { PluginIcon } from './components/icons/PluginIcons';
@@ -867,6 +872,23 @@ export function App() {
   const syncCloseBehaviorFromDesktop = useOSStore((s) => s.syncCloseBehaviorFromDesktop);
   const ambientMode = useOSStore((s) => s.ambientMode);
   const ambientVolume = useOSStore((s) => s.ambientVolume);
+  const mascotEnabled = useOSStore((s) => s.mascotEnabled);
+  const mascotId = useOSStore((s) => s.mascotId);
+  const customMascot = useOSStore((s) => s.customMascot);
+  const mascotMood = useOSStore((s) => s.mascotMood);
+  const recentUnlockedStampId = useOSStore((s) => s.recentUnlockedStampId);
+  const focusTimer = useOSStore((s) => s.focusTimer);
+  const desktopPetOpen = useOSStore((s) => s.desktopPetOpen);
+  const launchDesktopPet = useOSStore((s) => s.launchDesktopPet);
+  const dismissDesktopPet = useOSStore((s) => s.dismissDesktopPet);
+  const syncDesktopPet = useOSStore((s) => s.syncDesktopPet);
+  const setDesktopPetOpenState = useOSStore((s) => s.setDesktopPetOpenState);
+  const setMascotId = useOSStore((s) => s.setMascotId);
+  const setStampsOpen = useOSStore((s) => s.setStampsOpen);
+
+  const desktopPetBootedRef = useRef(false);
+  const lastPetMoodSeqRef = useRef(0);
+  const lastPetStampRef = useRef<string | null>(null);
 
   const [stickyPopoverOpen, setStickyPopoverOpen] = useState(false);
   const [stickyFilter, setStickyFilter] = useState<'pinned' | 'all'>('pinned');
@@ -1019,6 +1041,71 @@ export function App() {
       ambientAudio.dispose();
     };
   }, []);
+
+  // Auto-launch frameless Windows Desktop Pet once on Electron desktop boot when enabled
+  useEffect(() => {
+    if (!isDesktopApp() || desktopPetBootedRef.current) return;
+    desktopPetBootedRef.current = true;
+    const cur = useOSStore.getState();
+    if (cur.mascotEnabled && cur.desktopPetOpen) {
+      void launchDesktopPet();
+    }
+  }, [launchDesktopPet]);
+
+  // Subscribe to native Desktop Pet events (close, switch companion, open stamps)
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    return subscribeDesktopPetEvent((ev) => {
+      if (ev.type === 'closed') {
+        setDesktopPetOpenState(false);
+        return;
+      }
+      if (ev.type === 'switch_mascot' && ev.mascotId && isValidMascotId(ev.mascotId)) {
+        setMascotId(ev.mascotId);
+        return;
+      }
+      if (ev.type === 'open_stamps') {
+        setStampsOpen(true);
+      }
+    });
+  }, [setDesktopPetOpenState, setMascotId, setStampsOpen]);
+
+  // Live-sync active mascot, locale, mood bubble, and focus timer clock to Desktop Pet
+  const focusTimerRemaining = focusTimer ? focusTimer.remainingSec : null;
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    if (!mascotEnabled && desktopPetOpen) {
+      void dismissDesktopPet();
+      return;
+    }
+    if (!mascotEnabled || !desktopPetOpen) return;
+
+    const moodChanged =
+      mascotMood.seq > 0 && mascotMood.seq !== lastPetMoodSeqRef.current;
+    const stampChanged =
+      Boolean(recentUnlockedStampId) &&
+      recentUnlockedStampId !== lastPetStampRef.current;
+
+    if (moodChanged) {
+      lastPetMoodSeqRef.current = mascotMood.seq;
+    }
+    if (stampChanged) {
+      lastPetStampRef.current = recentUnlockedStampId;
+    }
+
+    void syncDesktopPet(moodChanged || stampChanged);
+  }, [
+    mascotEnabled,
+    desktopPetOpen,
+    mascotId,
+    customMascot,
+    locale,
+    mascotMood,
+    recentUnlockedStampId,
+    focusTimerRemaining,
+    dismissDesktopPet,
+    syncDesktopPet,
+  ]);
 
   // Auto-sync on reconnect, tab resume, and periodic pull for mobile/tablet/web clients
   useEffect(() => {
