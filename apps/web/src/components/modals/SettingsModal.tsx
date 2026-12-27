@@ -2,11 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
+  Award,
   Brain,
   Check,
   Code2,
   Copy,
   Eye,
+  EyeOff,
   Gauge,
   Globe,
   KeyRound,
@@ -44,6 +46,8 @@ import type {
 } from '@learning-os/shared';
 import * as api from '../../lib/api';
 import { isDesktopApp } from '../../lib/desktop';
+import { resolveActiveMascot } from '../../lib/mascots';
+import { STUDY_STAMP_DEFS } from '../../lib/studyStamps';
 import { useOsI18n, type OsMessageKey } from '../../lib/i18n';
 import { useOSStore } from '../../store/useOSStore';
 
@@ -201,8 +205,14 @@ export function SettingsModal() {
   const syncState = useOSStore((s) => s.syncState);
   const customTools = useOSStore((s) => s.customTools);
   const learnerMemoryRevision = useOSStore((s) => s.learnerMemoryRevision);
+  const mascotEnabled = useOSStore((s) => s.mascotEnabled);
+  const mascotId = useOSStore((s) => s.mascotId);
+  const customMascot = useOSStore((s) => s.customMascot);
+  const studyStampStats = useOSStore((s) => s.studyStampStats);
   const setSettingsOpen = useOSStore((s) => s.setSettingsOpen);
   const setSettingsTab = useOSStore((s) => s.setSettingsTab);
+  const setMascotEnabled = useOSStore((s) => s.setMascotEnabled);
+  const setStampsOpen = useOSStore((s) => s.setStampsOpen);
   const saveSettings = useOSStore((s) => s.saveSettings);
   const updatePreferences = useOSStore((s) => s.updatePreferences);
   const resetPreferences = useOSStore((s) => s.resetPreferences);
@@ -1450,6 +1460,74 @@ export function SettingsModal() {
                     {prefNotice && (
                       <p className="text-[11px] font-black text-[var(--em-green)]">{prefNotice}</p>
                     )}
+
+                    {/* Study Companion Mascot & Vintage Stamps */}
+                    {(() => {
+                      const activeMascotPreview = resolveActiveMascot(
+                        mascotId,
+                        customMascot,
+                        locale,
+                      );
+                      return (
+                        <div
+                          data-no-ai-context="true"
+                          className="rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 min-w-0"
+                        >
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <img
+                              src={activeMascotPreview.imageSrc}
+                              alt={activeMascotPreview.name}
+                              className="h-9 w-9 rounded-xl border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] object-cover shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <p className="text-[11.5px] font-black leading-tight truncate">
+                                {t('fun.settings.title')} · {activeMascotPreview.name}
+                              </p>
+                              <p className="text-[10.5px] font-bold text-[var(--ink-soft)] leading-snug mt-0.5 break-words">
+                                {t('fun.settings.desc')}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              data-testid="settings-mascot-toggle"
+                              onClick={() => setMascotEnabled(!mascotEnabled)}
+                              className={`ink-btn px-2.5 py-1 text-[11px] ${
+                                mascotEnabled ? 'fill-mint' : 'bg-[var(--bg-surface)]'
+                              }`}
+                            >
+                              {mascotEnabled ? (
+                                <>
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>{t('fun.settings.showBtn')}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <EyeOff className="w-3.5 h-3.5" />
+                                  <span>{t('fun.settings.hiddenBtn')}</span>
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="settings-open-stamps-btn"
+                              onClick={() => {
+                                setSettingsOpen(false);
+                                setStampsOpen(true);
+                              }}
+                              className="ink-btn fill-cream px-2.5 py-1 text-[11px]"
+                            >
+                              <Award className="w-3.5 h-3.5" />
+                              <span>
+                                {t('fun.settings.openStampsBtn')} (
+                                {studyStampStats.unlockedStamps.length}/{STUDY_STAMP_DEFS.length})
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {isDesktopApp() && (
                       <div className="rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] px-2.5 py-2 space-y-1.5">

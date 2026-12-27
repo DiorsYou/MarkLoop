@@ -8,6 +8,7 @@ import type {
   KnowledgePluginWithCards,
   LearningSkillDefinition,
   PluginChatSessionGroup,
+  TutorVoiceSkin,
 } from '@learning-os/shared';
 import {
   Activity,
@@ -36,6 +37,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Slash,
+  Smile,
   Sparkles,
   Square,
   StickyNote as StickyNoteIcon,
@@ -88,6 +90,50 @@ const REASONING_EFFORT_CYCLE: Array<{
     labelKey: 'agent.effort.high.label',
     hintKey: 'agent.effort.high.hint',
     fill: 'fill-lilac',
+  },
+];
+
+const TUTOR_VOICE_OPTIONS: Array<{
+  id: TutorVoiceSkin;
+  labelKey: WorkbenchMessageKey;
+  hintKey: WorkbenchMessageKey;
+  fill: string;
+}> = [
+  {
+    id: 'default',
+    labelKey: 'agent.voice.default.label',
+    hintKey: 'agent.voice.default.hint',
+    fill: 'fill-paper',
+  },
+  {
+    id: 'neon-cat',
+    labelKey: 'agent.voice.neonCat.label',
+    hintKey: 'agent.voice.neonCat.hint',
+    fill: 'fill-lilac',
+  },
+  {
+    id: 'blue-whale',
+    labelKey: 'agent.voice.blueWhale.label',
+    hintKey: 'agent.voice.blueWhale.hint',
+    fill: 'fill-sky',
+  },
+  {
+    id: 'amber-senior',
+    labelKey: 'agent.voice.amberSenior.label',
+    hintKey: 'agent.voice.amberSenior.hint',
+    fill: 'fill-cream',
+  },
+  {
+    id: 'strict-interviewer',
+    labelKey: 'agent.voice.interviewer.label',
+    hintKey: 'agent.voice.interviewer.hint',
+    fill: 'fill-coral',
+  },
+  {
+    id: 'eli5',
+    labelKey: 'agent.voice.eli5.label',
+    hintKey: 'agent.voice.eli5.hint',
+    fill: 'fill-mint',
   },
 ];
 
@@ -300,11 +346,20 @@ export function AgentPane({
     width: number;
     placeAbove: boolean;
   } | null>(null);
+  const [voiceMenuOpen, setVoiceMenuOpen] = useState(false);
+  const [voiceMenuPos, setVoiceMenuPos] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    placeAbove: boolean;
+  } | null>(null);
   const [actingSessionId, setActingSessionId] = useState<string | null>(null);
 
   const paneRootRef = useRef<HTMLDivElement | null>(null);
   const historyTriggerRef = useRef<HTMLButtonElement | null>(null);
   const historyPopoverRef = useRef<HTMLDivElement | null>(null);
+  const voiceTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const voicePopoverRef = useRef<HTMLDivElement | null>(null);
   const feedScrollRef = useRef<HTMLDivElement | null>(null);
   const thinkingScrollRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
@@ -354,6 +409,8 @@ export function AgentPane({
   const rejectToolProposal = useOSStore((s) => s.rejectToolProposal);
   const setCompareCard = useOSStore((s) => s.setCompareCard);
   const setXrayOpen = useOSStore((s) => s.setXrayOpen);
+  const tutorStyle = useOSStore((s) => s.tutorStyle);
+  const setTutorStyle = useOSStore((s) => s.setTutorStyle);
 
   const chatScopeMode = chatScopeModeByPlugin[plugin.id] ?? 'card';
   const pluginScopeId = getPluginChatScopeId(plugin.id);
@@ -536,6 +593,57 @@ export function AgentPane({
       window.removeEventListener('scroll', updateHistoryPopoverPosition, true);
     };
   }, [historyOpen, updateHistoryPopoverPosition]);
+
+  const updateVoiceMenuPosition = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const width = Math.min(256, window.innerWidth - 24);
+    const trigger = voiceTriggerRef.current;
+    if (trigger && trigger.getClientRects().length > 0) {
+      const rect = trigger.getBoundingClientRect();
+      const left = Math.max(
+        12,
+        Math.min(rect.left, window.innerWidth - width - 12)
+      );
+      const placeAbove = rect.top > 240 || window.innerHeight - rect.bottom < 240;
+      const top = placeAbove
+        ? Math.max(12, rect.top - 6)
+        : Math.min(window.innerHeight - 12, rect.bottom + 6);
+      setVoiceMenuPos({ top, left, width, placeAbove });
+      return;
+    }
+    const left = Math.max(12, Math.round((window.innerWidth - width) / 2));
+    setVoiceMenuPos({ top: Math.max(16, window.innerHeight - 280), left, width, placeAbove: false });
+  }, []);
+
+  useEffect(() => {
+    if (!voiceMenuOpen) return;
+    updateVoiceMenuPosition();
+
+    const handleMouseDown = (e: MouseEvent) => {
+      const target = e.target;
+      if (!(target instanceof Node)) return;
+      if (voiceTriggerRef.current?.contains(target)) return;
+      if (voicePopoverRef.current?.contains(target)) return;
+      setVoiceMenuOpen(false);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setVoiceMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleMouseDown);
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
+    window.addEventListener('resize', updateVoiceMenuPosition);
+    window.addEventListener('scroll', updateVoiceMenuPosition, true);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      window.removeEventListener('keydown', handleKeyDown, { capture: true });
+      window.removeEventListener('resize', updateVoiceMenuPosition);
+      window.removeEventListener('scroll', updateVoiceMenuPosition, true);
+    };
+  }, [voiceMenuOpen, updateVoiceMenuPosition]);
 
   const handleStartNewSession = async (fromClearCommand = false) => {
     if (isStreamingHere) return;
@@ -1441,6 +1549,10 @@ export function AgentPane({
   const currentEffortMeta =
     REASONING_EFFORT_CYCLE.find((item) => item.id === reasoningEffort) ??
     REASONING_EFFORT_CYCLE[1];
+
+  const currentVoiceMeta =
+    TUTOR_VOICE_OPTIONS.find((item) => item.id === tutorStyle) ??
+    TUTOR_VOICE_OPTIONS[0];
 
   const cycleReasoningEffort = () => {
     const idx = REASONING_EFFORT_CYCLE.findIndex((item) => item.id === reasoningEffort);
@@ -3075,6 +3187,37 @@ export function AgentPane({
               >
                 {t('agent.effortPill', { label: t(currentEffortMeta.labelKey) })}
               </button>
+              <button
+                ref={voiceTriggerRef}
+                type="button"
+                data-testid="tutor-style-trigger"
+                aria-haspopup="listbox"
+                aria-expanded={voiceMenuOpen}
+                onClick={() => {
+                  if (voiceMenuOpen) {
+                    setVoiceMenuOpen(false);
+                  } else {
+                    updateVoiceMenuPosition();
+                    setVoiceMenuOpen(true);
+                  }
+                }}
+                title={t('agent.voice.tooltip', {
+                  label: t(currentVoiceMeta.labelKey),
+                  hint: t(currentVoiceMeta.hintKey),
+                })}
+                className={`min-h-[38px] lg:min-h-0 px-2.5 lg:px-2 py-1.5 lg:py-1 rounded-lg border-[1.5px] border-current text-xs lg:text-[11px] font-black inline-flex items-center gap-1 cursor-pointer touch-manipulation max-w-full ${
+                  tutorStyle === 'default'
+                    ? 'fill-paper hover:bg-[var(--fill-lilac)]'
+                    : `${currentVoiceMeta.fill} shadow-[1.5px_1.5px_0_var(--shadow-ink)]`
+                }`}
+              >
+                <Smile className="w-3.5 h-3.5 lg:w-3 lg:h-3 shrink-0" />
+                <span className="truncate">
+                  {t('agent.voice.pill', {
+                    label: t(currentVoiceMeta.labelKey),
+                  })}
+                </span>
+              </button>
             </div>
 
             <div className="flex flex-wrap items-center gap-1 shrink-0">
@@ -3128,6 +3271,82 @@ export function AgentPane({
           </div>
         </div>
       </div>
+
+      {/* Viewport-Clamped AI Tutor Voice Skin Selector Popover */}
+      {voiceMenuOpen &&
+        voiceMenuPos &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={voicePopoverRef}
+            role="listbox"
+            data-testid="tutor-style-popover"
+            data-no-ai-context="true"
+            aria-label={t('agent.voice.menuTitle')}
+            style={{
+              position: 'fixed',
+              top: voiceMenuPos.top,
+              left: voiceMenuPos.left,
+              width: voiceMenuPos.width,
+              transform: voiceMenuPos.placeAbove ? 'translateY(-100%)' : undefined,
+            }}
+            className="z-[80] ink-box fill-paper overflow-hidden shadow-[4px_4px_0_var(--shadow-ink)]"
+          >
+            <div className="px-2.5 py-1.5 border-b-2 border-current fill-lilac flex items-center justify-between gap-2">
+              <span className="text-[11px] font-black inline-flex items-center gap-1 min-w-0 truncate">
+                <Smile className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t('agent.voice.menuTitle')}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setVoiceMenuOpen(false)}
+                aria-label={t('agent.voice.closeAria')}
+                className="p-0.5 rounded hover:bg-black/10 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="p-1.5 space-y-1 max-h-[280px] overflow-y-auto overflow-x-hidden ink-scroll">
+              {TUTOR_VOICE_OPTIONS.map((opt) => {
+                const active = tutorStyle === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    data-testid="tutor-style-option"
+                    data-voice-id={opt.id}
+                    onClick={() => {
+                      setTutorStyle(opt.id);
+                      setVoiceMenuOpen(false);
+                      textareaRef.current?.focus();
+                    }}
+                    className={`w-full min-w-0 text-left px-2 py-1.5 rounded-lg border-[1.5px] transition-all cursor-pointer flex items-start justify-between gap-1.5 ${
+                      active
+                        ? `border-current ${opt.fill} shadow-[1.5px_1.5px_0_var(--shadow-ink)]`
+                        : 'border-transparent hover:border-current/45 hover:bg-[var(--bg-muted)]'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11.5px] font-black leading-snug truncate">
+                        {t(opt.labelKey)}
+                      </div>
+                      <div className="text-[10px] font-medium opacity-75 leading-snug break-words">
+                        {t(opt.hintKey)}
+                      </div>
+                    </div>
+                    {active && (
+                      <Check className="w-3.5 h-3.5 shrink-0 mt-0.5 em-green" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* Drag-Over Compare Drop Overlay */}
       {isDropTarget && (

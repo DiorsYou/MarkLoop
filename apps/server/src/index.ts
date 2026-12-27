@@ -354,6 +354,15 @@ const inkContextSchema = z.object({
   updatedAt: z.string().max(64),
 });
 
+const tutorStyleEnum = z.enum([
+  'default',
+  'neon-cat',
+  'blue-whale',
+  'amber-senior',
+  'strict-interviewer',
+  'eli5',
+]);
+
 const agentChatSchema = z.object({
   pluginId: z.string().min(1),
   cardId: z.string().min(1),
@@ -371,6 +380,7 @@ const agentChatSchema = z.object({
   enabledRefNames: z.array(z.string()).optional(),
   strictGrounding: z.boolean().optional(),
   reasoningEffort: z.enum(['low', 'medium', 'high']).optional(),
+  tutorStyle: tutorStyleEnum.optional(),
   locale: z.enum(['zh-CN', 'en']).optional(),
   inkContext: inkContextSchema.optional(),
 });
@@ -379,6 +389,7 @@ const osCommandSchema = z.object({
   message: z.string().min(1),
   mode: z.enum(['auto', 'reasoner']).optional().default('auto'),
   reasoningEffort: z.enum(['low', 'medium', 'high']).optional(),
+  tutorStyle: tutorStyleEnum.optional(),
   locale: z.enum(['zh-CN', 'en']).optional(),
   stickyId: z.string().min(1).optional(),
   pluginId: z.string().min(1).optional(),

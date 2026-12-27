@@ -393,6 +393,14 @@ export interface LearningSkillDefinition {
   localAction?: 'clear_chat' | 'compact_chat' | 'resume_chat';
 }
 
+export type TutorVoiceSkin =
+  | 'default'
+  | 'neon-cat'
+  | 'blue-whale'
+  | 'amber-senior'
+  | 'strict-interviewer'
+  | 'eli5';
+
 export interface AgentChatRequest {
   pluginId: string;
   cardId: string;
@@ -400,6 +408,8 @@ export interface AgentChatRequest {
   chatScopeId?: string;
   message: string;
   mode: 'explain' | 'socratic' | 'quiz' | 'reasoner';
+  /** Optional tutor voice skin / persona tone */
+  tutorStyle?: TutorVoiceSkin;
   compareCardId?: string;
   widgetTelemetry?: Record<string, unknown>;
   frameDataUrl?: string; // Single frame capture from video player for Vision Slot -> DeepSeek bridge
@@ -429,6 +439,8 @@ export interface OSCommandRequest {
   mode?: 'auto' | 'reasoner';
   reasoningEffort?: 'low' | 'medium' | 'high';
   locale?: AppLocale;
+  /** Optional tutor voice skin / persona tone */
+  tutorStyle?: TutorVoiceSkin;
   stickyId?: string;
   pluginId?: string;
   cardId?: string;
@@ -493,6 +505,7 @@ export interface DesktopBridge {
     text: string;
     accent: AccentToken;
     locale?: AppLocale;
+    mascot?: { name: string; imageSrc: string; quote?: string };
   }) => Promise<{ ok: boolean; windowCount?: number } | void>;
   listCaptureSources?: () => Promise<DesktopCaptureSource[]>;
   selectCaptureSource?: (sourceId: string | null) => Promise<void>;

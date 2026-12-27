@@ -30,6 +30,7 @@ import {
 import {
   ContextEngine,
   buildStableSystemPrefix,
+  buildTutorVoiceDirective,
   estimateTokens,
   extractVideoTranscriptWindow,
 } from '../src/harness/context-engine.js';
@@ -5387,5 +5388,132 @@ code = compile("1 + 1", "<str>", "eval")
     } finally {
       batchJobManager.clear();
     }
+  });
+
+  it('supports AI Tutor Voice Skins (tutorStyle) in dynamic tail context while preserving zero-token default and byte-identical KV-cache prefix', async () => {
+    const app = createApp(store);
+    const plugin = store.listPlugins()[0];
+    const card = plugin.cards[0];
+    const engine = new ContextEngine();
+    const expectedPrefix = buildStableSystemPrefix(plugin);
+
+    // 1. Absent or 'default' injects ZERO extra tokens
+    expect(buildTutorVoiceDirective(undefined, 'zh-CN')).toBeNull();
+    expect(buildTutorVoiceDirective('default', 'zh-CN')).toBeNull();
+    expect(buildTutorVoiceDirective('default', 'en')).toBeNull();
+
+    const builtOmitted = await engine.buildContext({
+      settings: store.getSettings(),
+      plugin,
+      card,
+      history: [],
+      userMessage: '讲讲注意力机制',
+      mode: 'explain',
+      allowRemoteCompaction: false,
+    });
+    const builtDefault = await engine.buildContext({
+      settings: store.getSettings(),
+      plugin,
+      card,
+      history: [],
+      userMessage: '讲讲注意力机制',
+      mode: 'explain',
+      tutorStyle: 'default',
+      allowRemoteCompaction: false,
+    });
+    expect(builtDefault.systemPrefix).toBe(expectedPrefix);
+    expect(builtDefault.messages).toEqual(builtOmitted.messages);
+    expect(builtDefault.budget.totalTokens).toBe(builtOmitted.budget.totalTokens);
+    expect(builtDefault.budget.cachePrefixStable).toBe(true);
+
+    // 2. 'neon-cat' and 'strict-interviewer' inject dynamic tone directives cleanly while keeping static prefix byte-identical
+    const builtNeonZh = await engine.buildContext({
+      settings: store.getSettings(),
+      plugin,
+      card,
+      history: [],
+      userMessage: '讲讲注意力机制',
+      mode: 'explain',
+      tutorStyle: 'neon-cat',
+      locale: 'zh-CN',
+      allowRemoteCompaction: false,
+    });
+    expect(builtNeonZh.budget.cachePrefixStable).toBe(true);
+    expect(builtNeonZh.systemPrefix).toBe(expectedPrefix);
+    expect(builtNeonZh.systemPrefix).not.toContain('小霓猫');
+    expect(JSON.stringify(builtNeonZh.messages)).toContain('小霓猫');
+
+    const builtInterviewerEn = await engine.buildContext({
+      settings: store.getSettings(),
+      plugin,
+      card,
+      history: [],
+      userMessage: 'Explain attention scaling',
+      mode: 'explain',
+      tutorStyle: 'strict-interviewer',
+      locale: 'en',
+      allowRemoteCompaction: false,
+    });
+    expect(builtInterviewerEn.budget.cachePrefixStable).toBe(true);
+    expect(builtInterviewerEn.systemPrefix).toBe(expectedPrefix);
+    const interviewerSerialized = JSON.stringify(builtInterviewerEn.messages);
+    expect(interviewerSerialized).toContain('Strict Interviewer');
+    expect(buildTutorVoiceDirective('strict-interviewer', 'en')).not.toMatch(/[\u4e00-\u9fa5]/);
+
+    // All 5 non-default skins produce valid zh-CN & pure-English directives
+    for (const skin of ['neon-cat', 'blue-whale', 'amber-senior', 'strict-interviewer', 'eli5'] as const) {
+      const zhDir = buildTutorVoiceDirective(skin, 'zh-CN');
+      const enDir = buildTutorVoiceDirective(skin, 'en');
+      expect(zhDir).toBeTruthy();
+      expect(enDir).toBeTruthy();
+      expect(/[\u4e00-\u9fa5]/.test(enDir!)).toBe(false);
+    }
+
+    // 3. POST /api/agent/chat and POST /api/agent/os-command accept valid tutorStyle and reject invalid ones with 400
+    const badChatStyle = await app.request('/api/agent/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pluginId: plugin.id,
+        cardId: card.id,
+        message: '测试口吻校验',
+        tutorStyle: 'pirate-king',
+      }),
+    });
+    expect(badChatStyle.status).toBe(400);
+
+    const okChatStyle = await app.request('/api/agent/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pluginId: plugin.id,
+        cardId: card.id,
+        message: '用小霓猫口吻讲解',
+        tutorStyle: 'neon-cat',
+      }),
+    });
+    expect(okChatStyle.status).toBe(200);
+    const chatEvents = parseSseEvents(await okChatStyle.text());
+    const chatStart = chatEvents.find(
+      (e) => e.event === 'trace' && (e.data as { type?: string }).type === 'loop_start',
+    );
+    expect((chatStart?.data as { detail?: { tutorStyle?: string } })?.detail?.tutorStyle).toBe('neon-cat');
+
+    const okOsStyle = await app.request('/api/agent/os-command', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: '面试官口吻帮我排今天复习计划',
+        tutorStyle: 'strict-interviewer',
+      }),
+    });
+    expect(okOsStyle.status).toBe(200);
+    const osEvents = parseSseEvents(await okOsStyle.text());
+    const osStart = osEvents.find(
+      (e) => e.event === 'trace' && (e.data as { type?: string }).type === 'loop_start',
+    );
+    expect((osStart?.data as { detail?: { tutorStyle?: string } })?.detail?.tutorStyle).toBe(
+      'strict-interviewer',
+    );
   });
 });

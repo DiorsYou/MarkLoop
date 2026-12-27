@@ -273,6 +273,11 @@ export async function floatDesktopSticky(sticky: {
   text: string;
   accent: AccentToken;
   locale?: AppLocale;
+  mascot?: {
+    name: string;
+    imageSrc: string;
+    quote?: string;
+  };
 }): Promise<boolean> {
   const activeLocale = sticky.locale ?? getStoredLocale();
 

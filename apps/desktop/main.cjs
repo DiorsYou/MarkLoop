@@ -1022,6 +1022,69 @@ function buildSplashHtml(subtitle, errorMessage) {
 </html>`;
 }
 
+const SAFE_MASCOT_BASENAME_RE = /^[a-z0-9-]+\.(webp|png|jpg)$/;
+const INLINE_MASCOT_DATA_URI_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=\s]+$/i;
+const MAX_MASCOT_DATA_URI_LEN = 350_000;
+const MAX_MASCOT_FILE_BYTES = 260_000;
+
+function resolveStickyMascotDataUri(rawImageSrc) {
+  if (typeof rawImageSrc !== 'string') return null;
+  const trimmed = rawImageSrc.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.length <= MAX_MASCOT_DATA_URI_LEN && INLINE_MASCOT_DATA_URI_RE.test(trimmed)) {
+    return trimmed.replace(/\s+/g, '');
+  }
+
+  try {
+    const cleanPath = trimmed.split(/[?#]/)[0];
+    if (cleanPath.includes('..')) return null;
+    const normalized = cleanPath.replace(/\\/g, '/');
+    let relAfter = null;
+    if (/^(?:\.\/|\/)?mascots\/([^/]+)$/.test(normalized)) {
+      relAfter = normalized.replace(/^(?:\.\/|\/)?mascots\//, '');
+    } else if (/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/mascots\/([^/]+)$/i.test(normalized)) {
+      relAfter = normalized.replace(/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/mascots\//i, '');
+    }
+    if (!relAfter || !SAFE_MASCOT_BASENAME_RE.test(relAfter)) return null;
+
+    const candidateDirs = [
+      path.join(resolveBundleRoot(), 'web', 'mascots'),
+      path.resolve(__dirname, '../web/dist/mascots'),
+      path.resolve(__dirname, '../web/public/mascots'),
+    ];
+
+    for (const dir of candidateDirs) {
+      const resolvedDir = path.resolve(dir);
+      const candidateFile = path.resolve(resolvedDir, relAfter);
+      if (path.dirname(candidateFile) !== resolvedDir) continue;
+      if (!fs.existsSync(candidateFile)) continue;
+      const stat = fs.statSync(candidateFile);
+      if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_MASCOT_FILE_BYTES) continue;
+      const ext = path.extname(relAfter).toLowerCase();
+      const mime = ext === '.png' ? 'image/png' : ext === '.jpg' ? 'image/jpeg' : 'image/webp';
+      const b64 = fs.readFileSync(candidateFile).toString('base64');
+      const uri = `data:${mime};base64,${b64}`;
+      if (uri.length <= MAX_MASCOT_DATA_URI_LEN) {
+        return uri;
+      }
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
+function normalizeStickyMascot(rawMascot) {
+  if (!rawMascot || typeof rawMascot !== 'object') return null;
+  const imageDataUri = resolveStickyMascotDataUri(rawMascot.imageSrc);
+  if (!imageDataUri) return null;
+  const name = typeof rawMascot.name === 'string' ? rawMascot.name.trim().slice(0, 40) : '';
+  const quote = typeof rawMascot.quote === 'string' ? rawMascot.quote.trim().slice(0, 120) : '';
+  return { name, quote, imageDataUri };
+}
+
 function buildStickyHtml(sticky) {
   const palette = STICKY_ACCENTS[sticky.accent] || STICKY_ACCENTS.cream;
   const isEn = sticky.locale === 'en';
@@ -1036,6 +1099,12 @@ function buildStickyHtml(sticky) {
   const closeTitle = isEn ? 'Close floating sticky (Esc)' : '关闭悬浮便签 (Esc)';
   const footerLeft = isEn ? 'MarkLoop' : '圈圈划划 · MarkLoop';
   const footerRight = isEn ? 'Drag top bar · Esc close' : '拖动顶部移动 · Esc 关闭';
+  const mascot = sticky.mascot && sticky.mascot.imageDataUri ? sticky.mascot : null;
+  const mascotToggleHideTitle = isEn ? 'Hide mini mascot' : '隐藏角落小搭档';
+  const mascotToggleShowTitle = isEn ? 'Show mini mascot' : '显示角落小搭档';
+  const mascotTooltip = mascot
+    ? [mascot.name, mascot.quote].filter(Boolean).join(' · ') || (isEn ? 'Study Buddy' : '学习小搭档')
+    : '';
 
   return `<!DOCTYPE html>
 <html lang="${htmlLang}">
@@ -1056,6 +1125,7 @@ function buildStickyHtml(sticky) {
     font-family: "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", system-ui, sans-serif;
   }
   .frame {
+    position: relative;
     width: 100%;
     height: 100%;
     display: flex;
@@ -1093,6 +1163,29 @@ function buildStickyHtml(sticky) {
     align-items: center;
     gap: 6px;
     flex-shrink: 0;
+  }
+  .mascot-btn {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    border: 1.5px solid #1E1D1B;
+    background: #FFFDF8;
+    color: #1E1D1B;
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 1.5px 1.5px 0 #1E1D1B;
+    padding: 0;
+  }
+  .mascot-btn.off {
+    opacity: 0.55;
+    box-shadow: none;
+  }
+  .mascot-btn:hover {
+    background: #FDF0C4;
   }
   .pin-btn {
     height: 24px;
@@ -1145,6 +1238,12 @@ function buildStickyHtml(sticky) {
     overflow-y: auto;
     padding: 12px 14px;
   }
+  .body.has-mascot {
+    padding-bottom: 52px;
+  }
+  .frame.mascot-hidden .body.has-mascot {
+    padding-bottom: 12px;
+  }
   .title {
     margin: 0 0 8px 0;
     font-size: 15px;
@@ -1161,6 +1260,34 @@ function buildStickyHtml(sticky) {
     word-break: break-word;
     color: #2A2825;
   }
+  .mascot-badge {
+    position: absolute;
+    right: 10px;
+    bottom: 31px;
+    width: 42px;
+    height: 42px;
+    border-radius: 10px;
+    border: 2px solid #1E1D1B;
+    background: #FFFDF8;
+    box-shadow: 2px 2px 0 #1E1D1B;
+    overflow: hidden;
+    z-index: 5;
+    user-select: none;
+    transition: transform 120ms ease;
+  }
+  .mascot-badge:hover {
+    transform: translate(-1px, -1px);
+  }
+  .mascot-badge img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    pointer-events: none;
+  }
+  .frame.mascot-hidden .mascot-badge {
+    display: none;
+  }
   .footer {
     padding: 5px 12px;
     border-top: 1.5px dashed rgba(30, 29, 27, 0.25);
@@ -1175,18 +1302,20 @@ function buildStickyHtml(sticky) {
 </style>
 </head>
 <body>
-  <div class="frame">
+  <div id="stickyFrame" class="frame">
     <div class="tape-bar">
       <span class="badge">${escapeHtml(badgeText)}</span>
       <div class="controls">
+        ${mascot ? `<button id="mascotToggleBtn" class="mascot-btn" type="button" title="${escapeHtml(mascotToggleHideTitle)}" aria-label="${escapeHtml(mascotToggleHideTitle)}" aria-pressed="true">🐾</button>` : ''}
         <button id="pinBtn" class="pin-btn" type="button" title="${escapeHtml(pinTitle)}" aria-pressed="true">${escapeHtml(pinLabelOn)}</button>
         <button id="closeBtn" class="close-btn" type="button" title="${escapeHtml(closeTitle)}" aria-label="${escapeHtml(closeTitle)}">×</button>
       </div>
     </div>
-    <div class="body">
+    <div class="body${mascot ? ' has-mascot' : ''}">
       <h1 class="title">${safeTitle}</h1>
       <p class="text">${safeBody}</p>
     </div>
+    ${mascot ? `<div id="mascotBadge" class="mascot-badge" title="${escapeHtml(mascotTooltip)}"><img src="${mascot.imageDataUri}" alt="${escapeHtml(mascot.name || 'Mascot')}" /></div>` : ''}
     <div class="footer">
       <span>${escapeHtml(footerLeft)}</span>
       <span>${escapeHtml(footerRight)}</span>
@@ -1195,10 +1324,15 @@ function buildStickyHtml(sticky) {
   <script>
     (function () {
       var pinned = true;
+      var mascotVisible = true;
+      var frameEl = document.getElementById('stickyFrame');
+      var mascotToggleBtn = document.getElementById('mascotToggleBtn');
       var pinBtn = document.getElementById('pinBtn');
       var closeBtn = document.getElementById('closeBtn');
       var labelOn = ${JSON.stringify(pinLabelOn)};
       var labelOff = ${JSON.stringify(pinLabelOff)};
+      var mascotHideTitle = ${JSON.stringify(mascotToggleHideTitle)};
+      var mascotShowTitle = ${JSON.stringify(mascotToggleShowTitle)};
 
       function closeSelf() {
         if (window.markloopSticky && typeof window.markloopSticky.close === 'function') {
@@ -1217,6 +1351,25 @@ function buildStickyHtml(sticky) {
         } else {
           pinBtn.classList.add('unpinned');
         }
+      }
+
+      if (mascotToggleBtn && frameEl) {
+        mascotToggleBtn.addEventListener('click', function () {
+          mascotVisible = !mascotVisible;
+          if (mascotVisible) {
+            frameEl.classList.remove('mascot-hidden');
+            mascotToggleBtn.classList.remove('off');
+            mascotToggleBtn.setAttribute('aria-pressed', 'true');
+            mascotToggleBtn.setAttribute('title', mascotHideTitle);
+            mascotToggleBtn.setAttribute('aria-label', mascotHideTitle);
+          } else {
+            frameEl.classList.add('mascot-hidden');
+            mascotToggleBtn.classList.add('off');
+            mascotToggleBtn.setAttribute('aria-pressed', 'false');
+            mascotToggleBtn.setAttribute('title', mascotShowTitle);
+            mascotToggleBtn.setAttribute('aria-label', mascotShowTitle);
+          }
+        });
       }
 
       if (pinBtn) {
@@ -1277,6 +1430,7 @@ function openOrUpdateStickyWindow(rawSticky) {
         ? rawSticky.accent
         : 'cream',
     locale,
+    mascot: normalizeStickyMascot(rawSticky.mascot),
   };
 
   const palette = STICKY_ACCENTS[sticky.accent] || STICKY_ACCENTS.cream;

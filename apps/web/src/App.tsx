@@ -51,9 +51,13 @@ import {
   respondDesktopCloseRequest,
 } from './lib/desktop';
 import { setupAutoSync } from './lib/syncClient';
+import { ambientAudio } from './lib/ambientAudio';
+import { getMascotQuote, resolveActiveMascot } from './lib/mascots';
 import { useOsI18n, type OsMessageKey } from './lib/i18n';
 import { useOSStore } from './store/useOSStore';
 import { PluginIcon } from './components/icons/PluginIcons';
+import { StudyMascotDock } from './components/fun/StudyMascotDock';
+import { StudyStampsModal } from './components/fun/StudyStampsModal';
 import { OSHome } from './components/home/OSHome';
 import { StudyWorkbench } from './components/workbench/StudyWorkbench';
 import { ForgePluginModal } from './components/modals/ForgePluginModal';
@@ -151,12 +155,25 @@ function FloatingStickyCard({
 
   const handleFloat = async () => {
     commit();
+    const storeState = useOSStore.getState();
+    const activeMascot = storeState.mascotEnabled
+      ? resolveActiveMascot(storeState.mascotId, storeState.customMascot, locale)
+      : null;
     const ok = await floatDesktopSticky({
       id: sticky.id,
       title: title.trim() || sticky.title || t('sticky.defaultTitle'),
       text,
       accent: sticky.accent,
       locale,
+      ...(activeMascot
+        ? {
+            mascot: {
+              name: activeMascot.name,
+              imageSrc: activeMascot.imageSrc,
+              quote: getMascotQuote(storeState.mascotId, 'idle', locale),
+            },
+          }
+        : {}),
     });
     if (ok) {
       setFloated(true);
@@ -734,6 +751,7 @@ function formatTimerClock(seconds: number): string {
 const FocusTimerPill = React.memo(function FocusTimerPill() {
   const { t } = useOsI18n();
   const focusTimer = useOSStore((s) => s.focusTimer);
+  const ambientMode = useOSStore((s) => s.ambientMode);
   const toggleFocusTimerRunning = useOSStore((s) => s.toggleFocusTimerRunning);
   const tickFocusTimer = useOSStore((s) => s.tickFocusTimer);
   const stopFocusTimer = useOSStore((s) => s.stopFocusTimer);
@@ -765,6 +783,12 @@ const FocusTimerPill = React.memo(function FocusTimerPill() {
         <Check className="w-3.5 h-3.5 shrink-0 stroke-[2.5]" />
       ) : (
         <Timer className="w-3.5 h-3.5 shrink-0 stroke-[2.5]" />
+      )}
+      {ambientMode !== 'off' && (
+        <span
+          title={t('fun.ambient.playingIndicator')}
+          className="h-2 w-2 rounded-full border border-[var(--ink)] bg-[#38BDF8] animate-pulse shrink-0"
+        />
       )}
       <span className="hidden lg:inline max-w-[84px] truncate">{focusTimer.label}</span>
       <span className="font-mono tabular-nums text-[11.5px]">
@@ -841,6 +865,8 @@ export function App() {
   const setSettingsOpen = useOSStore((s) => s.setSettingsOpen);
   const setForgeOpen = useOSStore((s) => s.setForgeOpen);
   const syncCloseBehaviorFromDesktop = useOSStore((s) => s.syncCloseBehaviorFromDesktop);
+  const ambientMode = useOSStore((s) => s.ambientMode);
+  const ambientVolume = useOSStore((s) => s.ambientVolume);
 
   const [stickyPopoverOpen, setStickyPopoverOpen] = useState(false);
   const [stickyFilter, setStickyFilter] = useState<'pinned' | 'all'>('pinned');
@@ -982,6 +1008,17 @@ export function App() {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // Sync offline procedural ambient audio with user's selected mode & volume
+  useEffect(() => {
+    ambientAudio.setState(ambientMode, ambientVolume);
+  }, [ambientMode, ambientVolume]);
+
+  useEffect(() => {
+    return () => {
+      ambientAudio.dispose();
+    };
+  }, []);
 
   // Auto-sync on reconnect, tab resume, and periodic pull for mobile/tablet/web clients
   useEffect(() => {
@@ -1548,6 +1585,8 @@ export function App() {
       <ForgePluginModal />
       <SettingsModal />
       <XRayDrawer />
+      <StudyMascotDock />
+      <StudyStampsModal />
 
       {/* Remote Access Unlock Gate Modal (only shown on HTTP 401 authRequired from remote tunnel/LAN) */}
       <AnimatePresence>

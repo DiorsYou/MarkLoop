@@ -26,11 +26,33 @@ import type {
   PublicSettings,
   StickyNote,
   StudyPlanItem,
+  TutorVoiceSkin,
   UIActionEvent,
   UIPreferences,
   WidgetCommandPayload,
 } from '@learning-os/shared';
 import * as api from '../lib/api';
+import {
+  isValidAmbientMode,
+  type AmbientSoundMode,
+} from '../lib/ambientAudio';
+import {
+  clearCustomMascot,
+  isValidMascotId,
+  loadCustomMascot,
+  saveCustomMascot,
+  type CustomMascot,
+  type MascotId,
+  type MascotMood,
+} from '../lib/mascots';
+import {
+  applyStudyActivity,
+  loadStudyStampStats,
+  saveStudyStampStats,
+  type StudyActivityKind,
+  type StudyStampId,
+  type StudyStampStats,
+} from '../lib/studyStamps';
 import {
   isCapacitorNativeApp,
   isDesktopApp,
@@ -52,6 +74,69 @@ type SettingsTab = 'api' | 'mobile' | 'tools';
 export type ChatScopeMode = 'card' | 'plugin';
 
 const CHAT_SCOPE_MODE_STORAGE_KEY = 'markloop-chat-scope-mode';
+const FUN_PACK_STORAGE_KEY = 'markloop:fun-pack-v1';
+
+const VALID_TUTOR_STYLES = new Set<TutorVoiceSkin>([
+  'default',
+  'neon-cat',
+  'blue-whale',
+  'amber-senior',
+  'strict-interviewer',
+  'eli5',
+]);
+
+interface StoredFunPrefs {
+  mascotEnabled: boolean;
+  mascotId: MascotId;
+  tutorStyle: TutorVoiceSkin;
+  ambientMode: AmbientSoundMode;
+  ambientVolume: number;
+}
+
+function readStoredFunPrefs(): StoredFunPrefs {
+  const fallback: StoredFunPrefs = {
+    mascotEnabled: true,
+    mascotId: 'neon-cat',
+    tutorStyle: 'default',
+    ambientMode: 'off',
+    ambientVolume: 0.35,
+  };
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = localStorage.getItem(FUN_PACK_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return fallback;
+    const obj = parsed as Record<string, unknown>;
+    return {
+      mascotEnabled: typeof obj.mascotEnabled === 'boolean' ? obj.mascotEnabled : true,
+      mascotId: isValidMascotId(obj.mascotId) ? obj.mascotId : 'neon-cat',
+      tutorStyle:
+        typeof obj.tutorStyle === 'string' && VALID_TUTOR_STYLES.has(obj.tutorStyle as TutorVoiceSkin)
+          ? (obj.tutorStyle as TutorVoiceSkin)
+          : 'default',
+      ambientMode: isValidAmbientMode(obj.ambientMode) ? obj.ambientMode : 'off',
+      ambientVolume:
+        typeof obj.ambientVolume === 'number' && Number.isFinite(obj.ambientVolume)
+          ? Math.max(0, Math.min(1, obj.ambientVolume))
+          : 0.35,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function persistFunPrefs(prefs: StoredFunPrefs): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(FUN_PACK_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+const INITIAL_FUN_PREFS = readStoredFunPrefs();
+let mascotMoodSeq = 0;
 
 export function getPluginChatScopeId(pluginId: string): string {
   return `plugin-${pluginId}`;
@@ -136,6 +221,7 @@ export interface SendAgentMessageOpts {
   enabledRefNames?: string[];
   strictGrounding?: boolean;
   reasoningEffort?: 'low' | 'medium' | 'high';
+  tutorStyle?: TutorVoiceSkin;
 }
 
 export interface AbortAgentStreamResult {
@@ -872,6 +958,16 @@ export interface OSStoreState {
   settingsOpen: boolean;
   settingsTab: SettingsTab;
   forgeOpen: boolean;
+  stampsOpen: boolean;
+  mascotEnabled: boolean;
+  mascotId: MascotId;
+  customMascot: CustomMascot | null;
+  tutorStyle: TutorVoiceSkin;
+  ambientMode: AmbientSoundMode;
+  ambientVolume: number;
+  studyStampStats: StudyStampStats;
+  mascotMood: { mood: MascotMood; customQuote?: string; seq: number };
+  recentUnlockedStampId: StudyStampId | null;
 
   bootstrap: () => Promise<void>;
   refreshVault: () => Promise<void>;
@@ -960,6 +1056,16 @@ export interface OSStoreState {
   setSettingsOpen: (v: boolean, tab?: SettingsTab) => void;
   setSettingsTab: (tab: SettingsTab) => void;
   setForgeOpen: (v: boolean) => void;
+  setStampsOpen: (v: boolean) => void;
+  setMascotEnabled: (v: boolean) => void;
+  setMascotId: (id: MascotId) => void;
+  setCustomMascot: (custom: CustomMascot | null) => void;
+  setTutorStyle: (style: TutorVoiceSkin) => void;
+  setAmbientMode: (mode: AmbientSoundMode) => void;
+  setAmbientVolume: (volume: number) => void;
+  triggerMascotEvent: (mood: MascotMood, customQuote?: string) => void;
+  recordStudyActivity: (kind: StudyActivityKind) => void;
+  clearRecentUnlockedStamp: () => void;
   saveSettings: (patch: Record<string, unknown>) => Promise<void>;
   refreshCustomTools: () => Promise<void>;
   refreshBatchJobs: () => Promise<BatchJobRecord[]>;
@@ -1037,6 +1143,16 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   settingsOpen: false,
   settingsTab: 'api',
   forgeOpen: false,
+  stampsOpen: false,
+  mascotEnabled: INITIAL_FUN_PREFS.mascotEnabled,
+  mascotId: INITIAL_FUN_PREFS.mascotId,
+  customMascot: loadCustomMascot(),
+  tutorStyle: INITIAL_FUN_PREFS.tutorStyle,
+  ambientMode: INITIAL_FUN_PREFS.ambientMode,
+  ambientVolume: INITIAL_FUN_PREFS.ambientVolume,
+  studyStampStats: loadStudyStampStats(),
+  mascotMood: { mood: 'idle', seq: 0 },
+  recentUnlockedStampId: null,
 
   bootstrap: async () => {
     set({ loading: true, error: null });
@@ -1577,12 +1693,15 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     let accumulatedReasoning = '';
     let shouldRefreshVault = false;
 
+    get().triggerMascotEvent('thinking');
+
     try {
       await api.streamOSCommand(
         {
           ...req,
           message: trimmed,
           locale: req.locale ?? get().locale,
+          tutorStyle: req.tutorStyle ?? get().tutorStyle,
           interruptedPreviousText,
         },
         {
@@ -1683,6 +1802,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
                 reply: finalReply || s.osCommandState.reply,
               },
             }));
+            get().recordStudyActivity('harness');
+            get().triggerMascotEvent('celebrate');
           },
           onError: (err) => {
             if (myGen !== activeOSGeneration) return;
@@ -1694,6 +1815,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
                 error: err.message,
               },
             }));
+            get().triggerMascotEvent('error');
           },
         },
         controller.signal,
@@ -2075,6 +2197,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       return;
     }
 
+    get().triggerMascotEvent('thinking');
+
     try {
       await api.streamAgentChat(
         {
@@ -2103,6 +2227,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
             typeof opts.strictGrounding === 'boolean' ? opts.strictGrounding : undefined,
           reasoningEffort: opts.reasoningEffort,
           locale: get().locale,
+          tutorStyle: opts.tutorStyle ?? get().tutorStyle,
           interruptedPreviousText,
         },
         {
@@ -2209,6 +2334,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
                 contextBudget: serverBudget ?? s.contextBudget,
               }));
             }
+            get().recordStudyActivity('harness');
+            get().triggerMascotEvent('celebrate');
           },
           onError: (err) => {
             if (myGen !== activeStreamGeneration) return;
@@ -2233,6 +2360,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
                 ],
               },
             }));
+            get().triggerMascotEvent('error');
           },
         },
         controller.signal,
@@ -2461,6 +2589,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
             : p,
         ),
       }));
+      get().recordStudyActivity('review');
+      get().triggerMascotEvent(rating >= 3 ? 'celebrate' : 'encourage');
     } catch (err) {
       if (api.isLikelyNetworkError(err)) {
         const nowIso = new Date().toISOString();
@@ -2650,6 +2780,10 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       set((s) => ({
         plans: s.plans.map((p) => (p.id === id ? updated : p)),
       }));
+      if (nextDone) {
+        get().recordStudyActivity('plan');
+        get().triggerMascotEvent('celebrate');
+      }
     } catch (err) {
       if (api.isLikelyNetworkError(err)) {
         const nowIso = new Date().toISOString();
@@ -3354,9 +3488,13 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   },
 
   tickFocusTimer: () => {
+    let completedNow = false;
     set((s) => {
       if (!s.focusTimer || !s.focusTimer.running) return s;
       const nextRemaining = Math.max(0, s.focusTimer.remainingSec - 1);
+      if (s.focusTimer.remainingSec > 0 && nextRemaining === 0) {
+        completedNow = true;
+      }
       return {
         focusTimer: {
           ...s.focusTimer,
@@ -3365,6 +3503,10 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         },
       };
     });
+    if (completedNow) {
+      get().recordStudyActivity('focus');
+      get().triggerMascotEvent('focus_done');
+    }
   },
 
   stopFocusTimer: () => {
@@ -3382,6 +3524,135 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   setSettingsTab: (tab) => set({ settingsTab: tab }),
 
   setForgeOpen: (v) => set({ forgeOpen: v }),
+
+  setStampsOpen: (v) =>
+    set((s) => ({
+      stampsOpen: v,
+      recentUnlockedStampId: v ? null : s.recentUnlockedStampId,
+    })),
+
+  setMascotEnabled: (v) => {
+    set((s) => {
+      persistFunPrefs({
+        mascotEnabled: v,
+        mascotId: s.mascotId,
+        tutorStyle: s.tutorStyle,
+        ambientMode: s.ambientMode,
+        ambientVolume: s.ambientVolume,
+      });
+      return { mascotEnabled: v };
+    });
+  },
+
+  setMascotId: (id) => {
+    if (!isValidMascotId(id)) return;
+    clearCustomMascot();
+    set((s) => {
+      persistFunPrefs({
+        mascotEnabled: true,
+        mascotId: id,
+        tutorStyle: s.tutorStyle,
+        ambientMode: s.ambientMode,
+        ambientVolume: s.ambientVolume,
+      });
+      return {
+        mascotEnabled: true,
+        mascotId: id,
+        customMascot: null,
+      };
+    });
+    get().recordStudyActivity('mascot');
+    get().triggerMascotEvent('celebrate');
+  },
+
+  setCustomMascot: (custom) => {
+    if (custom) {
+      saveCustomMascot(custom);
+      set((s) => {
+        persistFunPrefs({
+          mascotEnabled: true,
+          mascotId: s.mascotId,
+          tutorStyle: s.tutorStyle,
+          ambientMode: s.ambientMode,
+          ambientVolume: s.ambientVolume,
+        });
+        return {
+          mascotEnabled: true,
+          customMascot: custom,
+        };
+      });
+      get().recordStudyActivity('mascot');
+      get().triggerMascotEvent('celebrate');
+    } else {
+      clearCustomMascot();
+      set({ customMascot: null });
+    }
+  },
+
+  setTutorStyle: (style) => {
+    if (!VALID_TUTOR_STYLES.has(style)) return;
+    set((s) => {
+      persistFunPrefs({
+        mascotEnabled: s.mascotEnabled,
+        mascotId: s.mascotId,
+        tutorStyle: style,
+        ambientMode: s.ambientMode,
+        ambientVolume: s.ambientVolume,
+      });
+      return { tutorStyle: style };
+    });
+  },
+
+  setAmbientMode: (mode) => {
+    if (!isValidAmbientMode(mode)) return;
+    set((s) => {
+      persistFunPrefs({
+        mascotEnabled: s.mascotEnabled,
+        mascotId: s.mascotId,
+        tutorStyle: s.tutorStyle,
+        ambientMode: mode,
+        ambientVolume: s.ambientVolume,
+      });
+      return { ambientMode: mode };
+    });
+  },
+
+  setAmbientVolume: (volume) => {
+    const safeVol = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 0.35;
+    set((s) => {
+      persistFunPrefs({
+        mascotEnabled: s.mascotEnabled,
+        mascotId: s.mascotId,
+        tutorStyle: s.tutorStyle,
+        ambientMode: s.ambientMode,
+        ambientVolume: safeVol,
+      });
+      return { ambientVolume: safeVol };
+    });
+  },
+
+  triggerMascotEvent: (mood, customQuote) => {
+    mascotMoodSeq += 1;
+    set({
+      mascotMood: {
+        mood,
+        ...(customQuote ? { customQuote } : {}),
+        seq: mascotMoodSeq,
+      },
+    });
+  },
+
+  recordStudyActivity: (kind) => {
+    const prev = get().studyStampStats;
+    const { next, newlyUnlocked } = applyStudyActivity(prev, kind);
+    saveStudyStampStats(next);
+    set((s) => ({
+      studyStampStats: next,
+      recentUnlockedStampId: newlyUnlocked[0] ?? s.recentUnlockedStampId,
+    }));
+  },
+
+  clearRecentUnlockedStamp: () => set({ recentUnlockedStampId: null }),
 
   saveSettings: async (patch) => {
     set({ error: null });

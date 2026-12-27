@@ -13,6 +13,7 @@ import type {
   KnowledgePluginManifest,
   LearningSkillDefinition,
   StickyNote,
+  TutorVoiceSkin,
 } from '@learning-os/shared';
 import type { VaultStore } from '../vault/store.js';
 import { resolveLanguageModel } from '../llm/router.js';
@@ -104,6 +105,52 @@ const MODE_INSTRUCTIONS: Record<AgentChatRequest['mode'], string> = {
   quiz: '当前模式【即时出题】：围绕当前卡片设计 1-2 道高质量自测题（概念辨析或场景应用），等待作答并准备解析。',
   reasoner: '当前模式【深度推理 Reasoner】：从第一性原理出发做严谨链路推导、边界条件分析与反例检验。',
 };
+
+const TUTOR_VOICE_DIRECTIVES: Record<
+  Exclude<TutorVoiceSkin, 'default'>,
+  { 'zh-CN': string; en: string }
+> = {
+  'neon-cat': {
+    'zh-CN':
+      '## 导师口吻【小霓猫 · Neon Cat】\n请以元气满满的学习搭子「小霓猫」口吻讲解：节奏轻快、善用鲜活类比并偶尔给予干脆的鼓励，但绝不牺牲事实与技术严谨度。',
+    en: '## Tutor Voice [Neon Cat]\nAdopt the lively, upbeat anime study-buddy voice of Neon Cat: use vivid metaphors and crisp encouragement while preserving 100% factual and technical rigor.',
+  },
+  'blue-whale': {
+    'zh-CN':
+      '## 导师口吻【摸鱼鲸 · Blue Whale】\n请以呆萌佛系的「摸鱼鲸」口吻讲解：用最省力的极简类比拆解难题，偶尔带点冷幽默安慰，让人毫无负担地抓住本质。',
+    en: '## Tutor Voice [Blue Whale]\nAdopt the cozy, deadpan-cute Blue Whale voice: explain hard ideas with minimal effort, concise analogies, and occasional dry-humored comfort while staying accurate.',
+  },
+  'amber-senior': {
+    'zh-CN':
+      '## 导师口吻【暖橙学姐 · Amber Senior】\n请以犀利、略带傲娇却极度靠谱的完美主义「暖橙学姐」口吻讲解：像红笔批注一样精准指出边界漏洞与高频坑点，再利落给出最优解。',
+    en: '## Tutor Voice [Amber Senior]\nAdopt the sharp, slightly tsundere perfectionist senior voice of Amber Senior: point out edge-case pitfalls with red-pen precision and deliver the crisp optimal fix.',
+  },
+  'strict-interviewer': {
+    'zh-CN':
+      '## 导师口吻【严格面试官 · Strict Interviewer】\n请以一线大厂资深技术面试官口吻对话：直击盲区与隐含假设，追问复杂度与边界条件，并坦诚评估逻辑清晰度。',
+    en: '## Tutor Voice [Strict Interviewer]\nAdopt a rigorous senior technical interviewer voice: ask probing follow-ups, expose blind spots and edge cases, and score clarity candidly.',
+  },
+  eli5: {
+    'zh-CN':
+      '## 导师口吻【5岁版 · ELI5】\n请用讲给 5 岁小朋友也能秒懂的日常直觉类比来解释：避免直接甩生硬术语，一旦用到专业名词立刻翻译成生活场景。',
+    en: '## Tutor Voice [ELI5]\nExplain like I am five using concrete everyday analogies: avoid raw jargon, and whenever a technical term is needed, translate it immediately into plain intuition.',
+  },
+};
+
+/**
+ * Returns a concise dynamic per-turn voice directive for non-default `TutorVoiceSkin` values,
+ * or `null` (zero extra tokens) for `undefined` / `'default'`.
+ * Always injected into dynamic tail context ONLY so the static KV-cache prefix stays untouched.
+ */
+export function buildTutorVoiceDirective(
+  tutorStyle?: TutorVoiceSkin,
+  locale: AppLocale = 'zh-CN',
+): string | null {
+  if (!tutorStyle || tutorStyle === 'default') return null;
+  const entry = TUTOR_VOICE_DIRECTIVES[tutorStyle];
+  if (!entry) return null;
+  return locale === 'en' ? entry.en : entry['zh-CN'];
+}
 
 function truncateText(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
@@ -226,6 +273,7 @@ function buildCardContextBlock(params: {
   mentionedStickies?: StickyNote[];
   interruptedPreviousText?: string;
   learnerMemory?: string | null;
+  tutorStyle?: TutorVoiceSkin;
 }): string {
   const {
     card,
@@ -247,6 +295,7 @@ function buildCardContextBlock(params: {
     mentionedStickies,
     interruptedPreviousText,
     learnerMemory,
+    tutorStyle,
   } = params;
   const parts: string[] = [];
 
@@ -429,6 +478,11 @@ function buildCardContextBlock(params: {
     const excerpt =
       trimmedMem.length > 1500 ? `${trimmedMem.slice(0, 1480)}…` : trimmedMem;
     parts.push(`## 长期学习者记忆（vault/memory.md · 摘录）\n${excerpt}`);
+  }
+
+  const voiceDirective = buildTutorVoiceDirective(tutorStyle, locale);
+  if (voiceDirective) {
+    parts.push(voiceDirective);
   }
 
   return parts.join('\n\n');
@@ -628,6 +682,7 @@ export interface BuildContextInput {
   mentionedStickies?: StickyNote[];
   interruptedPreviousText?: string;
   learnerMemory?: string | null;
+  tutorStyle?: TutorVoiceSkin;
   locale?: AppLocale;
   reasoningEffort?: AgentChatRequest['reasoningEffort'];
   allowRemoteCompaction?: boolean;
@@ -673,6 +728,7 @@ export class ContextEngine {
       mentionedStickies,
       interruptedPreviousText,
       learnerMemory,
+      tutorStyle,
       allowRemoteCompaction = true,
       onTrace,
     } = input;
@@ -703,6 +759,7 @@ export class ContextEngine {
       mentionedStickies,
       interruptedPreviousText,
       learnerMemory,
+      tutorStyle,
     });
     const compareBlock = buildCompareContextBlock(compareCard);
 

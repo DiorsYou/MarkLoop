@@ -35,6 +35,7 @@ import {
   isDesktopApp,
 } from '../../lib/desktop';
 import { useOsI18n } from '../../lib/i18n';
+import { getMascotQuote, resolveActiveMascot } from '../../lib/mascots';
 import { useOSStore } from '../../store/useOSStore';
 import { PluginIcon } from '../icons/PluginIcons';
 import { OSHarnessBar } from './OSHarnessBar';
@@ -136,12 +137,25 @@ function StickyTile({
 
   const handleFloatDesktop = async () => {
     commit();
+    const storeState = useOSStore.getState();
+    const activeMascot = storeState.mascotEnabled
+      ? resolveActiveMascot(storeState.mascotId, storeState.customMascot, locale)
+      : null;
     const ok = await floatDesktopSticky({
       id: sticky.id,
       title: title.trim() || sticky.title || t('sticky.defaultTitle'),
       text,
       accent: sticky.accent,
       locale,
+      ...(activeMascot
+        ? {
+            mascot: {
+              name: activeMascot.name,
+              imageSrc: activeMascot.imageSrc,
+              quote: getMascotQuote(storeState.mascotId, 'idle', locale),
+            },
+          }
+        : {}),
     });
     if (ok) {
       setFloated(true);

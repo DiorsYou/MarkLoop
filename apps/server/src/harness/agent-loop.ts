@@ -33,6 +33,7 @@ import {
 } from '../llm/router.js';
 import {
   ContextEngine,
+  buildTutorVoiceDirective,
   contextEngine as defaultContextEngine,
   estimateTokens,
   formatTimeLabel,
@@ -504,6 +505,7 @@ export async function runAgentLoop(
       chatScopeId,
       mode: effectiveMode,
       reasoningEffort: req.reasoningEffort ?? 'medium',
+      tutorStyle: req.tutorStyle ?? 'default',
       modelUsed,
       offlineMode,
       maxSteps: AGENT_MAX_STEPS,
@@ -604,6 +606,7 @@ export async function runAgentLoop(
     mentionedStickies,
     interruptedPreviousText: req.interruptedPreviousText,
     learnerMemory: store.getLearnerMemory().content,
+    tutorStyle: req.tutorStyle,
     allowRemoteCompaction: !offlineMode && !abortSignal?.aborted,
     onTrace: async (evt) => {
       traces.push(evt);
@@ -950,6 +953,11 @@ function buildOSWorkspaceSnapshot(
     parts.push(`## 长期学习者记忆（vault/memory.md · 摘录）\n${excerpt}`);
   }
 
+  const voiceDirective = buildTutorVoiceDirective(req.tutorStyle, locale);
+  if (voiceDirective) {
+    parts.push(voiceDirective);
+  }
+
   return { snapshot: parts.join('\n\n'), sourceSticky };
 }
 
@@ -1058,6 +1066,7 @@ export async function runOSHarnessLoop(
       scope: 'os',
       mode: wantReasoner ? 'reasoner' : 'auto',
       reasoningEffort: req.reasoningEffort ?? 'medium',
+      tutorStyle: req.tutorStyle ?? 'default',
       modelUsed,
       offlineMode,
       maxSteps: OS_HARNESS_MAX_STEPS,
