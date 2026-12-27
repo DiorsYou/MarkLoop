@@ -717,14 +717,21 @@ export function buildSandboxedHtml(
   var downX = 0;
   var downY = 0;
   var dragged = false;
+  var hadSelectionOnDown = false;
 
   document.addEventListener(
     'mousedown',
     function (ev) {
-      if (ev.button !== 0) return;
+      if (ev.button !== 0) {
+        hadSelectionOnDown = false;
+        return;
+      }
       downX = ev.clientX || 0;
       downY = ev.clientY || 0;
       dragged = false;
+      hadSelectionOnDown = Boolean(
+        window.getSelection && String(window.getSelection() || '').trim().length > 0
+      );
     },
     true
   );
@@ -747,6 +754,11 @@ export function buildSandboxedHtml(
     'click',
     function (ev) {
       try {
+        var wasDragged = dragged;
+        var wasSelectionClear = hadSelectionOnDown;
+        dragged = false;
+        hadSelectionOnDown = false;
+
         var target = ev.target;
         var interactive =
           target && typeof target.closest === 'function'
@@ -756,13 +768,11 @@ export function buildSandboxedHtml(
         if (window.getSelection) {
           selText = String(window.getSelection() || '').trim();
         }
-        if (dragged && selText.length > 0 && !interactive) {
-          dragged = false;
+        if (!interactive && ((wasDragged && selText.length > 0) || wasSelectionClear)) {
           ev.stopPropagation();
           ev.stopImmediatePropagation();
           return;
         }
-        dragged = false;
 
         var anchor =
           target && typeof target.closest === 'function'
