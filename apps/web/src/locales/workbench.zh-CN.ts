@@ -95,6 +95,9 @@ export const workbenchZhCN = {
   'sandbox.runningFullscreen': '正在「专注大屏」模式中运行《{title}》',
   'sandbox.returnWorkbench': '返回工作台视图',
   'sandbox.telemetryToggleTitle': '展开或收起互动卡片实时状态详情',
+  'sandbox.runtimeErrorFix': '发现 {count} 个脚本错误 · 让 AI 修复',
+  'sandbox.runtimeErrorPrompt':
+    '互动卡片《{title}》在运行时触发了以下脚本错误，请用 read_card 读取相关代码并通过 patch_card_html 精准修复：\n{errors}',
 
   // Study workbench shell (StudyWorkbench.tsx)
   'workbench.replying': '回复中',
@@ -229,6 +232,9 @@ export const workbenchZhCN = {
   'agent.welcomeSuffix': ' 引用卡片、大书资料或便签！',
   'agent.comparingCard': '联动《{title}》',
   'agent.proposalBadge': '需人工确认 · 自定义 Python 工具',
+  'agent.proposalUpdateBadge': '更新工具',
+  'agent.proposalChangeSummary': '变更说明：',
+  'agent.proposalApproveUpdate': '批准更新并运行',
   'agent.proposalPaths': '声明路径:',
   'agent.proposalWarnings': '安全检查提示：',
   'agent.proposalStaticOk': '静态检查通过 · 隔离无密钥子进程运行（15 秒超时）',
@@ -741,6 +747,12 @@ export const workbenchZhCN = {
 
   // Agent pane tool label & attachment preview
   'agent.tool.read_card_annotations': '读取卡片圈画与批注',
+  'agent.tool.add_card_highlight': '添加卡片重点高亮',
+  'agent.tool.save_learning_skill': '保存自定义学习技能',
+  'agent.tool.delete_learning_skill': '删除自定义技能',
+  'agent.tool.update_plugin': '更新知识库设定',
+  'agent.tool.import_web_url': '导入网页资料',
+  'agent.tool.update_custom_tool': '提议更新自定义工具',
   'agent.attachmentLabel': '已附带圈画画面',
   'agent.attachmentRemoveAria': '移除附带的圈画画面',
   'agent.attachmentDefaultPrompt': '请结合这张附带的圈画画面帮我解析重点。',

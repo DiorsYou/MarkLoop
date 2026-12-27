@@ -104,6 +104,9 @@ export const workbenchEn: WorkbenchMessages = {
   'sandbox.runningFullscreen': 'Running "{title}" in Fullscreen Focus mode',
   'sandbox.returnWorkbench': 'Return to Workbench',
   'sandbox.telemetryToggleTitle': 'Show or hide live widget state details',
+  'sandbox.runtimeErrorFix': '{count} script error(s) · Fix with AI',
+  'sandbox.runtimeErrorPrompt':
+    'The interactive card "{title}" hit the following runtime script error(s). Please inspect the relevant code with read_card and fix it cleanly with patch_card_html:\n{errors}',
 
   // Study workbench shell (StudyWorkbench.tsx)
   'workbench.replying': 'Replying',
@@ -251,6 +254,9 @@ export const workbenchEn: WorkbenchMessages = {
   'agent.welcomeSuffix': ' to reference cards, books, or stickies.',
   'agent.comparingCard': 'Comparing "{title}"',
   'agent.proposalBadge': 'Approval Required · Custom Python Tool',
+  'agent.proposalUpdateBadge': 'Update Tool',
+  'agent.proposalChangeSummary': 'Changes:',
+  'agent.proposalApproveUpdate': 'Approve Update & Run',
   'agent.proposalPaths': 'Declared Paths:',
   'agent.proposalWarnings': 'Safety Warnings:',
   'agent.proposalStaticOk':
@@ -803,6 +809,12 @@ The final piece is the Permission Gate: before an Agent modifies your workspace 
 
   // Agent pane tool label & attachment preview
   'agent.tool.read_card_annotations': 'Read Card Annotations',
+  'agent.tool.add_card_highlight': 'Highlight Card Text',
+  'agent.tool.save_learning_skill': 'Save Learning Skill',
+  'agent.tool.delete_learning_skill': 'Delete Learning Skill',
+  'agent.tool.update_plugin': 'Update Library Settings',
+  'agent.tool.import_web_url': 'Import Web Source',
+  'agent.tool.update_custom_tool': 'Propose Tool Update',
   'agent.attachmentLabel': 'Annotated snapshot attached',
   'agent.attachmentRemoveAria': 'Remove attached image',
   'agent.attachmentDefaultPrompt':

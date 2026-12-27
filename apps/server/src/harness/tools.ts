@@ -2,13 +2,16 @@ import { tool, type CoreTool } from 'ai';
 import { z } from 'zod';
 import type {
   AccentToken,
+  AgentChatRequest,
   AppSettings,
   BentoSpan,
+  CardHighlight,
   CardRenderKind,
   CustomToolDefinition,
   HarnessTraceEvent,
   InkAnnotationDoc,
   KnowledgeCard,
+  LearningSkillDefinition,
   PendingToolProposal,
   PluginIconKind,
   StickyNote,
@@ -25,6 +28,7 @@ import {
   type PendingProposalStore,
 } from './custom-tools.js';
 import { buildDiagnosticsBundle, recentTraceBuffer } from './diagnostics.js';
+import { validateInteractiveHtml } from './html-validator.js';
 import { defaultMcpClientManager, type McpClientManager } from './mcp-client.js';
 import {
   defaultExtractorRegistry,
@@ -32,12 +36,15 @@ import {
   type ExtractorRegistry,
 } from './reference-extractor.js';
 import { libraryIndex } from './library-index.js';
+import { deleteCustomSkillFile, saveCustomSkillFile } from './skills.js';
+import { ingestWebSource } from './web-ingestor.js';
 
 export type ToolTier = 0 | 1 | 2;
 
 export interface StatePatchEvent {
   kind:
     | 'plugin_created'
+    | 'plugin_updated'
     | 'card_created'
     | 'card_updated'
     | 'card_deleted'
@@ -47,6 +54,11 @@ export interface StatePatchEvent {
     | 'sticky_created'
     | 'sticky_updated'
     | 'reference_linked'
+    | 'references_updated'
+    | 'skills_updated'
+    | 'memory_updated'
+    | 'widget_command'
+    | 'jobs_updated'
     | 'ui_action';
   pluginId?: string;
   cardId?: string;
@@ -67,6 +79,7 @@ export interface HarnessToolContext {
   proposalStore?: PendingProposalStore;
   mcpManager?: McpClientManager;
   recentTraces?: HarnessTraceEvent[];
+  fetchImpl?: typeof fetch;
   emitTrace: (event: Omit<HarnessTraceEvent, 'id' | 'timestamp'>) => Promise<void> | void;
   emitStatePatch: (patch: StatePatchEvent) => Promise<void> | void;
 }
@@ -430,12 +443,26 @@ export function createDefaultToolRegistry(): ToolRegistry {
     name: 'read_card',
     tier: 0,
     source: 'builtin',
-    description: '读取当前插件或指定插件中某张知识卡片的完整内容（只读操作，Tier 0）。',
+    description:
+      '读取当前插件或指定插件中某张知识卡片的内容，支持通过 offset 和 maxChars 分段翻页读取超长 interactive-html 源码（只读操作，Tier 0）。',
     parameters: z.object({
       cardId: z.string().min(1).describe('要读取的知识卡片 ID'),
       pluginId: z.string().optional().describe('可选插件 ID，默认为当前插件'),
+      offset: z
+        .number()
+        .int()
+        .min(0)
+        .default(0)
+        .describe('起始字符偏移量（默认 0），用于分段读取超长源码'),
+      maxChars: z
+        .number()
+        .int()
+        .min(200)
+        .max(32000)
+        .default(12000)
+        .describe('本次最多返回字符数（默认 12000，范围 200-32000）'),
     }),
-    execute: async (ctx, { cardId, pluginId }) => {
+    execute: async (ctx, { cardId, pluginId, offset, maxChars }) => {
       const targetPluginId = pluginId || ctx.pluginId;
       if (!targetPluginId) {
         return { ok: false, error: '请提供 pluginId 参数以读取指定插件中的卡片。' };
@@ -444,6 +471,13 @@ export function createDefaultToolRegistry(): ToolRegistry {
       if (!card) {
         return { ok: false, error: `未找到卡片 ${cardId}` };
       }
+      const totalChars = card.content.length;
+      const safeOffset = Math.min(Math.max(0, Math.floor(offset ?? 0)), totalChars);
+      const safeMax = Math.max(200, Math.min(32000, Math.floor(maxChars ?? 12000)));
+      const slice = card.content.slice(safeOffset, safeOffset + safeMax);
+      const returnedChars = slice.length;
+      const nextOffset = safeOffset + returnedChars;
+      const hasMore = nextOffset < totalChars;
       return {
         ok: true,
         id: card.id,
@@ -453,7 +487,12 @@ export function createDefaultToolRegistry(): ToolRegistry {
         renderKind: card.renderKind,
         summary: card.summary,
         estimatedMinutes: card.estimatedMinutes,
-        content: card.content.slice(0, 5000),
+        content: slice,
+        totalChars,
+        offset: safeOffset,
+        returnedChars,
+        hasMore,
+        nextOffset,
         highlightsCount: card.highlights?.length ?? 0,
       };
     },
@@ -794,6 +833,22 @@ export function createDefaultToolRegistry(): ToolRegistry {
       if (!ctx.store.getPlugin(targetPluginId)) {
         return { ok: false, error: `目标插件不存在: ${targetPluginId}` };
       }
+
+      let warnings: string[] = [];
+      if (args.renderKind === 'interactive-html') {
+        const validation = validateInteractiveHtml(args.content);
+        if (!validation.ok) {
+          return {
+            ok: false,
+            validationFailed: true,
+            errors: validation.errors,
+            warnings: validation.warnings,
+            hint: '互动卡片 HTML 中的 JavaScript 存在语法错误，本次创建已拦截（未写入卡片）。请按报错行号修复语法后重新调用 create_card。',
+          };
+        }
+        warnings = validation.warnings;
+      }
+
       const created = ctx.store.createCard(targetPluginId, {
         title: args.title,
         tag: args.tag,
@@ -818,6 +873,7 @@ export function createDefaultToolRegistry(): ToolRegistry {
         cardId: created.id,
         title: created.title,
         renderKind: created.renderKind,
+        ...(warnings.length > 0 ? { warnings } : {}),
       };
     },
   });
@@ -827,7 +883,7 @@ export function createDefaultToolRegistry(): ToolRegistry {
     tier: 1,
     source: 'builtin',
     description:
-      '修改或扩充指定或当前插件中已有的某张知识卡片（更新标题、摘要、Markdown 正文、interactive-html 源码或 pinned 锁定状态），会自动保存本地快照并同步前端。',
+      '修改或扩充指定或当前插件中已有的某张知识卡片（更新标题、摘要、Markdown 正文、interactive-html 源码或 pinned 锁定状态），写入互动 HTML 前会自动做静态 JS 语法校验，通过后保存本地快照并同步前端。',
     parameters: z.object({
       pluginId: z.string().optional().describe('可选插件 ID，默认为当前插件'),
       cardId: z.string().min(1).describe('要更新的卡片 ID'),
@@ -846,6 +902,27 @@ export function createDefaultToolRegistry(): ToolRegistry {
       if (!targetPluginId) {
         return { ok: false, error: '请提供 pluginId 参数。' };
       }
+      const existing = ctx.store.getCard(targetPluginId, args.cardId);
+      if (!existing) {
+        return { ok: false, error: `未找到要更新的卡片 ${args.cardId}` };
+      }
+
+      const effectiveRenderKind = (args.renderKind ?? existing.renderKind) as CardRenderKind;
+      let warnings: string[] = [];
+      if (args.content !== undefined && effectiveRenderKind === 'interactive-html') {
+        const validation = validateInteractiveHtml(args.content);
+        if (!validation.ok) {
+          return {
+            ok: false,
+            validationFailed: true,
+            errors: validation.errors,
+            warnings: validation.warnings,
+            hint: '互动卡片 HTML 中的 JavaScript 存在语法错误，本次更新已拦截（原卡片未改动）。请修复上述行号错误后重试。',
+          };
+        }
+        warnings = validation.warnings;
+      }
+
       const patch: Partial<KnowledgeCard> = {};
       if (args.title !== undefined) patch.title = args.title;
       if (args.tag !== undefined) patch.tag = args.tag;
@@ -869,7 +946,13 @@ export function createDefaultToolRegistry(): ToolRegistry {
         payload: updated,
       });
 
-      return { ok: true, pluginId: targetPluginId, cardId: updated.id, title: updated.title };
+      return {
+        ok: true,
+        pluginId: targetPluginId,
+        cardId: updated.id,
+        title: updated.title,
+        ...(warnings.length > 0 ? { warnings } : {}),
+      };
     },
   });
 
@@ -1381,12 +1464,22 @@ export function createDefaultToolRegistry(): ToolRegistry {
     tier: 1,
     source: 'builtin',
     description:
-      '对互动实验卡（interactive-html）或知识卡片执行带版本快照的热修：修改前自动保存可一键回退的 CardRevision 快照，支持精确局部替换（findText -> replaceText）或整卡重写（newHtml；保持零外链 CDN、单流零嵌套滚动与 MarkLoop 手账视觉 #FAF6EC/#FFFDF7/2px solid #1E1D1B/3px 3px 0 #1E1D1B/马卡龙色 #FFF6D1/#D9F5E3/#D9EEFF/#E8DDFD/#FFDAD6，支持 SVG/Canvas、localStorage 与 window.LearningBridge?.reportState / askAI(prompt, { autoSend }) / copyText），保存后实时同步前端刷新（Tier 1）。',
+      '对互动实验卡（interactive-html）或知识卡片执行带版本快照与静态 JS 语法校验的热修：修改前自动校验脚本语法并保存可一键回退的 CardRevision 快照，支持单处局部替换（findText -> replaceText）、原子多点批量替换（edits 数组）或整卡重写（newHtml；保持零外链 CDN、单流零嵌套滚动与 MarkLoop 手账视觉 #FAF6EC/#FFFDF7/2px solid #1E1D1B/3px 3px 0 #1E1D1B/马卡龙色 #FFF6D1/#D9F5E3/#D9EEFF/#E8DDFD/#FFDAD6，支持 SVG/Canvas、localStorage 与 window.LearningBridge?.reportState / askAI(prompt, { autoSend }) / copyText），保存后实时同步前端刷新（Tier 1）。',
     parameters: z.object({
       pluginId: z.string().optional().describe('目标插件 ID，默认当前插件'),
       cardId: z.string().optional().describe('目标卡片 ID，默认当前卡片'),
-      findText: z.string().min(1).optional().describe('局部替换模式：要查找的原始精确文本片段'),
-      replaceText: z.string().optional().describe('局部替换模式：替换后的新文本片段'),
+      findText: z.string().min(1).optional().describe('单处局部替换模式：要查找的原始精确文本片段'),
+      replaceText: z.string().optional().describe('单处局部替换模式：替换后的新文本片段'),
+      edits: z
+        .array(
+          z.object({
+            findText: z.string().min(1).describe('该处替换要查找的精确文本片段'),
+            replaceText: z.string().describe('替换后的新文本片段'),
+          }),
+        )
+        .min(1)
+        .optional()
+        .describe('原子多点替换模式：按顺序依次应用多处局部替换，任一 findText 未命中则全部回滚中止'),
       newHtml: z
         .string()
         .min(1)
@@ -1409,8 +1502,24 @@ export function createDefaultToolRegistry(): ToolRegistry {
       }
 
       let nextContent: string;
+      let editsApplied: number | undefined;
       if (typeof args.newHtml === 'string' && args.newHtml.length > 0) {
         nextContent = args.newHtml;
+      } else if (Array.isArray(args.edits) && args.edits.length > 0) {
+        let working = existing.content;
+        for (let i = 0; i < args.edits.length; i++) {
+          const item = args.edits[i];
+          if (!working.includes(item.findText)) {
+            return {
+              ok: false,
+              failedEditIndex: i,
+              error: `第 ${i + 1} 处局部替换失败：未在卡片源码中找到匹配的 findText 片段，已中止全部修改（原卡片未改动）。请先调用 read_card(offset, maxChars) 核对精确文本后重试。`,
+            };
+          }
+          working = working.replace(item.findText, () => item.replaceText);
+        }
+        nextContent = working;
+        editsApplied = args.edits.length;
       } else if (typeof args.findText === 'string' && args.replaceText !== undefined) {
         if (!existing.content.includes(args.findText)) {
           return {
@@ -1420,11 +1529,27 @@ export function createDefaultToolRegistry(): ToolRegistry {
           };
         }
         nextContent = existing.content.replace(args.findText, () => args.replaceText!);
+        editsApplied = 1;
       } else {
         return {
           ok: false,
-          error: '请提供 findText + replaceText（局部替换）或 newHtml（整卡重写）。',
+          error: '请提供 findText + replaceText（单处替换）、edits（多点替换）或 newHtml（整卡重写）。',
         };
+      }
+
+      let warnings: string[] = [];
+      if (existing.renderKind === 'interactive-html') {
+        const validation = validateInteractiveHtml(nextContent);
+        if (!validation.ok) {
+          return {
+            ok: false,
+            validationFailed: true,
+            errors: validation.errors,
+            warnings: validation.warnings,
+            hint: '修补后的互动卡片 HTML 存在 JavaScript 语法错误，本次热修已拦截（原卡片与历史版本均未改动）。请按报错行号修复后重试。',
+          };
+        }
+        warnings = validation.warnings;
       }
 
       const reason = args.reason?.trim() || 'AI 热修互动卡片';
@@ -1451,6 +1576,8 @@ export function createDefaultToolRegistry(): ToolRegistry {
         revisionId: savedRevision?.revisionId ?? revisions[0]?.revisionId ?? null,
         totalRevisions: revisions.length,
         reason,
+        ...(editsApplied !== undefined ? { editsApplied } : {}),
+        ...(warnings.length > 0 ? { warnings } : {}),
       };
     },
   });
@@ -1674,6 +1801,333 @@ export function createDefaultToolRegistry(): ToolRegistry {
         totalCards: plugin.cards.length,
         annotatedCardCount: annotatedCards.length,
         cards: annotatedCards,
+      };
+    },
+  });
+
+  // Self-Evolution Primitives (Wave 1)
+  registry.registerTool({
+    name: 'add_card_highlight',
+    tier: 1,
+    source: 'builtin',
+    description:
+      '为指定或当前知识卡片添加带颜色、样式与批注的文本划重点（自动去重并保存可回退快照，Tier 1 写入）。',
+    parameters: z.object({
+      pluginId: z.string().optional().describe('目标插件 ID，默认当前插件'),
+      cardId: z.string().optional().describe('目标卡片 ID，默认当前卡片'),
+      text: z.string().min(1).max(600).describe('要高亮标注的卡片关键原文片段'),
+      color: z
+        .enum(['yellow', 'mint', 'sky', 'coral'])
+        .optional()
+        .describe('荧光笔颜色（默认 yellow）'),
+      style: z
+        .enum(['highlight', 'underline', 'wavy'])
+        .optional()
+        .describe('标注样式：highlight / underline / wavy'),
+      note: z.string().max(400).optional().describe('可选批注说明'),
+    }),
+    execute: async (ctx, args) => {
+      const targetPluginId = args.pluginId || ctx.pluginId;
+      const targetCardId = args.cardId || ctx.cardId;
+      if (!targetPluginId || !targetCardId) {
+        return { ok: false, error: '请提供目标 pluginId 和 cardId。' };
+      }
+      const res = ctx.store.addCardHighlight(targetPluginId, targetCardId, {
+        text: args.text,
+        ...(args.color ? { color: args.color as CardHighlight['color'] } : {}),
+        ...(args.style ? { style: args.style as CardHighlight['style'] } : {}),
+        ...(args.note !== undefined ? { note: args.note } : {}),
+      });
+      if (!res) {
+        return { ok: false, error: `未找到卡片 ${targetCardId} 或文本为空` };
+      }
+
+      await ctx.emitStatePatch({
+        kind: 'card_updated',
+        pluginId: targetPluginId,
+        cardId: res.card.id,
+        card: res.card,
+        payload: res.card,
+      });
+
+      return {
+        ok: true,
+        pluginId: targetPluginId,
+        cardId: res.card.id,
+        highlight: res.highlight,
+        deduplicated: res.deduplicated,
+      };
+    },
+  });
+
+  registry.registerTool({
+    name: 'save_learning_skill',
+    tier: 1,
+    source: 'builtin',
+    description:
+      '创建或更新一个自定义斜杠学习技能并持久化到 vault/skills/<slug>.md（不可覆盖内置斜杠命令，保存后前端斜杠菜单自动刷新，Tier 1 写入）。',
+    parameters: z.object({
+      slug: z
+        .string()
+        .min(2)
+        .max(40)
+        .describe('技能标识（仅限小写字母、数字、连字符和下划线，如 error-log）'),
+      name: z.string().min(1).max(60).describe('技能显示名称'),
+      description: z.string().min(1).max(160).describe('技能简短说明'),
+      promptTemplate: z.string().min(1).describe('触发该技能时注入的系统执行指令模板'),
+      category: z
+        .enum(['create', 'drill', 'analyze', 'session'])
+        .optional()
+        .describe('技能分类（默认 analyze）'),
+      preferredMode: z
+        .enum(['explain', 'socratic', 'quiz', 'reasoner'])
+        .optional()
+        .describe('可选偏好教学模式'),
+    }),
+    execute: async (ctx, args) => {
+      try {
+        const skill = saveCustomSkillFile(ctx.store.getVaultDir(), {
+          slug: args.slug,
+          name: args.name,
+          description: args.description,
+          promptTemplate: args.promptTemplate,
+          ...(args.category
+            ? { category: args.category as LearningSkillDefinition['category'] }
+            : {}),
+          ...(args.preferredMode
+            ? { preferredMode: args.preferredMode as AgentChatRequest['mode'] }
+            : {}),
+        });
+
+        await ctx.emitStatePatch({
+          kind: 'skills_updated',
+          payload: { action: 'saved', skill },
+        });
+
+        return { ok: true, skill };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return { ok: false, error: message };
+      }
+    },
+  });
+
+  registry.registerTool({
+    name: 'delete_learning_skill',
+    tier: 1,
+    source: 'builtin',
+    description:
+      '删除 vault/skills/<slug>.md 中指定的自定义斜杠学习技能（禁止删除内置技能，Tier 1 写入）。',
+    parameters: z.object({
+      slug: z.string().min(2).max(40).describe('要删除的自定义技能 slug（不含斜杠）'),
+    }),
+    execute: async (ctx, args) => {
+      try {
+        const res = deleteCustomSkillFile(ctx.store.getVaultDir(), args.slug);
+        if (res.deleted) {
+          await ctx.emitStatePatch({
+            kind: 'skills_updated',
+            payload: { action: 'deleted', slug: res.slug, command: res.command },
+          });
+        }
+        return {
+          ok: res.deleted,
+          deleted: res.deleted,
+          slug: res.slug,
+          command: res.command,
+          ...(res.deleted ? {} : { error: `未找到自定义技能 ${res.command}` }),
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return { ok: false, error: message };
+      }
+    },
+  });
+
+  registry.registerTool({
+    name: 'update_plugin',
+    tier: 1,
+    source: 'builtin',
+    description:
+      '演进更新指定或当前学科插件的元信息（名称、短名、标语、图标、主题底色、导师角色定位或专属教学系统提示词，Tier 1 写入）。',
+    parameters: z.object({
+      pluginId: z.string().optional().describe('目标插件 ID，默认当前插件'),
+      name: z.string().min(1).optional().describe('新插件名称'),
+      shortName: z.string().min(1).optional().describe('新短名称'),
+      tagline: z.string().min(1).optional().describe('新学科标语'),
+      icon: pluginIconSchema.optional().describe('新手绘图标'),
+      accent: accentSchema.optional().describe('新主题底色'),
+      tutorPersona: z.string().min(1).optional().describe('新导师角色设定'),
+      systemPrompt: z.string().min(1).optional().describe('新学科专属系统提示词'),
+    }),
+    execute: async (ctx, args) => {
+      const targetPluginId = args.pluginId || ctx.pluginId;
+      if (!targetPluginId) {
+        return { ok: false, error: '请提供目标 pluginId。' };
+      }
+      const updated = ctx.store.updatePlugin(targetPluginId, {
+        ...(args.name !== undefined ? { name: args.name.trim() } : {}),
+        ...(args.shortName !== undefined ? { shortName: args.shortName.trim() } : {}),
+        ...(args.tagline !== undefined ? { tagline: args.tagline.trim() } : {}),
+        ...(args.icon !== undefined ? { icon: args.icon as PluginIconKind } : {}),
+        ...(args.accent !== undefined ? { accent: args.accent as AccentToken } : {}),
+        ...(args.tutorPersona !== undefined ? { tutorPersona: args.tutorPersona.trim() } : {}),
+        ...(args.systemPrompt !== undefined ? { systemPrompt: args.systemPrompt.trim() } : {}),
+      });
+      if (!updated) {
+        return { ok: false, error: `未找到插件 ${targetPluginId}` };
+      }
+
+      await ctx.emitStatePatch({
+        kind: 'plugin_updated',
+        pluginId: updated.id,
+        plugin: updated,
+        payload: updated,
+      });
+
+      return {
+        ok: true,
+        pluginId: updated.id,
+        name: updated.name,
+        plugin: updated,
+      };
+    },
+  });
+
+  registry.registerTool({
+    name: 'import_web_url',
+    tier: 1,
+    source: 'builtin',
+    description:
+      '通过 SSRF 防护安全抓取公开网页、llms.txt 文档或 GitHub 仓库并保存为当前插件的参考资料快照，同时自动重建 LibraryIndex 检索索引（拒绝本地/内网/非 HTTP(S) 地址，Tier 1 写入）。',
+    parameters: z.object({
+      pluginId: z.string().optional().describe('目标插件 ID，默认当前插件'),
+      url: z.string().min(1).describe('要抓取导入的公开 http(s):// 网址'),
+      kind: z
+        .enum(['auto', 'webpage', 'llms-txt', 'github'])
+        .optional()
+        .default('auto')
+        .describe('抓取模式（默认 auto 自动识别）'),
+    }),
+    execute: async (ctx, args) => {
+      const targetPluginId = args.pluginId || ctx.pluginId;
+      if (!targetPluginId) {
+        return { ok: false, error: '请提供目标 pluginId。' };
+      }
+      if (!ctx.store.getPlugin(targetPluginId)) {
+        return { ok: false, error: `插件不存在: ${targetPluginId}` };
+      }
+      try {
+        const ingested = await ingestWebSource({
+          url: args.url,
+          kind: args.kind,
+          ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+        });
+        const reference = ctx.store.saveWebReference(targetPluginId, {
+          filename: ingested.filename,
+          content: ingested.content,
+          url: ingested.url,
+          sourceKind: ingested.sourceKind,
+          pageCount: ingested.pageCount,
+        });
+        await libraryIndex.reindexPlugin(ctx.store, targetPluginId).catch(() => {});
+
+        await ctx.emitStatePatch({
+          kind: 'references_updated',
+          pluginId: targetPluginId,
+          payload: {
+            reference,
+            files: ctx.store.listReferences(targetPluginId),
+          },
+        });
+
+        return {
+          ok: true,
+          pluginId: targetPluginId,
+          filename: reference.name,
+          title: ingested.title,
+          sourceKind: ingested.sourceKind,
+          pageCount: ingested.pageCount,
+          reference,
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return { ok: false, error: message };
+      }
+    },
+  });
+
+  registry.registerTool({
+    name: 'update_custom_tool',
+    tier: 0,
+    source: 'builtin',
+    description:
+      '提议原位升级一个已批准的自定义 Python 3 工具（Tier-2 审批门禁）：不会直接覆盖或执行代码，而是生成带 changeSummary 与安全扫描结果的更新审批卡片，等待用户在界面审查批准后才原位替换对应工具脚本！',
+    parameters: z.object({
+      toolId: z.string().min(1).describe('要升级的已有自定义工具 ID（或工具名）'),
+      scriptCode: z
+        .string()
+        .min(10)
+        .describe('更新后的完整 Python 3 脚本源码（从 sys.stdin 读 JSON，向 sys.stdout 打印 JSON）'),
+      description: z.string().min(1).optional().describe('可选更新后的工具功能描述'),
+      parametersSchema: z
+        .record(z.unknown())
+        .optional()
+        .describe('可选更新后的参数 JSON Schema'),
+      allowedPaths: z
+        .array(z.string().min(1))
+        .optional()
+        .describe('可选更新后的预期本地路径声明'),
+      changeSummary: z.string().max(240).optional().describe('简明说明本次升级改动与修复点'),
+      sampleArgs: z
+        .record(z.unknown())
+        .optional()
+        .describe('批准后可选用于立即试跑验证的示例参数'),
+    }),
+    execute: async (ctx, args) => {
+      const cleanId = args.toolId.trim();
+      const existing = ctx.store
+        .listCustomTools()
+        .find((t) => t.id === cleanId || t.name === cleanId.toLowerCase());
+      if (!existing) {
+        return { ok: false, error: `未找到要升级的自定义工具: ${args.toolId}` };
+      }
+
+      const safetyWarnings = scanCustomToolCode(args.scriptCode);
+      const proposal: PendingToolProposal = {
+        proposalId: `prop-upd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+        name: existing.name,
+        description: args.description?.trim() || existing.description,
+        parametersSchema: args.parametersSchema ?? existing.parametersSchema,
+        scriptCode: args.scriptCode,
+        ...(args.allowedPaths ?? existing.allowedPaths
+          ? { allowedPaths: args.allowedPaths ?? existing.allowedPaths }
+          : {}),
+        safetyWarnings,
+        ...(args.sampleArgs ? { sampleArgs: args.sampleArgs } : {}),
+        replacesToolId: existing.id,
+        ...(args.changeSummary?.trim() ? { changeSummary: args.changeSummary.trim() } : {}),
+        createdAt: new Date().toISOString(),
+      };
+
+      const pStore = ctx.proposalStore ?? pendingProposalStore;
+      pStore.add(proposal);
+
+      await ctx.emitTrace({
+        type: 'tool_proposal',
+        summary: `AI 提议更新自定义工具「${existing.name}」（等待用户审查批准）`,
+        detail: proposal as unknown as Record<string, unknown>,
+      });
+
+      return {
+        ok: true,
+        status: 'awaiting_user_approval',
+        proposalId: proposal.proposalId,
+        replacesToolId: existing.id,
+        name: existing.name,
+        ...(proposal.changeSummary ? { changeSummary: proposal.changeSummary } : {}),
+        safetyWarnings,
+        message: '已生成 Tier-2 工具更新审批卡片，等待用户在聊天区审查代码改动并点击批准后才会原位覆盖更新并执行。',
       };
     },
   });

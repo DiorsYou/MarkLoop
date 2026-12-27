@@ -1698,4 +1698,208 @@ describe('VaultStore', () => {
     expect(fs.existsSync(cardASessionsFile)).toBe(false);
     expect(fs.existsSync(cardAChatFile)).toBe(false);
   });
+
+  it('supports updatePlugin, addCardHighlight (dedup + revision), replaceCustomTool, learner memory (16KB cap), and ChatMessage.choicePrompt persistence', () => {
+    // 1. updatePlugin updates manifest fields atomically & bumps sync rev
+    const revBefore = store.getSyncSnapshot().serverRev;
+    expect(store.updatePlugin('plug-missing', { name: 'Nope' })).toBeNull();
+    expect(store.updatePlugin('../bad-id', { name: 'Nope' })).toBeNull();
+
+    const beforePlug = store.getPlugin('plug-harness')!;
+    const updatedPlug = store.updatePlugin('plug-harness', {
+      name: '现代 Harness 工程进阶',
+      shortName: 'Harness+',
+      tagline: '高自由度自进化学习架构',
+      icon: 'spark',
+      accent: 'mint',
+      tutorPersona: '资深 Agent 架构导师',
+      systemPrompt: '先给直觉再给代码，重点强调边界与权衡。',
+    });
+    expect(updatedPlug).not.toBeNull();
+    expect(updatedPlug!.id).toBe('plug-harness');
+    expect(updatedPlug!.createdAt).toBe(beforePlug.createdAt);
+    expect(updatedPlug!.cards.length).toBe(beforePlug.cards.length);
+    expect(updatedPlug!.name).toBe('现代 Harness 工程进阶');
+    expect(updatedPlug!.shortName).toBe('Harness+');
+    expect(updatedPlug!.tagline).toBe('高自由度自进化学习架构');
+    expect(updatedPlug!.icon).toBe('spark');
+    expect(updatedPlug!.accent).toBe('mint');
+    expect(updatedPlug!.tutorPersona).toBe('资深 Agent 架构导师');
+    expect(updatedPlug!.systemPrompt).toBe('先给直觉再给代码，重点强调边界与权衡。');
+    expect(store.getSyncSnapshot().serverRev).toBeGreaterThan(revBefore);
+
+    // Reload from disk confirms persistence
+    const reloadedPlug = store.getPlugin('plug-harness')!;
+    expect(reloadedPlug.name).toBe('现代 Harness 工程进阶');
+    expect(reloadedPlug.systemPrompt).toBe('先给直觉再给代码，重点强调边界与权衡。');
+
+    // 2. addCardHighlight: add, case-insensitive trim dedup in place, and CardRevision snapshot
+    const hlCard = store.createCard('plug-harness', {
+      id: 'card-hl-test',
+      title: '高亮测试卡',
+      tag: '高亮',
+      bentoSpan: 'square',
+      accent: 'cream',
+      estimatedMinutes: 5,
+      summary: 'Highlight test',
+      renderKind: 'markdown',
+      content: 'Prefix Cache keeps KV Cache hits stable across turns.',
+    });
+
+    expect(store.addCardHighlight('plug-harness', 'card-missing', { text: 'KV Cache' })).toBeNull();
+    expect(store.addCardHighlight('plug-harness', hlCard.id, { text: '   ' })).toBeNull();
+    expect(store.listCardRevisions('plug-harness', hlCard.id).length).toBe(0);
+
+    const addedHl = store.addCardHighlight('plug-harness', hlCard.id, {
+      text: '  KV Cache  ',
+      color: 'mint',
+      style: 'underline',
+      note: '首次标注',
+    });
+    expect(addedHl).not.toBeNull();
+    expect(addedHl!.deduplicated).toBe(false);
+    expect(addedHl!.highlight.text).toBe('KV Cache');
+    expect(addedHl!.highlight.color).toBe('mint');
+    expect(addedHl!.highlight.style).toBe('underline');
+    expect(addedHl!.highlight.note).toBe('首次标注');
+    expect(addedHl!.card.highlights?.length).toBe(1);
+    expect(store.listCardRevisions('plug-harness', hlCard.id).length).toBe(1);
+
+    // Deduplicate case-insensitively with whitespace -> updates in place instead of appending
+    const dedupHl = store.addCardHighlight('plug-harness', hlCard.id, {
+      text: '  kv cache ',
+      color: 'coral',
+      style: 'wavy',
+      note: '升级为重点',
+    });
+    expect(dedupHl).not.toBeNull();
+    expect(dedupHl!.deduplicated).toBe(true);
+    expect(dedupHl!.highlight.id).toBe(addedHl!.highlight.id);
+    expect(dedupHl!.highlight.color).toBe('coral');
+    expect(dedupHl!.highlight.style).toBe('wavy');
+    expect(dedupHl!.highlight.note).toBe('升级为重点');
+    expect(dedupHl!.card.highlights?.length).toBe(1);
+    expect(store.listCardRevisions('plug-harness', hlCard.id).length).toBe(2);
+    expect(store.getCard('plug-harness', hlCard.id)?.highlights?.length).toBe(1);
+
+    // 3. replaceCustomTool: atomic .py overwrite + metadata update preserving id/name/enabled/createdAt
+    const savedTool = store.saveCustomTool({
+      id: 'tool-self-evolve',
+      name: 'parse_outline',
+      description: 'v1 outline parser',
+      parametersSchema: { type: 'object', properties: { path: { type: 'string' } } },
+      scriptCode: 'print("v1")\n',
+      allowedPaths: ['d:/code/sample-v1'],
+      enabled: false,
+      approvedAt: '2026-12-20T00:00:00.000Z',
+      createdAt: '2026-12-20T00:00:00.000Z',
+      updatedAt: '2026-12-20T00:00:00.000Z',
+    });
+
+    expect(store.replaceCustomTool('tool-nonexistent', { scriptCode: 'print(1)\n' })).toBeNull();
+
+    const replacedById = store.replaceCustomTool(savedTool.id, {
+      description: 'v2 outline parser with section depth',
+      parametersSchema: {
+        type: 'object',
+        properties: { path: { type: 'string' }, depth: { type: 'number' } },
+      },
+      scriptCode: 'print("v2")\n',
+      allowedPaths: ['d:/code/sample-v2'],
+    });
+    expect(replacedById).not.toBeNull();
+    expect(replacedById!.id).toBe(savedTool.id);
+    expect(replacedById!.name).toBe('parse_outline');
+    expect(replacedById!.enabled).toBe(false);
+    expect(replacedById!.createdAt).toBe(savedTool.createdAt);
+    expect(replacedById!.description).toBe('v2 outline parser with section depth');
+    expect(replacedById!.scriptCode).toBe('print("v2")\n');
+    expect(replacedById!.allowedPaths).toEqual(['d:/code/sample-v2']);
+    expect(replacedById!.approvedAt).not.toBe(savedTool.approvedAt);
+    expect(fs.readFileSync(store.getCustomToolScriptPath(savedTool.id), 'utf8')).toBe(
+      'print("v2")\n',
+    );
+
+    // Name fallback also works cleanly
+    const replacedByName = store.replaceCustomTool('parse_outline', {
+      scriptCode: 'print("v3")\n',
+    });
+    expect(replacedByName).not.toBeNull();
+    expect(replacedByName!.id).toBe(savedTool.id);
+    expect(replacedByName!.description).toBe('v2 outline parser with section depth');
+    expect(fs.readFileSync(store.getCustomToolScriptPath(savedTool.id), 'utf8')).toBe(
+      'print("v3")\n',
+    );
+
+    // 4. Learner memory (vault/memory.md): empty -> persist -> 16,384 char hard cap
+    const emptyMem = store.getLearnerMemory();
+    expect(emptyMem).toEqual({ content: '', updatedAt: null });
+
+    const savedMem = store.saveLearnerMemory('# 学习档案\n- 偏好先看直觉类比再看公式\n');
+    expect(savedMem.content).toBe('# 学习档案\n- 偏好先看直觉类比再看公式\n');
+    expect(savedMem.updatedAt).not.toBeNull();
+    expect(fs.existsSync(path.join(tmpDir, 'memory.md'))).toBe(true);
+    expect(store.getLearnerMemory().content).toBe('# 学习档案\n- 偏好先看直觉类比再看公式\n');
+
+    // Enforce 16,384-char cap cleanly (including surrogate pair boundary)
+    const oversized = `${'A'.repeat(16_383)}🚀EXTRA`;
+    const cappedMem = store.saveLearnerMemory(oversized);
+    expect(cappedMem.content.length).toBeLessThanOrEqual(16_384);
+    // Should drop the lone high surrogate at index 16_383 cleanly
+    expect(cappedMem.content).toBe('A'.repeat(16_383));
+    expect(store.getLearnerMemory().content).toBe('A'.repeat(16_383));
+
+    const exactCap = store.saveLearnerMemory('B'.repeat(20_000));
+    expect(exactCap.content.length).toBe(16_384);
+    expect(store.getLearnerMemory().content.length).toBe(16_384);
+
+    // 5. ChatMessage.choicePrompt round-trip persistence across sessions, replace, and sync push
+    const choicePrompt = {
+      question: '接下来想怎么学这张卡？',
+      options: [
+        { label: '直觉拆解', description: '用生活类比讲清本质', value: 'explain_intuition' },
+        { label: '出 3 道变式题', value: 'quiz_3' },
+      ],
+    };
+
+    const appendedWithChoices = store.appendChatMessage(hlCard.id, {
+      role: 'assistant',
+      content: '我们可以从两个方向切入：',
+      choicePrompt,
+    });
+    expect(appendedWithChoices.choicePrompt).toEqual(choicePrompt);
+    expect(store.getChatHistory(hlCard.id)[0].choicePrompt).toEqual(choicePrompt);
+
+    // Archive into new session, then resume original session -> choicePrompt preserved intact!
+    const sess1Id = store.listChatSessions(hlCard.id).activeSessionId!;
+    store.startNewChatSession(hlCard.id);
+    expect(store.getChatHistory(hlCard.id)).toEqual([]);
+    const resumed = store.resumeChatSession(hlCard.id, sess1Id)!;
+    expect(resumed.messages[0].choicePrompt).toEqual(choicePrompt);
+
+    // replaceChatHistory preserves choicePrompt
+    const replacedHist = store.replaceChatHistory(hlCard.id, resumed.messages);
+    expect(replacedHist[0].choicePrompt).toEqual(choicePrompt);
+
+    // applySyncPush preserves choicePrompt
+    const syncPush = store.applySyncPush({
+      clientId: 'tablet-choices',
+      chatsByCard: {
+        [hlCard.id]: [
+          {
+            id: 'msg-sync-choice-1',
+            role: 'assistant',
+            content: '远程同步的选择题提示',
+            timestamp: new Date(Date.now() + 5_000).toISOString(),
+            choicePrompt,
+          },
+        ],
+      },
+    });
+    expect(syncPush.applied.chats).toBe(1);
+    const syncedChoiceMsg = store
+      .getChatHistory(hlCard.id)
+      .find((m) => m.id === 'msg-sync-choice-1');
+    expect(syncedChoiceMsg?.choicePrompt).toEqual(choicePrompt);
+  });
 });

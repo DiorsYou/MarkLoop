@@ -48,7 +48,10 @@ import {
   MARKLOOP_INTERACTIVE_LAB_SPEC_EN,
   SkillRegistry,
   createDefaultSkillRegistry,
+  deleteCustomSkillFile,
+  saveCustomSkillFile,
 } from '../src/harness/skills.js';
+import { validateInteractiveHtml } from '../src/harness/html-validator.js';
 import {
   LibraryIndex,
 } from '../src/harness/library-index.js';
@@ -726,7 +729,7 @@ describe('AgentLoop, ToolRegistry, Forger, Chunk Notes & Hono API Integration', 
   });
 
   it('runs AgentLoop in graceful offline mode with full traces, vision bridge notice, budget & streamed deltas', async () => {
-    expect(AGENT_MAX_STEPS).toBe(8);
+    expect(AGENT_MAX_STEPS).toBe(16);
     const plugins = store.listPlugins();
     expect(plugins.length).toBeGreaterThan(0);
     const plugin = plugins[0];
@@ -1499,7 +1502,7 @@ describe('AgentLoop, ToolRegistry, Forger, Chunk Notes & Hono API Integration', 
   });
 
   it('executes OS-level Harness tools (list_plugins, create_plugin, create_card interactive-html, update_sticky_note portal binding, delete_card, toggle/delete plan) and POST /api/agent/os-command SSE', async () => {
-    expect(OS_HARNESS_MAX_STEPS).toBe(10);
+    expect(OS_HARNESS_MAX_STEPS).toBe(20);
 
     const manualSticky = store.createSticky({
       title: '做一个番茄钟互动小工具',
@@ -4434,5 +4437,445 @@ code = compile("1 + 1", "<str>", "eval")
     expect(rewindPluginJson.ok).toBe(true);
     expect(rewindPluginJson.messages).toHaveLength(1);
     expect(store.getChatHistory(pluginScopeId)).toHaveLength(1);
+  });
+
+  it('supports Wave 1 HTML static validation, read_card paging, patch_card_html atomic multi-edit, and _runtimeErrors in ContextEngine', async () => {
+    // 1. validateInteractiveHtml unit coverage (parse-only, never executes!)
+    const validHtml = [
+      '<!doctype html><html><body>',
+      '<script type="application/json">{"not":"js", "broken": [1,2,3]}</script>',
+      '<script type="text/template"><div>{{unclosed</script>',
+      '<script>const x = 1 + 2; function greet(n) { return "hi " + n; }</script>',
+      '</body></html>',
+    ].join('\n');
+    expect(validateInteractiveHtml(validHtml)).toEqual({ ok: true, errors: [], warnings: [] });
+
+    const brokenJsHtml = [
+      '<!doctype html><html><body>',
+      '<script>',
+      'const ok = 1;',
+      'const broken = ;',
+      '</script>',
+      '</body></html>',
+    ].join('\n');
+    const brokenRes = validateInteractiveHtml(brokenJsHtml);
+    expect(brokenRes.ok).toBe(false);
+    expect(brokenRes.errors.length).toBe(1);
+    expect(brokenRes.errors[0]).toContain('Script block #1');
+    expect(brokenRes.errors[0]).toMatch(/line \d+/i);
+
+    const unclosedRes = validateInteractiveHtml('<html><body><script>const a = 1;</body></html>');
+    expect(unclosedRes.ok).toBe(false);
+    expect(unclosedRes.errors[0]).toContain('Unclosed <script>');
+
+    const strayCloseRes = validateInteractiveHtml('<html><body></script></body></html>');
+    expect(strayCloseRes.ok).toBe(false);
+    expect(strayCloseRes.errors[0]).toContain('Unmatched </script>');
+
+    const cdnWarnRes = validateInteractiveHtml(
+      '<html><head><link rel="stylesheet" href="https://cdn.example.com/app.css"></head><body><script src="https://cdn.example.com/lib.js"></script><script>const ok = true;</script></body></html>',
+    );
+    expect(cdnWarnRes.ok).toBe(true);
+    expect(cdnWarnRes.warnings.length).toBe(2);
+
+    // 2. Wire validation into create_card, update_card, and patch_card_html (reject without mutating or saving revision)
+    const plugin = store.listPlugins()[0];
+    const registry = createDefaultToolRegistry();
+    const tools = createHarnessTools(
+      {
+        store,
+        settings: store.getSettings(),
+        pluginId: plugin.id,
+        emitTrace: () => {},
+        emitStatePatch: () => {},
+      },
+      registry,
+    );
+
+    const cardCountBefore = store.getPlugin(plugin.id)!.cards.length;
+    const rejectedCreate = (await tools.create_card.execute!(
+      {
+        title: '损坏互动卡',
+        tag: '实验',
+        summary: '不应写入',
+        renderKind: 'interactive-html',
+        content: brokenJsHtml,
+      },
+      { toolCallId: 'w1-create-bad', messages: [] },
+    )) as { ok: boolean; validationFailed?: boolean; errors?: string[] };
+    expect(rejectedCreate.ok).toBe(false);
+    expect(rejectedCreate.validationFailed).toBe(true);
+    expect(rejectedCreate.errors!.length).toBeGreaterThan(0);
+    expect(store.getPlugin(plugin.id)!.cards.length).toBe(cardCountBefore);
+
+    // Create valid large interactive card (>15,000 chars) to test read_card paging + update_card/patch_card_html
+    const filler = `<!-- ${'A'.repeat(15_200)} -->`;
+    const largeHtml = `<!doctype html><html><body><h1>V1 Title</h1><p>Status: INIT</p>${filler}<script>const mode = "INIT";</script></body></html>`;
+    const createdCardRes = (await tools.create_card.execute!(
+      {
+        title: '大型互动实验卡',
+        tag: '实验',
+        summary: '验证分段读取与原子热修',
+        renderKind: 'interactive-html',
+        content: largeHtml,
+      },
+      { toolCallId: 'w1-create-ok', messages: [] },
+    )) as { ok: boolean; cardId: string };
+    expect(createdCardRes.ok).toBe(true);
+    const largeCardId = createdCardRes.cardId;
+
+    // 3. read_card paging removes 5,000-char bottleneck
+    const page1 = (await tools.read_card.execute!(
+      { cardId: largeCardId, offset: 0, maxChars: 12000 },
+      { toolCallId: 'w1-read-1', messages: [] },
+    )) as {
+      ok: boolean;
+      content: string;
+      totalChars: number;
+      offset: number;
+      returnedChars: number;
+      hasMore: boolean;
+      nextOffset: number;
+    };
+    expect(page1.ok).toBe(true);
+    expect(page1.totalChars).toBe(largeHtml.length);
+    expect(page1.returnedChars).toBe(12000);
+    expect(page1.hasMore).toBe(true);
+    expect(page1.nextOffset).toBe(12000);
+
+    const page2 = (await tools.read_card.execute!(
+      { cardId: largeCardId, offset: page1.nextOffset, maxChars: 12000 },
+      { toolCallId: 'w1-read-2', messages: [] },
+    )) as typeof page1;
+    expect(page2.ok).toBe(true);
+    expect(page2.hasMore).toBe(false);
+    expect(page1.content + page2.content).toBe(largeHtml);
+
+    // update_card rejects broken JS HTML without mutating card
+    const rejectedUpdate = (await tools.update_card.execute!(
+      { cardId: largeCardId, content: brokenJsHtml },
+      { toolCallId: 'w1-update-bad', messages: [] },
+    )) as { ok: boolean; validationFailed?: boolean };
+    expect(rejectedUpdate.ok).toBe(false);
+    expect(rejectedUpdate.validationFailed).toBe(true);
+    expect(store.getCard(plugin.id, largeCardId)!.content).toBe(largeHtml);
+
+    // 4. patch_card_html atomic multi-edit: fails atomically if any findText misses (no mutation, no revision)
+    const revCountBefore = store.listCardRevisions(plugin.id, largeCardId).length;
+    const failedMultiPatch = (await tools.patch_card_html.execute!(
+      {
+        cardId: largeCardId,
+        edits: [
+          { findText: 'V1 Title', replaceText: 'V2 Title' },
+          { findText: 'NON_EXISTENT_NEEDLE', replaceText: 'BOOM' },
+        ],
+      },
+      { toolCallId: 'w1-patch-fail', messages: [] },
+    )) as { ok: boolean; failedEditIndex?: number };
+    expect(failedMultiPatch.ok).toBe(false);
+    expect(failedMultiPatch.failedEditIndex).toBe(1);
+    expect(store.getCard(plugin.id, largeCardId)!.content).toContain('V1 Title');
+    expect(store.listCardRevisions(plugin.id, largeCardId).length).toBe(revCountBefore);
+
+    // patch_card_html rejects edit that introduces JS syntax error (no mutation, no revision)
+    const syntaxFailPatch = (await tools.patch_card_html.execute!(
+      {
+        cardId: largeCardId,
+        findText: 'const mode = "INIT";',
+        replaceText: 'const mode = ;',
+      },
+      { toolCallId: 'w1-patch-syntax-bad', messages: [] },
+    )) as { ok: boolean; validationFailed?: boolean };
+    expect(syntaxFailPatch.ok).toBe(false);
+    expect(syntaxFailPatch.validationFailed).toBe(true);
+    expect(store.listCardRevisions(plugin.id, largeCardId).length).toBe(revCountBefore);
+
+    // patch_card_html atomic multi-edit succeeds cleanly and saves 1 revision
+    const okMultiPatch = (await tools.patch_card_html.execute!(
+      {
+        cardId: largeCardId,
+        edits: [
+          { findText: 'V1 Title', replaceText: 'V2 Title' },
+          { findText: 'Status: INIT', replaceText: 'Status: READY' },
+          { findText: 'const mode = "INIT";', replaceText: 'const mode = "READY";' },
+        ],
+        reason: '原子升级为 V2',
+      },
+      { toolCallId: 'w1-patch-ok', messages: [] },
+    )) as { ok: boolean; editsApplied?: number };
+    expect(okMultiPatch.ok).toBe(true);
+    expect(okMultiPatch.editsApplied).toBe(3);
+    const patchedContent = store.getCard(plugin.id, largeCardId)!.content;
+    expect(patchedContent).toContain('V2 Title');
+    expect(patchedContent).toContain('Status: READY');
+    expect(patchedContent).toContain('const mode = "READY";');
+    expect(store.listCardRevisions(plugin.id, largeCardId).length).toBe(revCountBefore + 1);
+
+    // 5. ContextEngine surfaces widgetTelemetry._runtimeErrors while keeping Stable System Prefix byte-identical
+    const engine = new ContextEngine();
+    const card = store.getCard(plugin.id, largeCardId)!;
+    const builtErr = await engine.buildContext({
+      settings: store.getSettings(),
+      plugin,
+      card,
+      history: [],
+      userMessage: '帮我修复卡片脚本报错',
+      mode: 'explain',
+      widgetTelemetry: {
+        step: 3,
+        _runtimeErrors: [
+          { message: 'TypeError: Cannot read properties of null (reading "innerHTML")', lineno: 42, colno: 11 },
+        ],
+      },
+      allowRemoteCompaction: false,
+    });
+    expect(builtErr.budget.cachePrefixStable).toBe(true);
+    expect(builtErr.systemPrefix).toBe(buildStableSystemPrefix(plugin));
+    const promptSerialized = JSON.stringify(builtErr.messages);
+    expect(promptSerialized).toContain('Live Runtime Errors');
+    expect(promptSerialized).toContain('Line 42:11');
+    expect(promptSerialized).toContain('Cannot read properties of null');
+  });
+
+  it('supports Wave 1 self-evolution primitives (add_card_highlight, save/delete_learning_skill, update_plugin, import_web_url SSRF guard, update_custom_tool in-place approve)', async () => {
+    const app = createApp(store);
+    const plugin = store.listPlugins()[0];
+    const card = plugin.cards[0];
+    const patches: Array<{ kind: string; pluginId?: string; cardId?: string }> = [];
+    const traces: Array<{ type: string; detail?: Record<string, unknown> }> = [];
+    const localProposalStore = new PendingProposalStore();
+
+    const mockWebFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === 'https://docs.example.org/harness-guide') {
+        return new Response(
+          '<html><head><title>Self-Evolving Harness Guide</title></head><body><main><h1>Harness Evolution</h1><p>Bounded tools with strict SSRF and syntax guards stay safe.</p></main></body></html>',
+          { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    }) as typeof fetch;
+
+    const registry = createDefaultToolRegistry();
+    const tools = createHarnessTools(
+      {
+        store,
+        settings: store.getSettings(),
+        pluginId: plugin.id,
+        cardId: card.id,
+        proposalStore: localProposalStore,
+        fetchImpl: mockWebFetch,
+        emitTrace: (t) => {
+          traces.push({ type: t.type, detail: t.detail });
+        },
+        emitStatePatch: (p) => {
+          patches.push({ kind: p.kind, pluginId: p.pluginId, cardId: p.cardId });
+        },
+      },
+      registry,
+    );
+
+    // 1. add_card_highlight (create + dedup + card_updated patch)
+    const hl1 = (await tools.add_card_highlight.execute!(
+      {
+        text: '静态前缀必须保持逐字节稳定',
+        color: 'yellow',
+        style: 'underline',
+        note: '核心铁律',
+      },
+      { toolCallId: 'w1-hl-1', messages: [] },
+    )) as { ok: boolean; deduplicated: boolean; highlight: { id: string; note?: string } };
+    expect(hl1.ok).toBe(true);
+    expect(hl1.deduplicated).toBe(false);
+
+    const hl2 = (await tools.add_card_highlight.execute!(
+      {
+        text: '  静态前缀必须保持逐字节稳定 ',
+        color: 'coral',
+        note: '更新批注',
+      },
+      { toolCallId: 'w1-hl-2', messages: [] },
+    )) as { ok: boolean; deduplicated: boolean; highlight: { color: string; note?: string } };
+    expect(hl2.ok).toBe(true);
+    expect(hl2.deduplicated).toBe(true);
+    expect(hl2.highlight.color).toBe('coral');
+    expect(hl2.highlight.note).toBe('更新批注');
+    expect(patches.some((p) => p.kind === 'card_updated' && p.cardId === card.id)).toBe(true);
+
+    // 2. save_learning_skill & delete_learning_skill (guards against traversal & built-ins!)
+    expect(() =>
+      saveCustomSkillFile(store.getVaultDir(), {
+        slug: '../escape',
+        name: 'Bad',
+        description: 'Bad',
+        promptTemplate: 'Bad',
+      }),
+    ).toThrow(/Invalid skill slug/);
+    expect(() =>
+      saveCustomSkillFile(store.getVaultDir(), {
+        slug: 'card',
+        name: 'Hijack',
+        description: 'Hijack',
+        promptTemplate: 'Hijack',
+      }),
+    ).toThrow(/Cannot overwrite built-in/);
+    expect(() => deleteCustomSkillFile(store.getVaultDir(), 'lab')).toThrow(/Cannot delete built-in/);
+
+    const badSkillTool = (await tools.save_learning_skill.execute!(
+      {
+        slug: 'card',
+        name: 'Override',
+        description: 'Should fail',
+        promptTemplate: 'No',
+      },
+      { toolCallId: 'w1-sk-bad', messages: [] },
+    )) as { ok: boolean; error?: string };
+    expect(badSkillTool.ok).toBe(false);
+
+    const savedSkill = (await tools.save_learning_skill.execute!(
+      {
+        slug: 'mistake-drill',
+        name: '错题归因演练',
+        description: '把错因拆成前提漏判与边界失误',
+        promptTemplate: '请按前提假设、关键边界、同类反例三步复盘本题错因。',
+        category: 'drill',
+        preferredMode: 'socratic',
+      },
+      { toolCallId: 'w1-sk-save', messages: [] },
+    )) as { ok: boolean; skill: { command: string; name: string } };
+    expect(savedSkill.ok).toBe(true);
+    expect(savedSkill.skill.command).toBe('/mistake-drill');
+    expect(patches.some((p) => p.kind === 'skills_updated')).toBe(true);
+
+    const skillsAfterSave = (await (await app.request('/api/skills')).json()) as Array<{
+      command: string;
+    }>;
+    expect(skillsAfterSave.some((s) => s.command === '/mistake-drill')).toBe(true);
+
+    const deletedSkill = (await tools.delete_learning_skill.execute!(
+      { slug: 'mistake-drill' },
+      { toolCallId: 'w1-sk-del', messages: [] },
+    )) as { ok: boolean; deleted: boolean };
+    expect(deletedSkill.ok).toBe(true);
+    expect(deletedSkill.deleted).toBe(true);
+
+    const skillsAfterDel = (await (await app.request('/api/skills')).json()) as Array<{
+      command: string;
+    }>;
+    expect(skillsAfterDel.some((s) => s.command === '/mistake-drill')).toBe(false);
+
+    // 3. update_plugin updates metadata cleanly and emits plugin_updated
+    const updatedPluginRes = (await tools.update_plugin.execute!(
+      {
+        tagline: '演进后的高自由度学习工作台',
+        tutorPersona: '系统架构共创导师',
+      },
+      { toolCallId: 'w1-upd-plugin', messages: [] },
+    )) as { ok: boolean; plugin: { tagline: string; tutorPersona: string; cards: unknown[] } };
+    expect(updatedPluginRes.ok).toBe(true);
+    expect(updatedPluginRes.plugin.tagline).toBe('演进后的高自由度学习工作台');
+    expect(updatedPluginRes.plugin.cards.length).toBe(plugin.cards.length);
+    expect(patches.some((p) => p.kind === 'plugin_updated' && p.pluginId === plugin.id)).toBe(true);
+
+    // 4. import_web_url enforces SSRF guards and imports + reindexes public URLs
+    const ssrfLocal = (await tools.import_web_url.execute!(
+      { url: 'http://127.0.0.1:3456/api/settings' },
+      { toolCallId: 'w1-web-ssrf1', messages: [] },
+    )) as { ok: boolean; error?: string };
+    expect(ssrfLocal.ok).toBe(false);
+    expect(ssrfLocal.error).toMatch(/SSRF|禁止|本地|private|loopback/i);
+
+    const ssrfFile = (await tools.import_web_url.execute!(
+      { url: 'file:///etc/passwd' },
+      { toolCallId: 'w1-web-ssrf2', messages: [] },
+    )) as { ok: boolean; error?: string };
+    expect(ssrfFile.ok).toBe(false);
+    expect(ssrfFile.error).toMatch(/http|https|协议/i);
+
+    const webImportOk = (await tools.import_web_url.execute!(
+      { url: 'https://docs.example.org/harness-guide', kind: 'webpage' },
+      { toolCallId: 'w1-web-ok', messages: [] },
+    )) as { ok: boolean; filename: string; title: string };
+    expect(webImportOk.ok).toBe(true);
+    expect(webImportOk.title).toBe('Self-Evolving Harness Guide');
+    expect(store.listReferences(plugin.id).some((r) => r.name === webImportOk.filename)).toBe(true);
+    expect(patches.some((p) => p.kind === 'references_updated' && p.pluginId === plugin.id)).toBe(true);
+
+    // 5. update_custom_tool -> Tier-2 approval -> POST /api/tools/custom/proposals/:id/approve in-place replacement
+    const initialTool = store.saveCustomTool({
+      id: 'ctool-calc-v1',
+      name: 'calc_helper',
+      description: 'V1 calculator',
+      parametersSchema: { type: 'object', properties: { n: { type: 'number' } } },
+      scriptCode: 'import json, sys\ndata = json.load(sys.stdin)\nprint(json.dumps({"v": 1, "out": data.get("n", 0) + 1}))\n',
+      enabled: true,
+      approvedAt: new Date().toISOString(),
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    // Use global pendingProposalStore via HTTP approve endpoint
+    const toolsWithGlobalProposals = createHarnessTools(
+      {
+        store,
+        settings: store.getSettings(),
+        pluginId: plugin.id,
+        cardId: card.id,
+        emitTrace: (t) => {
+          traces.push({ type: t.type, detail: t.detail });
+        },
+        emitStatePatch: () => {},
+      },
+      registry,
+    );
+
+    const updatePropRes = (await toolsWithGlobalProposals.update_custom_tool.execute!(
+      {
+        toolId: initialTool.id,
+        description: 'V2 calculator with multiply',
+        scriptCode: 'import json, sys\ndata = json.load(sys.stdin)\nprint(json.dumps({"v": 2, "out": data.get("n", 0) * 10}))\n',
+        changeSummary: '升级为乘以 10 并返回 v=2',
+        sampleArgs: { n: 4 },
+      },
+      { toolCallId: 'w1-upd-tool', messages: [] },
+    )) as { ok: boolean; proposalId: string; replacesToolId: string; changeSummary?: string };
+    expect(updatePropRes.ok).toBe(true);
+    expect(updatePropRes.replacesToolId).toBe(initialTool.id);
+    expect(updatePropRes.changeSummary).toContain('乘以 10');
+    expect(
+      traces.some(
+        (t) =>
+          t.type === 'tool_proposal' &&
+          t.detail?.replacesToolId === initialTool.id &&
+          t.detail?.proposalId === updatePropRes.proposalId,
+      ),
+    ).toBe(true);
+
+    // Before approval, V1 script is still untouched
+    expect(store.getCustomTool(initialTool.id)?.description).toBe('V1 calculator');
+
+    // Approve via HTTP -> replaces in place preserving tool id & name!
+    const approveUpdRes = await app.request(
+      `/api/tools/custom/proposals/${updatePropRes.proposalId}/approve`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ runSample: true }),
+      },
+    );
+    expect(approveUpdRes.status).toBe(200);
+    const approveUpdJson = (await approveUpdRes.json()) as {
+      replaced?: boolean;
+      tool: { id: string; name: string; description: string };
+      runResult: { ok: boolean; parsed?: { v: number; out: number } } | null;
+    };
+    expect(approveUpdJson.replaced).toBe(true);
+    expect(approveUpdJson.tool.id).toBe(initialTool.id);
+    expect(approveUpdJson.tool.name).toBe('calc_helper');
+    expect(approveUpdJson.tool.description).toBe('V2 calculator with multiply');
+    expect(store.listCustomTools().filter((t) => t.name === 'calc_helper')).toHaveLength(1);
+    if (approveUpdJson.runResult?.ok) {
+      expect(approveUpdJson.runResult.parsed).toEqual({ v: 2, out: 40 });
+    }
   });
 });

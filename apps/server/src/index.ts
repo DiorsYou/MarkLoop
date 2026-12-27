@@ -1626,27 +1626,51 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
     const finalCode = typeof body.scriptCode === 'string' && body.scriptCode.trim()
       ? body.scriptCode
       : proposal.scriptCode;
-    const toolDef: CustomToolDefinition = {
-      id: `ctool-${proposal.name}-${Date.now().toString(36).slice(-4)}`,
-      name: proposal.name,
-      description: proposal.description,
-      parametersSchema: proposal.parametersSchema,
-      scriptCode: finalCode,
-      ...(body.allowedPaths ?? proposal.allowedPaths
-        ? { allowedPaths: body.allowedPaths ?? proposal.allowedPaths }
-        : {}),
-      enabled: true,
-      approvedAt: now,
-      createdAt: now,
-      updatedAt: now,
-    };
+    const finalAllowedPaths = body.allowedPaths ?? proposal.allowedPaths;
 
     let saved: CustomToolDefinition;
-    try {
-      saved = store.saveCustomTool(toolDef);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      return c.json({ error: message }, 400);
+    let statusCode: 200 | 201 = 201;
+    if (proposal.replacesToolId) {
+      let replaced: CustomToolDefinition | null;
+      try {
+        replaced = store.replaceCustomTool(proposal.replacesToolId, {
+          description: proposal.description,
+          parametersSchema: proposal.parametersSchema,
+          scriptCode: finalCode,
+          ...(finalAllowedPaths ? { allowedPaths: finalAllowedPaths } : {}),
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return c.json({ error: message }, 400);
+      }
+      if (!replaced) {
+        return c.json(
+          { error: `Custom tool not found for replacement: ${proposal.replacesToolId}` },
+          404,
+        );
+      }
+      saved = replaced;
+      statusCode = 200;
+    } else {
+      const toolDef: CustomToolDefinition = {
+        id: `ctool-${proposal.name}-${Date.now().toString(36).slice(-4)}`,
+        name: proposal.name,
+        description: proposal.description,
+        parametersSchema: proposal.parametersSchema,
+        scriptCode: finalCode,
+        ...(finalAllowedPaths ? { allowedPaths: finalAllowedPaths } : {}),
+        enabled: true,
+        approvedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      try {
+        saved = store.saveCustomTool(toolDef);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return c.json({ error: message }, 400);
+      }
     }
     pendingProposalStore.remove(proposalId);
 
@@ -1655,7 +1679,10 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
       runResult = await executeCustomTool(store, saved, proposal.sampleArgs ?? {});
     }
 
-    return c.json({ tool: saved, runResult }, 201);
+    return c.json(
+      { tool: saved, runResult, ...(proposal.replacesToolId ? { replaced: true } : {}) },
+      statusCode,
+    );
   });
 
   app.post('/api/tools/custom/proposals/:proposalId/reject', (c) => {

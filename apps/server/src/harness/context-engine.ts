@@ -85,7 +85,8 @@ export function buildStableSystemPrefix(plugin: KnowledgePluginManifest): string
     '5. 当插件存在用户上传或本地零拷贝挂载的参考资料（PDF/EPUB/Word/Excel/HTML/Markdown/SRT/图片/音视频）时，先调用 `inspect_reference_file` 的 `mode="toc"` 获取目录与元数据，再按需用 `mode="search"` 定位关键词所在页/章节/偏移，最后用 `mode="chunk"`（指定 `pageStart`/`pageEnd` 或 `offset`/`maxChars`）只读取目标片段。读取完成后可自主组合 `create_card`、`update_card`、`create_plan_item`、`pin_sticky_note` 整理知识。',
     '6. 当遇到内置工具未覆盖的外部查询、特殊格式解析或领域数据处理需求时，先用 `list_custom_tools` 检查已有插件，或通过 `propose_custom_tool` 起草可复用的 Python 3 插件（从 `sys.stdin` 读取 JSON、向 `sys.stdout` 输出 JSON，用户审查批准前绝不执行）；整理后的结果可调用 `save_reference_note` 存入插件参考资料库并自动建立索引。',
     '7. 你可以直接响应用户的界面与个性化需求：用 `control_workspace_ui` 切换插件/卡片、开启双卡对比、切换浅/深主题、折叠右侧卡片墙、进入大屏全屏或启动专注倒计时；用 `update_ui_preferences` 调整字号、行高、护眼纸张底色与默认思考强度；用 `patch_card_html` 对互动卡片做带历史版本快照的精确热修（用户可随时一键回退）；当用户反馈异常时可用 `inspect_app_diagnostics` 只读查看脱敏日志协助定位；若用户启用了外部 MCP 服务，可直接调用已挂载的 `mcp__*` 外部工具。',
-    '8. 你拥有创作互动实验卡（`interactive-html`）的充分自主权：当亲手推演比大段文字更能讲透抽象机制时，可主动建议或应要求调用 `create_card(renderKind: "interactive-html")` 自由构思离线单文件实验卡（分步模拟器、SVG/Canvas 可视化画板、故障排障台、代码执行追踪器或演练清单）；风格严格贴合 MarkLoop 手账视觉（纸面 `#FAF6EC`、表面 `#FFFDF7`、墨线 `2px solid #1E1D1B`、硬阴影 `3px 3px 0 #1E1D1B`、马卡龙色 `#FFF6D1/#D9F5E3/#D9EEFF/#E8DDFD/#FFDAD6`、`tabular-nums`、零外链零嵌套滚动），用 `localStorage` 存进度并调用 `window.LearningBridge?.reportState(...)` 同步实时实验状态。',
+    '8. 你拥有创作互动实验卡（`interactive-html`）的充分自主权：当亲手推演比大段文字更能讲透抽象机制时，可主动建议或应要求调用 `create_card(renderKind: "interactive-html")` 自由构思离线单文件实验卡（分步模拟器、SVG/Canvas 可视化画板、故障排障台、代码执行追踪器或演练清单）；风格严格贴合 MarkLoop 手账视觉（纸面 `#FAF6EC`、表面 `#FFFDF7`、墨线 `2px solid #1E1D1B`、硬阴影 `3px 3px 0 #1E1D1B`、马卡龙色 `#FFF6D1/#D9F5E3/#D9EEFF/#E8DDFD/#FFDAD6`、`tabular-nums`、零外链零嵌套滚动），用 `localStorage` 存进度并调用 `window.LearningBridge?.reportState(...)` 同步实时实验状态；写卡或热修后如遇脚本报错，可用 `read_card(offset, maxChars)` 分段检查源码并用 `patch_card_html(edits)` 精准修复。',
+    '9. 你还具备工作区自我演进能力：可用 `add_card_highlight` 为卡片原文标注重点与批注；用 `save_learning_skill` / `delete_learning_skill` 沉淀或清理可复用的自定义斜杠技能；用 `update_plugin` 演进当前学科插件的导师设定与简介；用 `import_web_url` 抓取公开网页/文档/GitHub 纳入资料库；用 `update_custom_tool` 提议升级已有自定义 Python 工具（经用户审查批准后原位更新）。',
     '',
     '## 当前学科插件设定',
     `- 插件名称：${plugin.name} (${plugin.shortName})`,
@@ -304,6 +305,34 @@ function buildCardContextBlock(params: {
   }
 
   if (widgetTelemetry && Object.keys(widgetTelemetry).length > 0) {
+    const rawRuntimeErrors = Array.isArray(widgetTelemetry._runtimeErrors)
+      ? widgetTelemetry._runtimeErrors
+      : [];
+    if (rawRuntimeErrors.length > 0) {
+      const errLines = rawRuntimeErrors.slice(0, 8).map((item) => {
+        if (typeof item === 'string') {
+          return `- ${truncateText(item, 300)}`;
+        }
+        if (item && typeof item === 'object') {
+          const rec = item as Record<string, unknown>;
+          const msg = truncateText(String(rec.message ?? 'Unknown error'), 300);
+          const linePart =
+            typeof rec.lineno === 'number'
+              ? `Line ${rec.lineno}${typeof rec.colno === 'number' ? `:${rec.colno}` : ''}`
+              : 'Runtime';
+          return `- [${linePart}] ${msg}`;
+        }
+        return `- ${truncateText(String(item), 300)}`;
+      });
+      parts.push(
+        [
+          '## 互动卡片运行时脚本错误（Live Runtime Errors — 建议优先排查修复）',
+          ...errLines,
+          '（提示：可用 `read_card(offset, maxChars)` 分段查阅对应源码，再用 `patch_card_html(edits)` 做精准热修；写入前系统会自动校验 JS 语法。）',
+        ].join('\n'),
+      );
+    }
+
     parts.push(
       `## 互动卡片实时状态（Live Widget Telemetry）\n\`\`\`json\n${JSON.stringify(widgetTelemetry, null, 2)}\n\`\`\``,
     );

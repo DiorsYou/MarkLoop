@@ -716,6 +716,19 @@ export const osZhCN = {
   'api.agentErrorDefault': 'AI 对话发生错误',
   'api.agentRequestFailed': 'AI 请求失败（状态码 {status}）',
   'api.streamBodyEmpty': '流式响应体为空',
+
+  // Home Harness Bar tool proposals & tool display labels
+  'cmdBar.toolProposalNewBadge': '新工具提议',
+  'cmdBar.toolProposalUpdateBadge': '更新工具',
+  'cmdBar.toolProposalApprove': '批准启用',
+  'cmdBar.toolProposalReject': '拒绝',
+  'cmdBar.toolProposalChangeSummary': '变更说明：{summary}',
+  'cmdBar.toolLabel.add_card_highlight': '添加卡片高亮',
+  'cmdBar.toolLabel.save_learning_skill': '保存学习技能',
+  'cmdBar.toolLabel.delete_learning_skill': '删除学习技能',
+  'cmdBar.toolLabel.update_plugin': '更新知识库',
+  'cmdBar.toolLabel.import_web_url': '导入网页资料',
+  'cmdBar.toolLabel.update_custom_tool': '更新自定义工具',
 } as const;
 
 export type OsMessages = { [K in keyof typeof osZhCN]: string };

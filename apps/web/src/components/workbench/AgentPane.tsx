@@ -146,6 +146,12 @@ const TOOL_LABEL_KEY_MAP: Record<string, WorkbenchMessageKey> = {
   vision_bridge: 'agent.tool.vision_bridge',
   save_reference_note: 'agent.tool.save_reference_note',
   read_card_annotations: 'agent.tool.read_card_annotations',
+  add_card_highlight: 'agent.tool.add_card_highlight',
+  save_learning_skill: 'agent.tool.save_learning_skill',
+  delete_learning_skill: 'agent.tool.delete_learning_skill',
+  update_plugin: 'agent.tool.update_plugin',
+  import_web_url: 'agent.tool.import_web_url',
+  update_custom_tool: 'agent.tool.update_custom_tool',
 };
 
 function formatAttachmentTime(sec: number): string {
@@ -307,6 +313,7 @@ export function AgentPane({
   const chatSessionsByScope = useOSStore((s) => s.chatSessionsByScope);
   const chatScopeModeByPlugin = useOSStore((s) => s.chatScopeModeByPlugin);
   const pluginChatGroupsByPlugin = useOSStore((s) => s.pluginChatGroupsByPlugin);
+  const referencesRevision = useOSStore((s) => s.referencesRevision);
   const streamingCardId = useOSStore((s) => s.streamingCardId);
   const streamingText = useOSStore((s) => s.streamingText);
   const streamingReasoning = useOSStore((s) => s.streamingReasoning);
@@ -723,6 +730,24 @@ export function AgentPane({
       window.removeEventListener('learningos:refs-changed', handleRefsChanged);
     };
   }, [plugin.id]);
+
+  // Refresh reference list live whenever AI imports a web URL or links a reference
+  useEffect(() => {
+    if (referencesRevision === 0) return;
+    let cancelled = false;
+    void listPluginReferences(plugin.id)
+      .then((res) => {
+        if (!cancelled) {
+          setPluginReferences(res.files);
+          const valid = new Set(res.files.map((f) => f.name || f.filename));
+          setMentionedRefNames((prev) => prev.filter((name) => valid.has(name)));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [plugin.id, referencesRevision]);
 
   const enabledRefNames = useMemo(
     () =>
@@ -2281,10 +2306,21 @@ export function AgentPane({
                 >
                   <div className="flex items-start justify-between gap-1.5">
                     <div className="min-w-0">
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-current fill-coral text-[10px] font-black mb-1">
-                        <ShieldAlert className="w-3 h-3 shrink-0" />
-                        {t('agent.proposalBadge')}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1 mb-1">
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-current fill-coral text-[10px] font-black">
+                          <ShieldAlert className="w-3 h-3 shrink-0" />
+                          {t('agent.proposalBadge')}
+                        </span>
+                        {proposal.replacesToolId && (
+                          <span
+                            data-testid="proposal-update-badge"
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-current fill-lilac text-[10px] font-black"
+                          >
+                            <Wrench className="w-2.5 h-2.5 shrink-0" />
+                            {t('agent.proposalUpdateBadge')}
+                          </span>
+                        )}
+                      </div>
                       <div className="font-mono text-xs font-black break-all">
                         {proposal.name}
                       </div>
@@ -2294,6 +2330,18 @@ export function AgentPane({
                   <p className="text-[11.5px] font-bold leading-snug m-0">
                     {proposal.description}
                   </p>
+
+                  {proposal.changeSummary && (
+                    <div
+                      data-testid="proposal-change-summary"
+                      className="rounded-lg border border-current/55 fill-sky px-2 py-1 text-[10.5px] font-bold leading-snug break-words"
+                    >
+                      <span className="font-black mr-1">
+                        {t('agent.proposalChangeSummary')}
+                      </span>
+                      {proposal.changeSummary}
+                    </div>
+                  )}
 
                   {proposal.allowedPaths && proposal.allowedPaths.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1">
@@ -2385,7 +2433,9 @@ export function AgentPane({
                       ) : (
                         <>
                           <CheckCircle2 className="w-3 h-3" />
-                          {t('agent.proposalApprove')}
+                          {proposal.replacesToolId
+                            ? t('agent.proposalApproveUpdate')
+                            : t('agent.proposalApprove')}
                         </>
                       )}
                     </button>

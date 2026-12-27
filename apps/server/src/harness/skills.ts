@@ -307,6 +307,130 @@ function parseCustomMarkdownSkill(filePath: string): LearningSkillDefinition | n
   }
 }
 
+export const CUSTOM_SKILL_SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,39}$/;
+
+function sanitizeFrontmatterValue(raw: string): string {
+  return String(raw || '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/"/g, "'");
+}
+
+function getBuiltinCommandSet(): Set<string> {
+  return new Set(BUILTIN_LEARNING_SKILLS.map((s) => s.command.toLowerCase()));
+}
+
+export interface SaveCustomSkillInput {
+  slug: string;
+  name: string;
+  description: string;
+  promptTemplate: string;
+  category?: LearningSkillDefinition['category'];
+  preferredMode?: AgentChatRequest['mode'];
+}
+
+/**
+ * Atomically saves a user/AI-authored Markdown skill into `<vaultDir>/skills/<slug>.md`.
+ * Strictly validates slug against traversal and refuses overwriting built-in slash commands.
+ */
+export function saveCustomSkillFile(
+  vaultDir: string,
+  input: SaveCustomSkillInput,
+): LearningSkillDefinition {
+  const slug = (input.slug || '').trim().toLowerCase();
+  if (!CUSTOM_SKILL_SLUG_RE.test(slug)) {
+    throw new Error(
+      `Invalid skill slug "${input.slug}": must match /^[a-z0-9][a-z0-9_-]{1,39}$/ (lowercase letters, digits, hyphens, underscores).`,
+    );
+  }
+
+  const command = `/${slug}`;
+  if (getBuiltinCommandSet().has(command)) {
+    throw new Error(`Cannot overwrite built-in skill command "${command}". Choose a different slug.`);
+  }
+
+  const name = sanitizeFrontmatterValue(input.name);
+  const description = sanitizeFrontmatterValue(input.description);
+  const promptTemplate = String(input.promptTemplate || '').replace(/\r\n/g, '\n').trim();
+  if (!name) throw new Error('Skill name is required.');
+  if (!description) throw new Error('Skill description is required.');
+  if (!promptTemplate) throw new Error('Skill promptTemplate is required.');
+
+  const category: LearningSkillDefinition['category'] =
+    input.category && VALID_CATEGORIES.has(input.category) ? input.category : 'analyze';
+  const preferredMode: AgentChatRequest['mode'] | undefined =
+    input.preferredMode && VALID_MODES.has(input.preferredMode) ? input.preferredMode : undefined;
+
+  const skillsDir = path.resolve(vaultDir, 'skills');
+  fs.mkdirSync(skillsDir, { recursive: true });
+  const targetPath = path.resolve(skillsDir, `${slug}.md`);
+  if (path.dirname(targetPath) !== skillsDir) {
+    throw new Error(`Invalid skill path for slug "${slug}".`);
+  }
+
+  const frontmatterLines = [
+    '---',
+    `command: ${command}`,
+    `name: "${name}"`,
+    `description: "${description}"`,
+    `category: ${category}`,
+    ...(preferredMode ? [`preferredMode: ${preferredMode}`] : []),
+    '---',
+  ];
+  const fileContent = `${frontmatterLines.join('\n')}\n\n${promptTemplate}\n`;
+
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, fileContent, 'utf8');
+  fs.renameSync(tmpPath, targetPath);
+
+  const parsed = parseCustomMarkdownSkill(targetPath);
+  return (
+    parsed ?? {
+      id: `custom-skill-${slug}`,
+      command,
+      name,
+      description,
+      category,
+      ...(preferredMode ? { preferredMode } : {}),
+      promptTemplate,
+    }
+  );
+}
+
+/**
+ * Deletes a custom Markdown skill file `<vaultDir>/skills/<slug>.md`.
+ * Strictly validates slug against traversal and refuses deleting built-in slash commands.
+ */
+export function deleteCustomSkillFile(
+  vaultDir: string,
+  rawSlug: string,
+): { deleted: boolean; slug: string; command: string } {
+  const slug = (rawSlug || '').trim().toLowerCase().replace(/^\/+/, '');
+  if (!CUSTOM_SKILL_SLUG_RE.test(slug)) {
+    throw new Error(
+      `Invalid skill slug "${rawSlug}": must match /^[a-z0-9][a-z0-9_-]{1,39}$/.`,
+    );
+  }
+
+  const command = `/${slug}`;
+  if (getBuiltinCommandSet().has(command)) {
+    throw new Error(`Cannot delete built-in skill command "${command}".`);
+  }
+
+  const skillsDir = path.resolve(vaultDir, 'skills');
+  const targetPath = path.resolve(skillsDir, `${slug}.md`);
+  if (path.dirname(targetPath) !== skillsDir) {
+    throw new Error(`Invalid skill path for slug "${slug}".`);
+  }
+
+  if (!fs.existsSync(targetPath)) {
+    return { deleted: false, slug, command };
+  }
+  fs.unlinkSync(targetPath);
+  return { deleted: true, slug, command };
+}
+
 /**
  * Decoupled, pluggable Learning Skill Registry.
  * Combines registered built-in skills with optional user-defined Markdown skills in `vault/skills/*.md`.

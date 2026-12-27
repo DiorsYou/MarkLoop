@@ -7,6 +7,7 @@ import type {
 } from '@learning-os/shared';
 import {
   Activity,
+  AlertTriangle,
   ChevronDown,
   ChevronUp,
   Maximize2,
@@ -26,6 +27,12 @@ interface InteractiveHtmlSandboxProps {
   plugin?: KnowledgePluginWithCards;
   card: KnowledgeCard;
   onOpenAgentMobile?: () => void;
+}
+
+interface WidgetRuntimeError {
+  message: string;
+  lineno?: number;
+  colno?: number;
 }
 
 let lastConsumedFullscreenSeq = 0;
@@ -536,6 +543,61 @@ export function buildSandboxedHtml(
     // Ignore non-configurable navigator.clipboard environments
   }
 
+  function postRuntimeError(rawMessage, lineno, colno) {
+    try {
+      var msgText = String(
+        rawMessage === undefined || rawMessage === null
+          ? 'Unknown script error'
+          : rawMessage
+      );
+      if (msgText.length > 300) {
+        msgText = msgText.slice(0, 300);
+      }
+      var errPayload = {
+        type: 'LEARNING_WIDGET_RUNTIME_ERROR',
+        cardId: CARD_ID,
+        message: msgText
+      };
+      if (typeof lineno === 'number' && isFinite(lineno) && lineno > 0) {
+        errPayload.lineno = lineno;
+      }
+      if (typeof colno === 'number' && isFinite(colno) && colno > 0) {
+        errPayload.colno = colno;
+      }
+      window.parent.postMessage(errPayload, '*');
+    } catch (err) {
+      // Ignore cross-frame messaging errors in isolated contexts
+    }
+  }
+
+  window.addEventListener('error', function (ev) {
+    try {
+      var errObj = ev && ev.error;
+      var msg =
+        (ev && ev.message) ||
+        (errObj && errObj.message) ||
+        'Script runtime error';
+      postRuntimeError(msg, ev && ev.lineno, ev && ev.colno);
+    } catch (err) {
+      // Ignore error listener failure
+    }
+  });
+
+  window.addEventListener('unhandledrejection', function (ev) {
+    try {
+      var reason = ev && ev.reason;
+      var msg =
+        reason && typeof reason === 'object' && reason.message
+          ? reason.message
+          : typeof reason === 'string'
+            ? reason
+            : 'Unhandled promise rejection';
+      postRuntimeError('UnhandledRejection: ' + msg, 0, 0);
+    } catch (err) {
+      // Ignore rejection listener failure
+    }
+  });
+
   var downX = 0;
   var downY = 0;
   var dragged = false;
@@ -693,6 +755,7 @@ export function InteractiveHtmlSandbox({
   const [expanded, setExpanded] = useState(false);
   const [inkDrawMode, setInkDrawMode] = useState(false);
   const [telemetryExpanded, setTelemetryExpanded] = useState(false);
+  const [runtimeErrors, setRuntimeErrors] = useState<WidgetRuntimeError[]>([]);
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
   const onOpenAgentMobileRef = useRef(onOpenAgentMobile);
@@ -740,6 +803,17 @@ export function InteractiveHtmlSandbox({
     }
   }, [card.id, problemLabels, locale]);
 
+  // Clear runtime errors whenever switching cards, editing content, or reloading iframe
+  useEffect(() => {
+    setRuntimeErrors([]);
+    const existing = useOSStore.getState().widgetTelemetry[card.id];
+    if (existing && '_runtimeErrors' in existing) {
+      const next = { ...existing };
+      delete next._runtimeErrors;
+      useOSStore.getState().setWidgetTelemetry(card.id, next);
+    }
+  }, [card.id, card.content, iframeKey]);
+
   // Allow Escape key to exit Focus/Expand mode (after inkDrawMode exits first)
   useEffect(() => {
     if (!expanded) return;
@@ -778,8 +852,48 @@ export function InteractiveHtmlSandbox({
         prompt?: unknown;
         autoSend?: unknown;
         text?: unknown;
+        message?: unknown;
+        lineno?: unknown;
+        colno?: unknown;
       };
       if (msg.cardId !== card.id) {
+        return;
+      }
+
+      if (msg.type === 'LEARNING_WIDGET_RUNTIME_ERROR') {
+        const rawMessage =
+          typeof msg.message === 'string' ? msg.message.trim().slice(0, 300) : '';
+        if (!rawMessage) return;
+        const lineno =
+          typeof msg.lineno === 'number' &&
+          Number.isFinite(msg.lineno) &&
+          msg.lineno > 0
+            ? Math.floor(msg.lineno)
+            : undefined;
+        const colno =
+          typeof msg.colno === 'number' &&
+          Number.isFinite(msg.colno) &&
+          msg.colno > 0
+            ? Math.floor(msg.colno)
+            : undefined;
+
+        setRuntimeErrors((prev) => {
+          const dup = prev.some(
+            (item) =>
+              item.message === rawMessage &&
+              item.lineno === lineno &&
+              item.colno === colno
+          );
+          if (dup) return prev;
+          const next = [...prev, { message: rawMessage, lineno, colno }].slice(-5);
+          const existingTelemetry =
+            useOSStore.getState().widgetTelemetry[card.id] ?? {};
+          useOSStore.getState().setWidgetTelemetry(card.id, {
+            ...existingTelemetry,
+            _runtimeErrors: next,
+          });
+          return next;
+        });
         return;
       }
 
@@ -839,7 +953,12 @@ export function InteractiveHtmlSandbox({
             ? (rawPayload as Record<string, unknown>)
             : { value: rawPayload };
 
-        useOSStore.getState().setWidgetTelemetry(card.id, normalizedPayload);
+        const existingRuntimeErrors =
+          useOSStore.getState().widgetTelemetry[card.id]?._runtimeErrors;
+        useOSStore.getState().setWidgetTelemetry(card.id, {
+          ...(existingRuntimeErrors ? { _runtimeErrors: existingRuntimeErrors } : {}),
+          ...normalizedPayload,
+        });
         setJustSynced(true);
         if (pulseTimerRef.current !== null) {
           window.clearTimeout(pulseTimerRef.current);
@@ -873,7 +992,12 @@ export function InteractiveHtmlSandbox({
           locale
         );
         setStorageBadgeHint(badgeHint);
-        useOSStore.getState().setWidgetTelemetry(card.id, summaryTelemetry);
+        const existingRuntimeErrors =
+          useOSStore.getState().widgetTelemetry[card.id]?._runtimeErrors;
+        useOSStore.getState().setWidgetTelemetry(card.id, {
+          ...(existingRuntimeErrors ? { _runtimeErrors: existingRuntimeErrors } : {}),
+          ...summaryTelemetry,
+        });
 
         if (storagePulseTimerRef.current !== null) {
           window.clearTimeout(storagePulseTimerRef.current);
@@ -915,6 +1039,44 @@ export function InteractiveHtmlSandbox({
       setExpanded(false);
     }
     setPendingAgentDraft(t('sandbox.improveDraft'));
+    onOpenAgentMobile?.();
+  };
+
+  const handleFixRuntimeErrors = () => {
+    if (runtimeErrors.length === 0) return;
+    const errorLines = runtimeErrors
+      .map((err, i) => {
+        const loc = err.lineno
+          ? ` (L${err.lineno}${err.colno ? `:${err.colno}` : ''})`
+          : '';
+        return `${i + 1}. ${err.message}${loc}`;
+      })
+      .join('\n');
+    const prompt = t('sandbox.runtimeErrorPrompt', {
+      title: card.title,
+      errors: errorLines,
+    });
+    if (expanded) {
+      setExpanded(false);
+    }
+    const storeState = useOSStore.getState();
+    const activeScopeId =
+      storeState.activePluginId &&
+      storeState.chatScopeModeByPlugin[storeState.activePluginId] === 'plugin'
+        ? `plugin-${storeState.activePluginId}`
+        : card.id;
+    if (
+      storeState.streamingCardId !== card.id &&
+      storeState.streamingCardId !== activeScopeId
+    ) {
+      void storeState.sendAgentMessage({
+        message: prompt,
+        mode: 'explain',
+        chatScopeId: activeScopeId,
+      });
+    } else {
+      storeState.setPendingAgentDraft(prompt);
+    }
     onOpenAgentMobile?.();
   };
 
@@ -990,6 +1152,20 @@ export function InteractiveHtmlSandbox({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
+            {runtimeErrors.length > 0 && (
+              <button
+                type="button"
+                data-testid="sandbox-runtime-error-fix"
+                onClick={handleFixRuntimeErrors}
+                title={runtimeErrors.map((e) => e.message).join('\n')}
+                className="ink-btn fill-coral px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 max-w-full cursor-pointer"
+              >
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+                <span className="truncate">
+                  {t('sandbox.runtimeErrorFix', { count: runtimeErrors.length })}
+                </span>
+              </button>
+            )}
             {telemetry && (
               <button
                 type="button"

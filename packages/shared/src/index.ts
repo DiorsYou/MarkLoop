@@ -168,6 +168,17 @@ export interface StickyNote {
   updatedAt: string;
 }
 
+export interface ChatChoiceOption {
+  label: string;
+  description?: string;
+  value?: string;
+}
+
+export interface ChatChoicePrompt {
+  question: string;
+  options: ChatChoiceOption[];
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -177,6 +188,7 @@ export interface ChatMessage {
   modelUsed?: string;
   cardId?: string;
   cardTitle?: string;
+  choicePrompt?: ChatChoicePrompt;
 }
 
 export interface ChatSessionSummary {
@@ -278,6 +290,8 @@ export interface PendingToolProposal {
   allowedPaths?: string[];
   safetyWarnings: string[];
   sampleArgs?: Record<string, unknown>;
+  replacesToolId?: string;
+  changeSummary?: string;
   createdAt: string;
 }
 
@@ -651,4 +665,32 @@ export interface SyncPushResponse {
   };
   skippedStale: number;
   mergedAnnotations: Record<string, InkAnnotationDoc>;
+}
+
+export interface LearnerMemoryDoc {
+  content: string;
+  updatedAt: string | null;
+}
+
+export type BatchJobStatus = 'running' | 'completed' | 'cancelled' | 'failed';
+
+export interface BatchJobRecord {
+  id: string;
+  pluginId: string;
+  title: string;
+  status: BatchJobStatus;
+  totalItems: number;
+  completedItems: number;
+  currentItem?: string;
+  createdCardIds: string[];
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WidgetCommandPayload {
+  cardId: string;
+  command: string;
+  args?: Record<string, unknown>;
+  issuedAt: string;
 }

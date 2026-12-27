@@ -5,9 +5,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createEmptyCard, fsrs, Rating, State, type Card, type Grade } from 'ts-fsrs';
 import type {
+  AccentToken,
   AppLocale,
   AppSettings,
+  CardHighlight,
   CardRevision,
+  ChatChoiceOption,
+  ChatChoicePrompt,
   ChatMessage,
   ChatSessionRecord,
   ChatSessionSummary,
@@ -15,15 +19,18 @@ import type {
   DesktopCloseBehavior,
   DiagnosticErrorEntry,
   FSRSCardState,
+  HighlightStyle,
   InkAnnotationDoc,
   InkStroke,
   KnowledgeCard,
   KnowledgePluginManifest,
   KnowledgePluginWithCards,
+  LearnerMemoryDoc,
   McpServerConfig,
   ModelEndpointConfig,
   PluginChatSessionGroup,
   PluginChatSessionsResponse,
+  PluginIconKind,
   ProviderKind,
   PublicMcpServerConfig,
   PublicSettings,
@@ -247,7 +254,76 @@ const MAX_CARD_REVISIONS = 15;
 const MAX_DIAGNOSTIC_ERRORS = 50;
 const MAX_SYNC_TOMBSTONES = 2000;
 const MAX_CHAT_SESSIONS_PER_SCOPE = 30;
+const MAX_LEARNER_MEMORY_CHARS = 16_384;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+const VALID_PLUGIN_ICONS: ReadonlySet<PluginIconKind> = new Set([
+  'harness',
+  'finance',
+  'video',
+  'english',
+  'algo',
+  'book',
+  'spark',
+]);
+const VALID_ACCENT_TOKENS: ReadonlySet<AccentToken> = new Set([
+  'cream',
+  'mint',
+  'sky',
+  'lilac',
+  'coral',
+  'paper',
+]);
+const VALID_HIGHLIGHT_COLORS: ReadonlySet<CardHighlight['color']> = new Set([
+  'yellow',
+  'mint',
+  'coral',
+  'sky',
+]);
+const VALID_HIGHLIGHT_STYLES: ReadonlySet<HighlightStyle> = new Set([
+  'highlight',
+  'underline',
+  'wavy',
+]);
+
+function normalizeChatChoicePrompt(raw: unknown): ChatChoicePrompt | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const question = typeof obj.question === 'string' ? obj.question.trim() : '';
+  if (!question || !Array.isArray(obj.options)) return undefined;
+  const options: ChatChoiceOption[] = [];
+  for (const item of obj.options) {
+    if (!item || typeof item !== 'object') continue;
+    const opt = item as Record<string, unknown>;
+    const label = typeof opt.label === 'string' ? opt.label.trim() : '';
+    if (!label) continue;
+    const description =
+      typeof opt.description === 'string' && opt.description.trim()
+        ? opt.description.trim()
+        : undefined;
+    const value =
+      typeof opt.value === 'string' && opt.value.trim() ? opt.value.trim() : undefined;
+    options.push({
+      label,
+      ...(description !== undefined ? { description } : {}),
+      ...(value !== undefined ? { value } : {}),
+    });
+  }
+  if (options.length === 0) return undefined;
+  return { question, options };
+}
+
+function truncateUtf16Safe(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let capped = text.slice(0, maxChars);
+  if (capped.length > 0) {
+    const lastCode = capped.charCodeAt(capped.length - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      capped = capped.slice(0, -1);
+    }
+  }
+  return capped;
+}
 
 function deriveSessionTitle(messages: ChatMessage[], explicitTitle?: string): string {
   const custom = (explicitTitle || '').replace(/\s+/g, ' ').trim();
@@ -675,6 +751,7 @@ export class VaultStore {
   private readonly mcpServersFile: string;
   private readonly diagnosticErrorsFile: string;
   private readonly syncMetaFile: string;
+  private readonly memoryFile: string;
   private readonly sqliteFile: string;
   private readonly seedDemo: boolean;
 
@@ -705,6 +782,7 @@ export class VaultStore {
     this.mcpServersFile = path.join(this.vaultDir, 'mcp-servers.json');
     this.diagnosticErrorsFile = path.join(this.vaultDir, 'diagnostic-errors.json');
     this.syncMetaFile = path.join(this.vaultDir, 'sync-meta.json');
+    this.memoryFile = path.join(this.vaultDir, 'memory.md');
     this.sqliteFile = path.join(this.vaultDir, 'index.sqlite');
   }
 
@@ -1055,6 +1133,54 @@ export class VaultStore {
     return manifest;
   }
 
+  updatePlugin(
+    pluginId: string,
+    patch: Partial<
+      Pick<
+        KnowledgePluginManifest,
+        'name' | 'shortName' | 'tagline' | 'icon' | 'accent' | 'tutorPersona' | 'systemPrompt'
+      >
+    >,
+  ): KnowledgePluginWithCards | null {
+    if (!SAFE_ID_RE.test((pluginId || '').trim())) return null;
+    const safePluginId = pluginId.trim();
+    const existing = this.getPlugin(safePluginId);
+    if (!existing) return null;
+
+    const now = new Date().toISOString();
+    const updatedManifest: KnowledgePluginManifest = {
+      id: existing.id,
+      name:
+        typeof patch.name === 'string' && patch.name.trim() ? patch.name.trim() : existing.name,
+      shortName:
+        typeof patch.shortName === 'string' && patch.shortName.trim()
+          ? patch.shortName.trim()
+          : existing.shortName,
+      tagline: typeof patch.tagline === 'string' ? patch.tagline.trim() : existing.tagline,
+      icon:
+        typeof patch.icon === 'string' && VALID_PLUGIN_ICONS.has(patch.icon as PluginIconKind)
+          ? (patch.icon as PluginIconKind)
+          : existing.icon,
+      accent:
+        typeof patch.accent === 'string' && VALID_ACCENT_TOKENS.has(patch.accent as AccentToken)
+          ? (patch.accent as AccentToken)
+          : existing.accent,
+      tutorPersona:
+        typeof patch.tutorPersona === 'string' ? patch.tutorPersona.trim() : existing.tutorPersona,
+      systemPrompt:
+        typeof patch.systemPrompt === 'string' ? patch.systemPrompt.trim() : existing.systemPrompt,
+      createdAt: existing.createdAt,
+      updatedAt: now,
+    };
+
+    writeJsonFile(this.pluginManifestPath(safePluginId), updatedManifest);
+    this.recordSyncMutation('plugin', safePluginId);
+    return {
+      ...updatedManifest,
+      cards: existing.cards,
+    };
+  }
+
   private cleanupPluginData(existing: KnowledgePluginWithCards, deletedAt?: string): void {
     const safePluginId = existing.id;
     const pluginScopeId = `plugin-${safePluginId}`;
@@ -1291,6 +1417,96 @@ export class VaultStore {
     this.indexCard(updated);
     this.recordSyncMutation('card', existing.id, existing.pluginId);
     return updated;
+  }
+
+  addCardHighlight(
+    pluginId: string,
+    cardId: string,
+    input: {
+      text: string;
+      color?: CardHighlight['color'];
+      style?: CardHighlight['style'];
+      note?: string;
+    },
+  ): { card: KnowledgeCard; highlight: CardHighlight; deduplicated: boolean } | null {
+    const existing = this.getCard(pluginId, cardId);
+    if (!existing) return null;
+
+    const text = typeof input?.text === 'string' ? input.text.trim() : '';
+    if (!text) return null;
+
+    const validColor: CardHighlight['color'] | undefined =
+      typeof input.color === 'string' &&
+      VALID_HIGHLIGHT_COLORS.has(input.color as CardHighlight['color'])
+        ? (input.color as CardHighlight['color'])
+        : undefined;
+    const validStyle: HighlightStyle | undefined =
+      typeof input.style === 'string' && VALID_HIGHLIGHT_STYLES.has(input.style as HighlightStyle)
+        ? (input.style as HighlightStyle)
+        : undefined;
+    const hasNoteInput = input.note !== undefined;
+    const normalizedNote = typeof input.note === 'string' ? input.note.trim() : '';
+
+    const currentHighlights: CardHighlight[] = Array.isArray(existing.highlights)
+      ? existing.highlights.map((h) => ({ ...h }))
+      : [];
+    const key = text.toLowerCase();
+    const existingIdx = currentHighlights.findIndex(
+      (h) => typeof h?.text === 'string' && h.text.trim().toLowerCase() === key,
+    );
+
+    const now = new Date().toISOString();
+    let savedHighlight: CardHighlight;
+    let deduplicated = false;
+
+    if (existingIdx !== -1) {
+      deduplicated = true;
+      const prev = currentHighlights[existingIdx];
+      const nextNote = hasNoteInput ? normalizedNote || undefined : prev.note;
+      savedHighlight = {
+        id: prev.id || generateId('hl'),
+        text: prev.text.trim() || text,
+        color: validColor ?? prev.color ?? 'yellow',
+        style: validStyle ?? prev.style ?? 'highlight',
+        ...(nextNote ? { note: nextNote } : {}),
+        createdAt: prev.createdAt || now,
+      };
+      currentHighlights[existingIdx] = savedHighlight;
+    } else {
+      savedHighlight = {
+        id: generateId('hl'),
+        text,
+        color: validColor ?? 'yellow',
+        style: validStyle ?? 'highlight',
+        ...(normalizedNote ? { note: normalizedNote } : {}),
+        createdAt: now,
+      };
+      currentHighlights.push(savedHighlight);
+    }
+
+    this.saveCardSnapshot(existing, 'update');
+    this.saveCardRevision(
+      existing.pluginId,
+      existing.id,
+      deduplicated ? '更新高亮标注前自动备份' : '添加高亮标注前自动备份',
+    );
+
+    const updated: KnowledgeCard = {
+      ...existing,
+      highlights: currentHighlights,
+      updatedAt: now,
+    };
+
+    writeJsonFile(this.cardFilePath(existing.pluginId, existing.id), updated);
+    this.touchPluginUpdatedAt(existing.pluginId, now);
+    this.indexCard(updated);
+    this.recordSyncMutation('card', existing.id, existing.pluginId);
+
+    return {
+      card: updated,
+      highlight: savedHighlight,
+      deduplicated,
+    };
   }
 
   reorderCards(pluginId: string, orderedCardIds: string[]): KnowledgeCard[] {
@@ -1908,6 +2124,7 @@ export class VaultStore {
     this.ensureDirs();
     const safeCardId = assertSafeId(cardId, 'cardId');
     const now = new Date().toISOString();
+    const choicePrompt = normalizeChatChoicePrompt(msg.choicePrompt);
     const created: ChatMessage = {
       id: generateId('msg'),
       role: msg.role,
@@ -1919,6 +2136,7 @@ export class VaultStore {
       ...(typeof msg.cardTitle === 'string' && msg.cardTitle.trim()
         ? { cardTitle: msg.cardTitle.trim() }
         : {}),
+      ...(choicePrompt ? { choicePrompt } : {}),
     };
 
     const bundle = this.loadChatSessionsBundle(safeCardId);
@@ -1984,18 +2202,22 @@ export class VaultStore {
     const now = new Date().toISOString();
     const normalized: ChatMessage[] = (Array.isArray(messages) ? messages : [])
       .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
-      .map((m) => ({
-        id: typeof m.id === 'string' && m.id.trim() ? m.id.trim() : generateId('msg'),
-        role: m.role,
-        content: m.content,
-        timestamp: typeof m.timestamp === 'string' && m.timestamp.trim() ? m.timestamp : now,
-        ...(m.comparedCardTitle !== undefined ? { comparedCardTitle: m.comparedCardTitle } : {}),
-        ...(m.modelUsed !== undefined ? { modelUsed: m.modelUsed } : {}),
-        ...(typeof m.cardId === 'string' && m.cardId.trim() ? { cardId: m.cardId.trim() } : {}),
-        ...(typeof m.cardTitle === 'string' && m.cardTitle.trim()
-          ? { cardTitle: m.cardTitle.trim() }
-          : {}),
-      }));
+      .map((m) => {
+        const choicePrompt = normalizeChatChoicePrompt(m.choicePrompt);
+        return {
+          id: typeof m.id === 'string' && m.id.trim() ? m.id.trim() : generateId('msg'),
+          role: m.role,
+          content: m.content,
+          timestamp: typeof m.timestamp === 'string' && m.timestamp.trim() ? m.timestamp : now,
+          ...(m.comparedCardTitle !== undefined ? { comparedCardTitle: m.comparedCardTitle } : {}),
+          ...(m.modelUsed !== undefined ? { modelUsed: m.modelUsed } : {}),
+          ...(typeof m.cardId === 'string' && m.cardId.trim() ? { cardId: m.cardId.trim() } : {}),
+          ...(typeof m.cardTitle === 'string' && m.cardTitle.trim()
+            ? { cardTitle: m.cardTitle.trim() }
+            : {}),
+          ...(choicePrompt ? { choicePrompt } : {}),
+        };
+      });
 
     const bundle = this.loadChatSessionsBundle(safeCardId);
     let active = bundle.sessions.find((s) => s.id === bundle.activeSessionId);
@@ -2782,6 +3004,7 @@ export class VaultStore {
             typeof msg.content === 'string'
           ) {
             if (!byId.has(msg.id)) {
+              const choicePrompt = normalizeChatChoicePrompt(msg.choicePrompt);
               byId.set(msg.id, {
                 id: msg.id,
                 role: msg.role,
@@ -2797,6 +3020,7 @@ export class VaultStore {
                 ...(typeof msg.cardTitle === 'string' && msg.cardTitle.trim()
                   ? { cardTitle: msg.cardTitle.trim() }
                   : {}),
+                ...(choicePrompt ? { choicePrompt } : {}),
               });
             }
           }
@@ -3784,6 +4008,60 @@ export class VaultStore {
     return updated;
   }
 
+  replaceCustomTool(
+    toolId: string,
+    patch: {
+      description?: string;
+      parametersSchema?: Record<string, unknown>;
+      scriptCode: string;
+      allowedPaths?: string[];
+    },
+  ): CustomToolDefinition | null {
+    const query = (toolId || '').trim();
+    if (!query || query.includes('\0')) return null;
+
+    const allTools = this.listCustomTools();
+    const existing =
+      allTools.find((t) => t.id === query) || allTools.find((t) => t.name === query) || null;
+    if (!existing) return null;
+
+    if (typeof patch?.scriptCode !== 'string' || !patch.scriptCode.trim()) {
+      throw new Error('patch.scriptCode is required');
+    }
+
+    this.ensureDirs();
+    const now = new Date().toISOString();
+    const nextAllowedPaths =
+      patch.allowedPaths !== undefined
+        ? Array.isArray(patch.allowedPaths)
+          ? patch.allowedPaths.filter((p): p is string => typeof p === 'string')
+          : []
+        : existing.allowedPaths;
+
+    const updated: CustomToolDefinition = {
+      id: existing.id,
+      name: existing.name,
+      description:
+        typeof patch.description === 'string' && patch.description.trim()
+          ? patch.description.trim()
+          : existing.description,
+      parametersSchema:
+        patch.parametersSchema && typeof patch.parametersSchema === 'object'
+          ? patch.parametersSchema
+          : existing.parametersSchema,
+      scriptCode: patch.scriptCode,
+      ...(nextAllowedPaths !== undefined ? { allowedPaths: nextAllowedPaths } : {}),
+      enabled: existing.enabled,
+      approvedAt: now,
+      createdAt: existing.createdAt,
+      updatedAt: now,
+    };
+
+    writeTextFileAtomic(this.getCustomToolScriptPath(updated.id), updated.scriptCode);
+    writeJsonFile(this.customToolJsonPath(updated.id), updated);
+    return updated;
+  }
+
   deleteCustomTool(id: string): boolean {
     if (!SAFE_ID_RE.test((id || '').trim())) return false;
     const safeId = id.trim();
@@ -3802,6 +4080,44 @@ export class VaultStore {
       // Ignore optional .py cleanup error.
     }
     return true;
+  }
+
+  // -------------------- Learner Memory (vault/memory.md) --------------------
+
+  getLearnerMemory(): LearnerMemoryDoc {
+    if (!fs.existsSync(this.memoryFile)) {
+      return { content: '', updatedAt: null };
+    }
+    if (!isRealPathInsideDir(this.memoryFile, this.vaultDir)) {
+      return { content: '', updatedAt: null };
+    }
+    try {
+      const raw = fs.readFileSync(this.memoryFile, 'utf8');
+      const stat = fs.statSync(this.memoryFile);
+      return {
+        content: truncateUtf16Safe(raw, MAX_LEARNER_MEMORY_CHARS),
+        updatedAt: stat.mtime.toISOString(),
+      };
+    } catch {
+      return { content: '', updatedAt: null };
+    }
+  }
+
+  saveLearnerMemory(content: string): LearnerMemoryDoc {
+    this.ensureDirs();
+    const raw = typeof content === 'string' ? content : String(content ?? '');
+    const capped = truncateUtf16Safe(raw, MAX_LEARNER_MEMORY_CHARS);
+    writeTextFileAtomic(this.memoryFile, capped);
+    let updatedAt = new Date().toISOString();
+    try {
+      updatedAt = fs.statSync(this.memoryFile).mtime.toISOString();
+    } catch {
+      // Fallback to current timestamp.
+    }
+    return {
+      content: capped,
+      updatedAt,
+    };
   }
 
   // -------------------- UI Preferences --------------------

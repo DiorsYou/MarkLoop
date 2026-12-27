@@ -637,6 +637,14 @@ function extractToolProposalFromTrace(
       raw.sampleArgs && typeof raw.sampleArgs === 'object'
         ? (raw.sampleArgs as Record<string, unknown>)
         : undefined,
+    replacesToolId:
+      typeof raw.replacesToolId === 'string' && raw.replacesToolId.trim()
+        ? raw.replacesToolId.trim()
+        : undefined,
+    changeSummary:
+      typeof raw.changeSummary === 'string' && raw.changeSummary.trim()
+        ? raw.changeSummary.trim()
+        : undefined,
     createdAt:
       typeof raw.createdAt === 'string' ? raw.createdAt : trace.timestamp,
   };
@@ -664,7 +672,7 @@ function extractCreatedTargetFromPatch(
       ? (patch.payload as Record<string, unknown>)
       : null;
 
-  if (kind === 'plugin_created') {
+  if (kind === 'plugin_created' || kind === 'plugin_updated') {
     const pluginObj =
       (patch.plugin && typeof patch.plugin === 'object'
         ? (patch.plugin as Record<string, unknown>)
@@ -802,6 +810,7 @@ export interface OSStoreState {
   skills: LearningSkillDefinition[];
   customTools: CustomToolDefinition[];
   pendingToolProposals: PendingToolProposal[];
+  referencesRevision: number;
   widgetTelemetry: Record<string, Record<string, unknown>>;
   cardInkAwareness: Record<string, CardInkAwarenessEntry>;
   traces: HarnessTraceEvent[];
@@ -894,6 +903,7 @@ export interface OSStoreState {
   updatePreferences: (patch: Partial<UIPreferences>) => Promise<UIPreferences>;
   resetPreferences: () => Promise<UIPreferences>;
   syncCloseBehaviorFromDesktop: (behavior: DesktopCloseBehavior) => void;
+  applyStatePatch: (patch: Record<string, unknown>) => boolean;
   applyUIAction: (action: UIActionEvent) => void;
   setPendingAgentDraft: (text: string | null) => void;
   setPendingAgentAttachment: (att: PendingAgentAttachment | null) => void;
@@ -958,6 +968,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   skills: getDefaultSkills(INITIAL_LOCALE),
   customTools: [],
   pendingToolProposals: [],
+  referencesRevision: 0,
   widgetTelemetry: {},
   cardInkAwareness: {},
   traces: [],
@@ -1562,10 +1573,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           },
           onStatePatch: (patch) => {
             if (myGen !== activeOSGeneration) return;
-            if (patch.kind === 'ui_action' && patch.action && typeof patch.action === 'object') {
-              get().applyUIAction(patch.action as UIActionEvent);
-              return;
-            }
+            const needsVaultRefresh = get().applyStatePatch(patch);
+            if (!needsVaultRefresh) return;
             shouldRefreshVault = true;
             const target = extractCreatedTargetFromPatch(patch, get().locale);
             if (target) {
@@ -2063,29 +2072,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           },
           onStatePatch: (patch) => {
             if (myGen !== activeStreamGeneration) return;
-            if (patch.kind === 'ui_action' && patch.action && typeof patch.action === 'object') {
-              get().applyUIAction(patch.action as UIActionEvent);
-              return;
-            }
-            if (
-              patch.kind === 'card_updated' &&
-              typeof patch.pluginId === 'string' &&
-              patch.card &&
-              typeof patch.card === 'object'
-            ) {
-              const updatedCard = patch.card as KnowledgeCard;
-              const targetPluginId = patch.pluginId;
-              set((s) => ({
-                plugins: s.plugins.map((p) =>
-                  p.id === targetPluginId
-                    ? {
-                        ...p,
-                        cards: p.cards.map((c) => (c.id === updatedCard.id ? updatedCard : c)),
-                      }
-                    : p,
-                ),
-              }));
-            }
+            const needsVaultRefresh = get().applyStatePatch(patch);
+            if (!needsVaultRefresh) return;
             shouldRefreshVault = true;
             void get().refreshVault();
           },
@@ -2993,6 +2981,79 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     const next = normalizePreferences({ closeBehavior: behavior }, get().preferences);
     applyPreferencesToDom(next);
     set({ preferences: next });
+  },
+
+  applyStatePatch: (patch) => {
+    const kind = typeof patch.kind === 'string' ? patch.kind : '';
+    if (kind === 'ui_action' && patch.action && typeof patch.action === 'object') {
+      get().applyUIAction(patch.action as UIActionEvent);
+      return false;
+    }
+
+    if (
+      kind === 'card_updated' &&
+      typeof patch.pluginId === 'string' &&
+      patch.card &&
+      typeof patch.card === 'object'
+    ) {
+      const updatedCard = patch.card as KnowledgeCard;
+      const targetPluginId = patch.pluginId;
+      set((s) => ({
+        plugins: s.plugins.map((p) =>
+          p.id === targetPluginId
+            ? {
+                ...p,
+                cards: p.cards.map((c) => (c.id === updatedCard.id ? updatedCard : c)),
+              }
+            : p,
+        ),
+      }));
+      return true;
+    }
+
+    if (kind === 'plugin_updated') {
+      const rawPlugin = (
+        patch.plugin && typeof patch.plugin === 'object'
+          ? patch.plugin
+          : patch.payload && typeof patch.payload === 'object'
+            ? patch.payload
+            : null
+      ) as Partial<KnowledgePluginWithCards> | null;
+      if (rawPlugin && typeof rawPlugin.id === 'string') {
+        const targetId = rawPlugin.id;
+        set((s) => ({
+          plugins: s.plugins.map((existing) =>
+            existing.id === targetId
+              ? {
+                  ...existing,
+                  ...rawPlugin,
+                  cards: Array.isArray(rawPlugin.cards) ? rawPlugin.cards : existing.cards,
+                }
+              : existing,
+          ),
+        }));
+      }
+      return true;
+    }
+
+    if (kind === 'skills_updated') {
+      void api
+        .fetchSkills(get().locale)
+        .then((nextSkills) => {
+          if (Array.isArray(nextSkills) && nextSkills.length > 0) {
+            set({ skills: nextSkills });
+          }
+        })
+        .catch(() => undefined);
+      return false;
+    }
+
+    if (kind === 'references_updated' || kind === 'reference_linked') {
+      set((s) => ({ referencesRevision: s.referencesRevision + 1 }));
+      return true;
+    }
+
+    return true;
   },
 
   applyUIAction: (action) => {

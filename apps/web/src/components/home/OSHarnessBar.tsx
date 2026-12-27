@@ -20,9 +20,10 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Wrench,
   X,
 } from 'lucide-react';
-import type { ChatSessionSummary } from '@learning-os/shared';
+import type { ChatSessionSummary, PendingToolProposal } from '@learning-os/shared';
 import {
   isDesktopApp,
   pickDesktopFiles,
@@ -51,6 +52,15 @@ const EFFORT_FILL: Record<ReasoningEffort, string> = {
   low: 'bg-[var(--bg-surface)]',
   medium: 'fill-sky',
   high: 'fill-lilac',
+};
+
+const TOOL_LABEL_KEYS: Record<string, OsMessageKey> = {
+  add_card_highlight: 'cmdBar.toolLabel.add_card_highlight',
+  save_learning_skill: 'cmdBar.toolLabel.save_learning_skill',
+  delete_learning_skill: 'cmdBar.toolLabel.delete_learning_skill',
+  update_plugin: 'cmdBar.toolLabel.update_plugin',
+  import_web_url: 'cmdBar.toolLabel.import_web_url',
+  update_custom_tool: 'cmdBar.toolLabel.update_custom_tool',
 };
 
 function getPathLeaf(p: string): string {
@@ -96,10 +106,14 @@ export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {})
   const deleteSession = useOSStore((s) => s.deleteSession);
   const openPlugin = useOSStore((s) => s.openPlugin);
   const setXrayOpen = useOSStore((s) => s.setXrayOpen);
+  const pendingToolProposals = useOSStore((s) => s.pendingToolProposals);
+  const approveToolProposal = useOSStore((s) => s.approveToolProposal);
+  const rejectToolProposal = useOSStore((s) => s.rejectToolProposal);
 
   const primaryModelName = settings?.primary?.model?.trim() || '';
 
   const [input, setInput] = useState('');
+  const [approvingProposalId, setApprovingProposalId] = useState<string | null>(null);
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(defaultEffort);
   const [localPaths, setLocalPaths] = useState<string[]>([]);
   const [isComposing, setIsComposing] = useState(false);
@@ -340,6 +354,104 @@ export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {})
   };
 
   const hasDraft = input.trim().length > 0;
+
+  const formatToolActivityLabel = (name: string, summary: string): string => {
+    const labelKey = TOOL_LABEL_KEYS[name];
+    if (!labelKey) return summary;
+    const friendly = t(labelKey);
+    const trimmed = summary.trim();
+    if (!trimmed || trimmed === name) return friendly;
+    return trimmed;
+  };
+
+  const formatToolActivityTitle = (name: string): string => {
+    const labelKey = TOOL_LABEL_KEYS[name];
+    return labelKey
+      ? `${t(labelKey)} · ${t('cmdBar.toolDetailTitle')}`
+      : t('cmdBar.toolDetailTitle');
+  };
+
+  const handleApproveProposal = async (proposal: PendingToolProposal) => {
+    if (approvingProposalId) return;
+    setApprovingProposalId(proposal.proposalId);
+    try {
+      await approveToolProposal(proposal.proposalId, { runSample: false });
+    } finally {
+      setApprovingProposalId(null);
+    }
+  };
+
+  const renderPendingProposals = () => {
+    if (pendingToolProposals.length === 0) return null;
+    return (
+      <div className="space-y-2 shrink-0 min-w-0">
+        {pendingToolProposals.map((proposal) => {
+          const isUpdate = Boolean(proposal.replacesToolId);
+          const busy = approvingProposalId === proposal.proposalId;
+          return (
+            <div
+              key={proposal.proposalId}
+              className="rounded-xl border-2 border-[var(--ink)] fill-cream px-2.5 py-2 space-y-1.5 shadow-[2px_2px_0_var(--shadow-ink)] min-w-0"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-md border-[1.5px] border-[var(--ink)] px-1.5 py-0.5 text-[10px] font-black shrink-0 ${
+                      isUpdate ? 'fill-lilac' : 'fill-sky'
+                    }`}
+                  >
+                    <Wrench className="w-3 h-3" />
+                    <span>
+                      {isUpdate
+                        ? t('cmdBar.toolProposalUpdateBadge')
+                        : t('cmdBar.toolProposalNewBadge')}
+                    </span>
+                  </span>
+                  <span className="font-mono text-xs font-black truncate">
+                    {proposal.name}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleApproveProposal(proposal)}
+                    className="ink-btn fill-mint px-2 py-0.5 text-[11px]"
+                  >
+                    {busy ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <span>{t('cmdBar.toolProposalApprove')}</span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void rejectToolProposal(proposal.proposalId)}
+                    className="ink-btn bg-[var(--bg-surface)] px-2 py-0.5 text-[11px]"
+                  >
+                    {t('cmdBar.toolProposalReject')}
+                  </button>
+                </div>
+              </div>
+              {proposal.description && (
+                <p className="text-[11.5px] font-bold text-[var(--ink-soft)] break-words leading-snug">
+                  {proposal.description}
+                </p>
+              )}
+              {proposal.changeSummary && (
+                <p className="rounded-lg border border-dashed border-[var(--ink)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-bold text-[var(--ink)] break-words">
+                  {t('cmdBar.toolProposalChangeSummary', {
+                    summary: proposal.changeSummary,
+                  })}
+                </p>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
 
   const historyPortal =
     historyOpen &&
@@ -591,6 +703,7 @@ export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {})
                   {osCommandState.toolActivities.map((act) => (
                     <span
                       key={act.id}
+                      title={formatToolActivityTitle(act.name)}
                       className={`inline-flex max-w-full items-center gap-1 rounded-lg border-[1.5px] border-[var(--ink)] px-2 py-0.5 text-[11px] font-black ${
                         act.status === 'running'
                           ? 'fill-cream'
@@ -606,11 +719,15 @@ export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {})
                       ) : (
                         <AlertCircle className="w-3 h-3 shrink-0" />
                       )}
-                      <span className="max-w-[240px] truncate">{act.summary}</span>
+                      <span className="max-w-[240px] truncate">
+                        {formatToolActivityLabel(act.name, act.summary)}
+                      </span>
                     </span>
                   ))}
                 </div>
               )}
+
+              {renderPendingProposals()}
 
               {/* Created Targets Jump Buttons */}
               {osCommandState.createdTargets.length > 0 && (
@@ -1003,7 +1120,7 @@ export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {})
                     key={act.id}
                     type="button"
                     onClick={() => setXrayOpen(true)}
-                    title={t('cmdBar.toolDetailTitle')}
+                    title={formatToolActivityTitle(act.name)}
                     className={`inline-flex items-center gap-1 rounded-lg border-[1.5px] border-[var(--ink)] px-2 py-0.5 text-[11px] font-black transition-transform hover:-translate-y-0.5 ${
                       act.status === 'running'
                         ? 'fill-cream'
@@ -1019,11 +1136,15 @@ export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {})
                     ) : (
                       <AlertCircle className="w-3 h-3 shrink-0" />
                     )}
-                    <span className="max-w-[260px] truncate">{act.summary}</span>
+                    <span className="max-w-[260px] truncate">
+                      {formatToolActivityLabel(act.name, act.summary)}
+                    </span>
                   </button>
                 ))}
               </div>
             )}
+
+            {renderPendingProposals()}
 
             {/* 1-Click Jump Buttons for Newly Created Plugins / Cards / Bound Stickies */}
             {osCommandState.createdTargets.length > 0 && (

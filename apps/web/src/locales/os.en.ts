@@ -746,4 +746,17 @@ export const osEn: OsMessages = {
   'api.agentErrorDefault': 'AI conversation encountered an error',
   'api.agentRequestFailed': 'AI request failed (HTTP {status})',
   'api.streamBodyEmpty': 'Empty streaming response body',
+
+  // Home Harness Bar tool proposals & tool display labels
+  'cmdBar.toolProposalNewBadge': 'New Tool Proposal',
+  'cmdBar.toolProposalUpdateBadge': 'Update Tool',
+  'cmdBar.toolProposalApprove': 'Approve',
+  'cmdBar.toolProposalReject': 'Reject',
+  'cmdBar.toolProposalChangeSummary': 'Changes: {summary}',
+  'cmdBar.toolLabel.add_card_highlight': 'Add Card Highlight',
+  'cmdBar.toolLabel.save_learning_skill': 'Save Learning Skill',
+  'cmdBar.toolLabel.delete_learning_skill': 'Delete Learning Skill',
+  'cmdBar.toolLabel.update_plugin': 'Update Library',
+  'cmdBar.toolLabel.import_web_url': 'Import Web URL',
+  'cmdBar.toolLabel.update_custom_tool': 'Update Custom Tool',
 };

@@ -576,6 +576,7 @@ export function BentoCardWall({
   const reorderCards = useOSStore((s) => s.reorderCards);
   const sendAgentMessage = useOSStore((s) => s.sendAgentMessage);
   const streamingCardId = useOSStore((s) => s.streamingCardId);
+  const referencesRevision = useOSStore((s) => s.referencesRevision);
 
   useEffect(() => {
     return () => {
@@ -611,6 +612,23 @@ export function BentoCardWall({
       cancelled = true;
     };
   }, [plugin.id]);
+
+  // Live refresh reference library whenever AI imports a web URL or links a local source
+  useEffect(() => {
+    if (referencesRevision === 0) return;
+    let cancelled = false;
+    void listPluginReferences(plugin.id)
+      .then((res) => {
+        if (!cancelled) {
+          setReferences(res.files);
+          setLinkedRefs(res.links);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [plugin.id, referencesRevision]);
 
   const sortedCards = useMemo(
     () => [...plugin.cards].sort((a, b) => a.order - b.order),
