@@ -673,13 +673,20 @@ export class ContextEngine {
     const maxTokens = Math.max(512, settings.maxContextTokens || 64_000);
     const thresholdPct = Math.max(10, Math.min(99, settings.compactionThresholdPct || 75));
 
+    const formatHistoryTurnContent = (msg: ChatMessage): string => {
+      if (msg.role === 'user' && msg.cardTitle && msg.cardTitle !== card.title) {
+        return `[卡片: ${msg.cardTitle}] ${msg.content}`;
+      }
+      return msg.content;
+    };
+
     const computeHistoryTokens = (msgs: ChatMessage[], extraSummary?: string | null): number => {
       let sum = userMsgTokens;
       if (extraSummary) {
         sum += estimateTokens(extraSummary);
       }
       for (const m of msgs) {
-        sum += estimateTokens(m.content) + 4;
+        sum += estimateTokens(formatHistoryTurnContent(m)) + 4;
       }
       return sum;
     };
@@ -769,7 +776,7 @@ export class ContextEngine {
     for (const msg of effectiveHistory) {
       messages.push({
         role: msg.role,
-        content: msg.content,
+        content: formatHistoryTurnContent(msg),
       });
     }
 

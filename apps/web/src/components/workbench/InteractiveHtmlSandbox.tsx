@@ -7,6 +7,8 @@ import type {
 } from '@learning-os/shared';
 import {
   Activity,
+  ChevronDown,
+  ChevronUp,
   Maximize2,
   Minimize2,
   Pencil,
@@ -89,6 +91,38 @@ function extractProblemLabelsFromHtml(rawHtml: string): Record<string, string> {
 function truncateText(text: string, maxLen: number): string {
   if (text.length <= maxLen) return text;
   return `${text.slice(0, Math.max(0, maxLen - 1))}…`;
+}
+
+async function copyTextToHostClipboard(text: string): Promise<boolean> {
+  try {
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === 'function'
+    ) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to hidden textarea execCommand fallback
+  }
+  if (typeof document === 'undefined') return false;
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 function summarizeWidgetStorage(
@@ -420,6 +454,21 @@ export function buildSandboxedHtml(
     // Fallback if non-configurable
   }
 
+  function postCopyToHost(text) {
+    try {
+      window.parent.postMessage(
+        {
+          type: 'LEARNING_WIDGET_COPY_TEXT',
+          cardId: CARD_ID,
+          text: String(text === undefined || text === null ? '' : text)
+        },
+        '*'
+      );
+    } catch (err) {
+      // Ignore cross-frame messaging errors in isolated contexts
+    }
+  }
+
   window.LearningBridge = {
     reportState: function (payload) {
       try {
@@ -430,14 +479,113 @@ export function buildSandboxedHtml(
       } catch (err) {
         // Ignore cross-frame messaging errors in isolated contexts
       }
+    },
+    askAI: function (prompt, opts) {
+      try {
+        window.parent.postMessage(
+          {
+            type: 'LEARNING_WIDGET_ASK_AI',
+            cardId: CARD_ID,
+            prompt: String(prompt === undefined || prompt === null ? '' : prompt),
+            autoSend: Boolean(opts && opts.autoSend)
+          },
+          '*'
+        );
+      } catch (err) {
+        // Ignore cross-frame messaging errors in isolated contexts
+      }
+    },
+    copyText: function (text) {
+      postCopyToHost(text);
     }
   };
+
+  try {
+    var bridgeWriteText = function (text) {
+      postCopyToHost(text);
+      return Promise.resolve();
+    };
+    var existingClipboard =
+      typeof navigator === 'object' && navigator ? navigator.clipboard : null;
+    var shimmed = false;
+    if (existingClipboard) {
+      try {
+        Object.defineProperty(existingClipboard, 'writeText', {
+          configurable: true,
+          writable: true,
+          value: bridgeWriteText
+        });
+        shimmed = existingClipboard.writeText === bridgeWriteText;
+      } catch (innerErr) {
+        shimmed = false;
+      }
+    }
+    if (!shimmed && typeof navigator === 'object' && navigator) {
+      var clipboardProxy = {
+        writeText: bridgeWriteText
+      };
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        enumerable: true,
+        get: function () {
+          return clipboardProxy;
+        }
+      });
+    }
+  } catch (err) {
+    // Ignore non-configurable navigator.clipboard environments
+  }
+
+  var downX = 0;
+  var downY = 0;
+  var dragged = false;
+
+  document.addEventListener(
+    'mousedown',
+    function (ev) {
+      if (ev.button !== 0) return;
+      downX = ev.clientX || 0;
+      downY = ev.clientY || 0;
+      dragged = false;
+    },
+    true
+  );
+
+  document.addEventListener(
+    'mousemove',
+    function (ev) {
+      if (dragged) return;
+      if (!ev.buttons) return;
+      var dx = (ev.clientX || 0) - downX;
+      var dy = (ev.clientY || 0) - downY;
+      if (Math.abs(dx) >= 4 || Math.abs(dy) >= 4) {
+        dragged = true;
+      }
+    },
+    true
+  );
 
   document.addEventListener(
     'click',
     function (ev) {
       try {
         var target = ev.target;
+        var interactive =
+          target && typeof target.closest === 'function'
+            ? target.closest('button, a, input, select, textarea, label, [role="button"]')
+            : null;
+        var selText = '';
+        if (window.getSelection) {
+          selText = String(window.getSelection() || '').trim();
+        }
+        if (dragged && selText.length > 0 && !interactive) {
+          dragged = false;
+          ev.stopPropagation();
+          ev.stopImmediatePropagation();
+          return;
+        }
+        dragged = false;
+
         var anchor =
           target && typeof target.closest === 'function'
             ? target.closest('a[href]')
@@ -544,6 +692,11 @@ export function InteractiveHtmlSandbox({
   const [storageJustSaved, setStorageJustSaved] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [inkDrawMode, setInkDrawMode] = useState(false);
+  const [telemetryExpanded, setTelemetryExpanded] = useState(false);
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
+  const onOpenAgentMobileRef = useRef(onOpenAgentMobile);
+  onOpenAgentMobileRef.current = onOpenAgentMobile;
 
   const telemetry = useOSStore((s) => s.widgetTelemetry[card.id]);
   const sendAgentMessage = useOSStore((s) => s.sendAgentMessage);
@@ -569,6 +722,7 @@ export function InteractiveHtmlSandbox({
   // Sync saved count & initial progress telemetry whenever switching cards
   useEffect(() => {
     setInkDrawMode(false);
+    setTelemetryExpanded(false);
     const saved = readHostWidgetStorage(card.id);
     const count = Object.keys(saved).length;
     setStorageSavedCount(count);
@@ -621,6 +775,9 @@ export function InteractiveHtmlSandbox({
         payload?: unknown;
         data?: unknown;
         url?: unknown;
+        prompt?: unknown;
+        autoSend?: unknown;
+        text?: unknown;
       };
       if (msg.cardId !== card.id) {
         return;
@@ -632,6 +789,45 @@ export function InteractiveHtmlSandbox({
           if (/^https?:\/\//i.test(safeUrl)) {
             window.open(safeUrl, '_blank', 'noopener,noreferrer');
           }
+        }
+        return;
+      }
+
+      if (msg.type === 'LEARNING_WIDGET_ASK_AI') {
+        if (typeof msg.prompt === 'string') {
+          const prompt = msg.prompt.trim().slice(0, 2000);
+          if (prompt) {
+            const storeState = useOSStore.getState();
+            const activeScopeId =
+              storeState.activePluginId &&
+              storeState.chatScopeModeByPlugin[storeState.activePluginId] === 'plugin'
+                ? `plugin-${storeState.activePluginId}`
+                : card.id;
+            if (expandedRef.current) {
+              setExpanded(false);
+            }
+            if (
+              msg.autoSend === true &&
+              storeState.streamingCardId !== card.id &&
+              storeState.streamingCardId !== activeScopeId
+            ) {
+              void storeState.sendAgentMessage({
+                message: prompt,
+                mode: 'explain',
+                chatScopeId: activeScopeId,
+              });
+            } else {
+              storeState.setPendingAgentDraft(prompt);
+            }
+            onOpenAgentMobileRef.current?.();
+          }
+        }
+        return;
+      }
+
+      if (msg.type === 'LEARNING_WIDGET_COPY_TEXT') {
+        if (typeof msg.text === 'string' && msg.text.length > 0) {
+          void copyTextToHostClipboard(msg.text.slice(0, 20_000));
         }
         return;
       }
@@ -724,140 +920,166 @@ export function InteractiveHtmlSandbox({
 
   const hasStorageState = storageJustSaved || storageSavedCount > 0;
 
+  const compactTelemetryPreview = useMemo(() => {
+    if (customTelemetryEntries.length === 0) return '';
+    return customTelemetryEntries
+      .map(([k, v]) => `${k}:${formatTelemetryValue(v, locale)}`)
+      .join(' · ');
+  }, [customTelemetryEntries, locale]);
+
   const sandboxContent = (
     <div
       className={
         expanded
           ? 'fixed inset-2.5 sm:inset-4 z-50 ink-box fill-paper p-2.5 flex flex-col gap-2 shadow-[6px_6px_0_var(--shadow-ink)]'
-          : 'flex flex-col gap-2 flex-1 min-h-0 w-full min-w-0'
+          : 'flex flex-col gap-2 flex-1 w-full min-w-0'
       }
     >
-      {/* Compact Single-Row Sandbox Toolbar */}
-      <div className="w-full min-w-0 max-w-full flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl border-2 border-current/85 fill-paper shrink-0">
-        <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
-          {expanded && (
-            <span className="text-[11px] font-black px-2 py-0.5 rounded-md border-[1.5px] border-current fill-cream truncate max-w-[220px]">
-              {card.title}
-            </span>
-          )}
-
-          {hasStorageState ? (
-            <span
-              className={`inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-full border-[1.5px] border-current text-[11px] font-black transition-transform ${
-                storageJustSaved ? 'fill-mint scale-105' : 'fill-mint'
-              }`}
-              title={t('sandbox.storageTooltip', { count: storageSavedCount })}
-            >
-              <Save className="w-3 h-3 shrink-0" />
-              <span className="truncate">
-                {t('sandbox.storageSaved')}
-                {storageBadgeHint ? ` · ${storageBadgeHint}` : ''}
+      {/* Compact Slim Sandbox Toolbar (Reclaims Vertical Height for Interactive Content) */}
+      <div className="w-full min-w-0 max-w-full flex flex-col gap-1.5 px-2 py-1.5 rounded-xl border-2 border-current/85 fill-paper shrink-0">
+        <div className="w-full min-w-0 max-w-full flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
+            {expanded && (
+              <span className="text-[11px] font-black px-2 py-0.5 rounded-md border-[1.5px] border-current fill-cream truncate max-w-[220px]">
+                {card.title}
               </span>
-            </span>
-          ) : (
-            <span
-              className={`inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-full border-[1.5px] border-current text-[11px] font-black transition-transform ${
-                telemetry ? 'fill-mint' : 'fill-cream'
-              } ${justSynced ? 'scale-105' : ''}`}
-            >
-              <Activity className="w-3 h-3 shrink-0" />
-              <span className="truncate">
-                {telemetry ? t('sandbox.liveSynced') : t('sandbox.interactiveCard')}
-              </span>
-            </span>
-          )}
+            )}
 
-          {customTelemetryEntries.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1 min-w-0 max-w-full">
-              {customTelemetryEntries.map(([key, val]) => (
-                <span
-                  key={key}
-                  className="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded-md border border-current/40 text-[11px] font-bold fill-sky"
-                >
-                  <span className="opacity-70 shrink-0">{key}:</span>
-                  <span className="font-black truncate">
-                    {formatTelemetryValue(val, locale)}
-                  </span>
+            {hasStorageState ? (
+              <span
+                className={`inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-full border-[1.5px] border-current text-[11px] font-black transition-transform ${
+                  storageJustSaved ? 'fill-mint scale-105' : 'fill-mint'
+                }`}
+                title={t('sandbox.storageTooltip', { count: storageSavedCount })}
+              >
+                <Save className="w-3 h-3 shrink-0" />
+                <span className="truncate">
+                  {t('sandbox.storageSaved')}
+                  {storageBadgeHint ? ` · ${storageBadgeHint}` : ''}
                 </span>
-              ))}
-            </div>
-          )}
-        </div>
+              </span>
+            ) : (
+              <span
+                className={`inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-full border-[1.5px] border-current text-[11px] font-black transition-transform ${
+                  telemetry ? 'fill-mint' : 'fill-cream'
+                } ${justSynced ? 'scale-105' : ''}`}
+              >
+                <Activity className="w-3 h-3 shrink-0" />
+                <span className="truncate">
+                  {telemetry ? t('sandbox.liveSynced') : t('sandbox.interactiveCard')}
+                </span>
+              </span>
+            )}
 
-        <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
-          {telemetry && (
+            {customTelemetryEntries.length > 0 && (
+              <button
+                type="button"
+                data-testid="sandbox-telemetry-toggle"
+                onClick={() => setTelemetryExpanded((v) => !v)}
+                title={`${t('sandbox.telemetryToggleTitle')}: ${compactTelemetryPreview}`}
+                className="inline-flex items-center gap-1 max-w-[180px] px-2 py-0.5 rounded-full border border-current/55 fill-sky text-[10.5px] font-black cursor-pointer hover:brightness-95 transition-all"
+              >
+                <span className="truncate">{compactTelemetryPreview}</span>
+                {telemetryExpanded ? (
+                  <ChevronUp className="w-3 h-3 shrink-0" />
+                ) : (
+                  <ChevronDown className="w-3 h-3 shrink-0" />
+                )}
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
+            {telemetry && (
+              <button
+                type="button"
+                onClick={handleAskAboutState}
+                disabled={streamingCardId === card.id}
+                className="ink-btn fill-sky px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                title={t('sandbox.askStateTitle')}
+              >
+                <Sparkles className="w-3 h-3" />
+                {t('sandbox.askState')}
+              </button>
+            )}
             <button
               type="button"
-              onClick={handleAskAboutState}
-              disabled={streamingCardId === card.id}
-              className="ink-btn fill-sky px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
-              title={t('sandbox.askStateTitle')}
+              onClick={handleAskAiImprove}
+              className="ink-btn fill-cream px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
+              title={t('sandbox.improveTitle')}
             >
-              <Sparkles className="w-3 h-3" />
-              {t('sandbox.askState')}
+              <Wand2 className="w-3 h-3" />
+              {t('sandbox.improve')}
             </button>
-          )}
-          <button
-            type="button"
-            onClick={handleAskAiImprove}
-            className="ink-btn fill-cream px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
-            title={t('sandbox.improveTitle')}
-          >
-            <Wand2 className="w-3 h-3" />
-            {t('sandbox.improve')}
-          </button>
-          <CardRevisionPopover
-            pluginId={pluginId}
-            cardId={card.id}
-            updatedAt={card.updatedAt}
-            content={card.content}
-            onRolledBack={() => setIframeKey((k) => k + 1)}
-          />
-          <button
-            type="button"
-            onClick={() => setInkDrawMode((v) => !v)}
-            className={`ink-btn px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
-              inkDrawMode ? 'fill-coral' : 'fill-paper'
-            }`}
-            title={t('sandbox.inkToggleTitle')}
-          >
-            <Pencil className="w-3 h-3" />
-            {inkDrawMode ? t('sandbox.inkActive') : t('sandbox.inkToggle')}
-          </button>
-          <button
-            type="button"
-            onClick={() => setIframeKey((k) => k + 1)}
-            className="ink-btn fill-paper px-2 py-1 text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
-            title={t('sandbox.reloadTitle')}
-          >
-            <RefreshCw className="w-3 h-3" />
-            {t('sandbox.reload')}
-          </button>
-          <button
-            type="button"
-            onClick={() => setExpanded((v) => !v)}
-            className={`ink-btn px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
-              expanded ? 'fill-coral' : 'fill-lilac'
-            }`}
-            title={
-              expanded
-                ? t('sandbox.exitFullscreenTitle')
-                : t('sandbox.enterFullscreenTitle')
-            }
-          >
-            {expanded ? (
-              <>
-                <Minimize2 className="w-3 h-3" />
-                {t('sandbox.exitFullscreen')}
-              </>
-            ) : (
-              <>
-                <Maximize2 className="w-3 h-3" />
-                {t('sandbox.enterFullscreen')}
-              </>
-            )}
-          </button>
+            <CardRevisionPopover
+              pluginId={pluginId}
+              cardId={card.id}
+              updatedAt={card.updatedAt}
+              content={card.content}
+              onRolledBack={() => setIframeKey((k) => k + 1)}
+            />
+            <button
+              type="button"
+              onClick={() => setInkDrawMode((v) => !v)}
+              className={`ink-btn px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
+                inkDrawMode ? 'fill-coral' : 'fill-paper'
+              }`}
+              title={t('sandbox.inkToggleTitle')}
+            >
+              <Pencil className="w-3 h-3" />
+              {inkDrawMode ? t('sandbox.inkActive') : t('sandbox.inkToggle')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setIframeKey((k) => k + 1)}
+              className="ink-btn fill-paper px-2 py-1 text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+              title={t('sandbox.reloadTitle')}
+            >
+              <RefreshCw className="w-3 h-3" />
+              {t('sandbox.reload')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className={`ink-btn px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
+                expanded ? 'fill-coral' : 'fill-lilac'
+              }`}
+              title={
+                expanded
+                  ? t('sandbox.exitFullscreenTitle')
+                  : t('sandbox.enterFullscreenTitle')
+              }
+            >
+              {expanded ? (
+                <>
+                  <Minimize2 className="w-3 h-3" />
+                  {t('sandbox.exitFullscreen')}
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="w-3 h-3" />
+                  {t('sandbox.enterFullscreen')}
+                </>
+              )}
+            </button>
+          </div>
         </div>
+
+        {telemetryExpanded && customTelemetryEntries.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-dashed border-current/25 min-w-0 max-w-full">
+            {customTelemetryEntries.map(([key, val]) => (
+              <span
+                key={key}
+                className="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded-md border border-current/40 text-[11px] font-bold fill-sky"
+              >
+                <span className="opacity-70 shrink-0">{key}:</span>
+                <span className="font-black truncate">
+                  {formatTelemetryValue(val, locale)}
+                </span>
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Sandboxed Interactive HTML Frame with On-Demand Vector Ink Overlay */}
@@ -871,7 +1093,7 @@ export function InteractiveHtmlSandbox({
         captureTitle={card.title}
         captureExcerptText={card.summary}
         className={`flex-1 w-full min-w-0 flex flex-col rounded-xl border-2 border-current overflow-hidden bg-[#FAF6EC] ${
-          expanded ? 'min-h-0 h-full' : 'min-h-[460px] sm:min-h-[640px]'
+          expanded ? 'min-h-0 h-full' : 'min-h-[380px] sm:min-h-[420px]'
         }`}
       >
         <iframe
@@ -882,7 +1104,7 @@ export function InteractiveHtmlSandbox({
           srcDoc={wrappedHtml}
           style={{ width: '100%' }}
           className={`w-full min-w-0 flex-1 border-0 block bg-[#FAF6EC] ${
-            expanded ? 'h-full min-h-0' : 'h-full min-h-[460px] sm:min-h-[640px]'
+            expanded ? 'h-full min-h-0' : 'h-full min-h-[380px] sm:min-h-[420px]'
           }`}
         />
       </InkAnnotationOverlay>

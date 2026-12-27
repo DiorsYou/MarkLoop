@@ -175,6 +175,8 @@ export interface ChatMessage {
   timestamp: string;
   comparedCardTitle?: string;
   modelUsed?: string;
+  cardId?: string;
+  cardTitle?: string;
 }
 
 export interface ChatSessionSummary {
@@ -190,6 +192,21 @@ export interface ChatSessionSummary {
 
 export interface ChatSessionRecord extends ChatSessionSummary {
   messages: ChatMessage[];
+}
+
+export interface PluginChatSessionGroup {
+  scopeId: string;
+  scopeKind: 'plugin' | 'card';
+  cardId?: string;
+  label: string;
+  activeSessionId: string | null;
+  sessions: ChatSessionSummary[];
+}
+
+export interface PluginChatSessionsResponse {
+  pluginId: string;
+  pluginScopeId: string;
+  groups: PluginChatSessionGroup[];
 }
 
 export type ProviderKind =
@@ -365,6 +382,8 @@ export interface LearningSkillDefinition {
 export interface AgentChatRequest {
   pluginId: string;
   cardId: string;
+  /** Optional chat session scope ID (defaults to cardId; pass `plugin-<pluginId>` for cross-card continuous library chat) */
+  chatScopeId?: string;
   message: string;
   mode: 'explain' | 'socratic' | 'quiz' | 'reasoner';
   compareCardId?: string;

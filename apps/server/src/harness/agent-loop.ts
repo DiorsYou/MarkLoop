@@ -59,6 +59,36 @@ export type { StatePatchEvent } from './tools.js';
 export const AGENT_MAX_STEPS = 8;
 export const OS_HARNESS_MAX_STEPS = 10;
 
+const SAFE_CHAT_SCOPE_RE = /^[a-zA-Z0-9._-]{1,160}$/;
+
+/**
+ * Resolves and validates the chat storage scope for `runAgentLoop`.
+ * Strictly allows only the active card's scope (`cardId`) or the active plugin's
+ * cross-card continuous thread scope (`plugin-<pluginId>`).
+ */
+export function resolveAgentChatScopeId(
+  pluginId: string,
+  cardId: string,
+  requestedChatScopeId?: string,
+): string {
+  const scopeId =
+    typeof requestedChatScopeId === 'string' && requestedChatScopeId.trim()
+      ? requestedChatScopeId.trim()
+      : cardId;
+  const pluginScopeId = `plugin-${pluginId}`;
+  if (
+    !SAFE_CHAT_SCOPE_RE.test(scopeId) ||
+    scopeId.startsWith('.') ||
+    scopeId.includes('..') ||
+    (scopeId !== cardId && scopeId !== pluginScopeId)
+  ) {
+    throw new Error(
+      `Invalid chatScopeId "${scopeId}": must match cardId or "${pluginScopeId}"`,
+    );
+  }
+  return scopeId;
+}
+
 export interface AgentLoopCallbacks {
   abortSignal?: AbortSignal;
   mcpManager?: McpClientManager;
@@ -422,7 +452,10 @@ export async function runAgentLoop(
           .filter((s) => req.mentionedStickyIds!.includes(s.id))
       : [];
 
-  const priorHistory = store.getChatHistory(req.cardId);
+  const chatScopeId = resolveAgentChatScopeId(req.pluginId, req.cardId, req.chatScopeId);
+  const isCrossCardScope = chatScopeId !== req.cardId;
+
+  const priorHistory = store.getChatHistory(chatScopeId);
   const allPluginRefs = store.listReferences(req.pluginId);
   const enabledRefFilter =
     req.enabledRefNames !== undefined ? new Set(req.enabledRefNames) : null;
@@ -434,16 +467,17 @@ export async function runAgentLoop(
     req.strictGrounding ?? Boolean(settings.strictSourceGrounding);
 
   // Persist user's message into vault history immediately
-  store.appendChatMessage(req.cardId, {
+  store.appendChatMessage(chatScopeId, {
     role: 'user',
     content: req.message,
     ...(compareCard ? { comparedCardTitle: compareCard.title } : {}),
+    ...(isCrossCardScope ? { cardId: card.id, cardTitle: card.title } : {}),
   });
 
   const requestedRole = effectiveMode === 'reasoner' ? 'reasoner' : 'primary';
-  let resolved = resolveLanguageModel(settings, requestedRole, { sessionId: req.cardId });
+  let resolved = resolveLanguageModel(settings, requestedRole, { sessionId: chatScopeId });
   if (!resolved && requestedRole === 'reasoner') {
-    resolved = resolveLanguageModel(settings, 'primary', { sessionId: req.cardId });
+    resolved = resolveLanguageModel(settings, 'primary', { sessionId: chatScopeId });
   }
   const offlineMode = resolved === null;
   const modelUsed = resolved ? `${resolved.provider}/${resolved.modelName}` : 'offline-demo-simulator';
@@ -465,6 +499,7 @@ export async function runAgentLoop(
     detail: {
       pluginId: req.pluginId,
       cardId: req.cardId,
+      chatScopeId,
       mode: effectiveMode,
       reasoningEffort: req.reasoningEffort ?? 'medium',
       modelUsed,
@@ -493,13 +528,13 @@ export async function runAgentLoop(
   let visionDescription: string | null = null;
   let useNativePrimaryVision = false;
   if (req.frameDataUrl && !abortSignal?.aborted) {
-    const dedicatedVision = resolveLanguageModel(settings, 'vision', { sessionId: req.cardId });
+    const dedicatedVision = resolveLanguageModel(settings, 'vision', { sessionId: chatScopeId });
     if (dedicatedVision) {
       visionDescription = await describeFrameWithVision(
         settings,
         req.frameDataUrl,
         req.message,
-        req.cardId,
+        chatScopeId,
       );
       await emitTrace({
         type: 'vision_bridge',
@@ -747,10 +782,11 @@ export async function runAgentLoop(
       : '> *[已由你打断]*'
     : fullText;
 
-  const assistantMessage = store.appendChatMessage(req.cardId, {
+  const assistantMessage = store.appendChatMessage(chatScopeId, {
     role: 'assistant',
     content: persistedContent,
     ...(compareCard ? { comparedCardTitle: compareCard.title } : {}),
+    ...(isCrossCardScope ? { cardId: card.id, cardTitle: card.title } : {}),
     modelUsed,
   });
 

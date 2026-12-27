@@ -22,6 +22,8 @@ import type {
   KnowledgePluginWithCards,
   McpServerConfig,
   ModelEndpointConfig,
+  PluginChatSessionGroup,
+  PluginChatSessionsResponse,
   ProviderKind,
   PublicMcpServerConfig,
   PublicSettings,
@@ -1053,6 +1055,71 @@ export class VaultStore {
     return manifest;
   }
 
+  private cleanupPluginData(existing: KnowledgePluginWithCards, deletedAt?: string): void {
+    const safePluginId = existing.id;
+    const pluginScopeId = `plugin-${safePluginId}`;
+
+    for (const c of existing.cards) {
+      this.removeCardFromIndex(c.id);
+      try {
+        this.deleteAnnotationDoc(`card:${c.id}`);
+        for (const pageDoc of this.listAnnotationDocsByPrefix(`pdf:${c.id}:`)) {
+          this.deleteAnnotationDoc(pageDoc.targetKey);
+        }
+        const cardSessionsFile = this.chatSessionsFilePath(c.id);
+        if (fs.existsSync(cardSessionsFile)) {
+          fs.unlinkSync(cardSessionsFile);
+        }
+        const cardChatFile = this.chatFilePath(c.id);
+        if (fs.existsSync(cardChatFile)) {
+          fs.unlinkSync(cardChatFile);
+          this.recordSyncDeletion('chat', c.id, undefined, deletedAt);
+        }
+      } catch {
+        // Fail-soft on optional per-card cleanup.
+      }
+    }
+
+    try {
+      const pluginSessionsFile = this.chatSessionsFilePath(pluginScopeId);
+      if (fs.existsSync(pluginSessionsFile)) {
+        fs.unlinkSync(pluginSessionsFile);
+      }
+      const pluginChatFile = this.chatFilePath(pluginScopeId);
+      if (fs.existsSync(pluginChatFile)) {
+        fs.unlinkSync(pluginChatFile);
+        this.recordSyncDeletion('chat', pluginScopeId, undefined, deletedAt);
+      }
+    } catch {
+      // Fail-soft on plugin chat cleanup.
+    }
+
+    try {
+      const pluginRevisionsDir = path.join(this.revisionsDir, safePluginId);
+      if (isPathInsideDir(pluginRevisionsDir, this.revisionsDir) && fs.existsSync(pluginRevisionsDir)) {
+        fs.rmSync(pluginRevisionsDir, { recursive: true, force: true });
+      }
+    } catch {
+      // Fail-soft on revision directory cleanup.
+    }
+
+    const pluginDir = path.join(this.pluginsDir, safePluginId);
+    if (isPathInsideDir(pluginDir, this.pluginsDir) && fs.existsSync(pluginDir)) {
+      fs.rmSync(pluginDir, { recursive: true, force: true });
+    }
+  }
+
+  deletePlugin(pluginId: string): boolean {
+    if (!SAFE_ID_RE.test((pluginId || '').trim())) return false;
+    const safePluginId = pluginId.trim();
+    const existing = this.getPlugin(safePluginId);
+    if (!existing) return false;
+
+    this.cleanupPluginData(existing);
+    this.recordSyncDeletion('plugin', safePluginId);
+    return true;
+  }
+
   // -------------------- Cards --------------------
 
   getCard(pluginId: string, cardId: string): KnowledgeCard | null {
@@ -1848,6 +1915,10 @@ export class VaultStore {
       timestamp: now,
       ...(msg.comparedCardTitle !== undefined ? { comparedCardTitle: msg.comparedCardTitle } : {}),
       ...(msg.modelUsed !== undefined ? { modelUsed: msg.modelUsed } : {}),
+      ...(typeof msg.cardId === 'string' && msg.cardId.trim() ? { cardId: msg.cardId.trim() } : {}),
+      ...(typeof msg.cardTitle === 'string' && msg.cardTitle.trim()
+        ? { cardTitle: msg.cardTitle.trim() }
+        : {}),
     };
 
     const bundle = this.loadChatSessionsBundle(safeCardId);
@@ -1920,6 +1991,10 @@ export class VaultStore {
         timestamp: typeof m.timestamp === 'string' && m.timestamp.trim() ? m.timestamp : now,
         ...(m.comparedCardTitle !== undefined ? { comparedCardTitle: m.comparedCardTitle } : {}),
         ...(m.modelUsed !== undefined ? { modelUsed: m.modelUsed } : {}),
+        ...(typeof m.cardId === 'string' && m.cardId.trim() ? { cardId: m.cardId.trim() } : {}),
+        ...(typeof m.cardTitle === 'string' && m.cardTitle.trim()
+          ? { cardTitle: m.cardTitle.trim() }
+          : {}),
       }));
 
     const bundle = this.loadChatSessionsBundle(safeCardId);
@@ -1977,6 +2052,60 @@ export class VaultStore {
     return {
       activeSessionId: bundle.activeSessionId,
       sessions: this.sortSessionSummaries(bundle),
+    };
+  }
+
+  listPluginChatSessions(pluginId: string): PluginChatSessionsResponse | null {
+    const plugin = this.getPlugin(pluginId);
+    if (!plugin) return null;
+
+    const pluginScopeId = `plugin-${plugin.id}`;
+    const groups: PluginChatSessionGroup[] = [];
+
+    const pluginSessions = this.listChatSessions(pluginScopeId);
+    if (pluginSessions.sessions.length > 0) {
+      groups.push({
+        scopeId: pluginScopeId,
+        scopeKind: 'plugin',
+        label: plugin.name,
+        activeSessionId: pluginSessions.activeSessionId,
+        sessions: pluginSessions.sessions,
+      });
+    }
+
+    const cardGroups: PluginChatSessionGroup[] = [];
+    for (const card of plugin.cards) {
+      const cardSessions = this.listChatSessions(card.id);
+      if (cardSessions.sessions.length > 0) {
+        cardGroups.push({
+          scopeId: card.id,
+          scopeKind: 'card',
+          cardId: card.id,
+          label: card.title,
+          activeSessionId: cardSessions.activeSessionId,
+          sessions: cardSessions.sessions,
+        });
+      }
+    }
+
+    const newestUpdatedAt = (group: PluginChatSessionGroup): string =>
+      group.sessions.reduce(
+        (latest, s) => ((s.updatedAt || '') > latest ? s.updatedAt : latest),
+        '',
+      );
+
+    cardGroups.sort((a, b) => {
+      const timeDiff = newestUpdatedAt(b).localeCompare(newestUpdatedAt(a));
+      if (timeDiff !== 0) return timeDiff;
+      return a.scopeId.localeCompare(b.scopeId);
+    });
+
+    groups.push(...cardGroups);
+
+    return {
+      pluginId: plugin.id,
+      pluginScopeId,
+      groups,
     };
   }
 
@@ -2662,6 +2791,12 @@ export class VaultStore {
                   ? { comparedCardTitle: msg.comparedCardTitle }
                   : {}),
                 ...(msg.modelUsed !== undefined ? { modelUsed: msg.modelUsed } : {}),
+                ...(typeof msg.cardId === 'string' && msg.cardId.trim()
+                  ? { cardId: msg.cardId.trim() }
+                  : {}),
+                ...(typeof msg.cardTitle === 'string' && msg.cardTitle.trim()
+                  ? { cardTitle: msg.cardTitle.trim() }
+                  : {}),
               });
             }
           }
@@ -2787,21 +2922,7 @@ export class VaultStore {
             continue;
           }
           if (existing) {
-            for (const c of existing.cards) {
-              this.removeCardFromIndex(c.id);
-              try {
-                this.deleteAnnotationDoc(`card:${c.id}`);
-                for (const pageDoc of this.listAnnotationDocsByPrefix(`pdf:${c.id}:`)) {
-                  this.deleteAnnotationDoc(pageDoc.targetKey);
-                }
-              } catch {
-                // Fail-soft.
-              }
-            }
-            const pluginDir = path.join(this.pluginsDir, delId);
-            if (isPathInsideDir(pluginDir, this.pluginsDir) && fs.existsSync(pluginDir)) {
-              fs.rmSync(pluginDir, { recursive: true, force: true });
-            }
+            this.cleanupPluginData(existing, delAt);
           }
           this.recordSyncDeletion('plugin', delId, undefined, delAt);
           applied.deletions += 1;

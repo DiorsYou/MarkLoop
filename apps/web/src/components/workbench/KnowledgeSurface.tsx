@@ -7,6 +7,8 @@ import type {
 import {
   BookOpen,
   Check,
+  ChevronDown,
+  ChevronUp,
   Clock,
   StickyNote,
 } from 'lucide-react';
@@ -96,6 +98,49 @@ function areKnowledgePropsEqual(
   );
 }
 
+const HEADER_PREF_STORAGE_KEY = 'markloop:knowledge-header-v1';
+const HEADER_MIN_PX = 56;
+const HEADER_MAX_PX = 340;
+const HEADER_COLLAPSE_SNAP_PX = 68;
+const HEADER_EXPAND_SNAP_PX = 80;
+
+interface KnowledgeHeaderPref {
+  collapsed: boolean;
+  customHeightPx: number | null;
+}
+
+function loadHeaderPref(): KnowledgeHeaderPref {
+  if (typeof window === 'undefined') {
+    return { collapsed: false, customHeightPx: null };
+  }
+  try {
+    const raw = window.localStorage.getItem(HEADER_PREF_STORAGE_KEY);
+    if (!raw) return { collapsed: false, customHeightPx: null };
+    const parsed = JSON.parse(raw) as Partial<KnowledgeHeaderPref>;
+    const collapsed = Boolean(parsed.collapsed);
+    const customHeightPx =
+      !collapsed &&
+      typeof parsed.customHeightPx === 'number' &&
+      Number.isFinite(parsed.customHeightPx)
+        ? Math.round(
+            Math.min(HEADER_MAX_PX, Math.max(HEADER_MIN_PX, parsed.customHeightPx))
+          )
+        : null;
+    return { collapsed, customHeightPx };
+  } catch {
+    return { collapsed: false, customHeightPx: null };
+  }
+}
+
+function saveHeaderPref(pref: KnowledgeHeaderPref): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(HEADER_PREF_STORAGE_KEY, JSON.stringify(pref));
+  } catch {
+    // Ignore storage quota or private mode errors
+  }
+}
+
 function KnowledgeSurfaceImpl({
   plugin,
   card,
@@ -107,11 +152,26 @@ function KnowledgeSurfaceImpl({
   const [stickySaved, setStickySaved] = useState(false);
   const [lastRated, setLastRated] = useState<1 | 2 | 3 | 4 | null>(null);
   const [reviewing, setReviewing] = useState(false);
+  const [headerPref, setHeaderPref] = useState<KnowledgeHeaderPref>(() =>
+    loadHeaderPref()
+  );
+  const [isResizingHeader, setIsResizingHeader] = useState(false);
+  const headerRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef<{
+    pointerId: number;
+    startY: number;
+    startHeight: number;
+    startCollapsed: boolean;
+  } | null>(null);
   const reviewTimerRef = useRef<number | null>(null);
   const stickyTimerRef = useRef<number | null>(null);
 
   const reviewCard = useOSStore((s) => s.reviewCard);
   const addSticky = useOSStore((s) => s.addSticky);
+
+  useEffect(() => {
+    saveHeaderPref(headerPref);
+  }, [headerPref]);
 
   useEffect(() => {
     setSelectedText('');
@@ -129,6 +189,73 @@ function KnowledgeSurfaceImpl({
   const kindMeta = getCardRendererMeta(card.renderKind, locale);
   const KindIcon = kindMeta.icon;
   const CardRenderer = getCardRenderer(card.renderKind);
+
+  const toggleHeaderCollapsed = () => {
+    setHeaderPref((prev) => ({
+      collapsed: !prev.collapsed,
+      customHeightPx: null,
+    }));
+  };
+
+  const handleSplitterPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const measuredHeight =
+      headerRef.current?.getBoundingClientRect().height ??
+      (headerPref.collapsed ? 40 : 180);
+    dragStateRef.current = {
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      startHeight: measuredHeight,
+      startCollapsed: headerPref.collapsed,
+    };
+    setIsResizingHeader(true);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore pointer capture errors
+    }
+  };
+
+  const handleSplitterPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const rawHeight = drag.startHeight + (e.clientY - drag.startY);
+    if (drag.startCollapsed) {
+      if (rawHeight >= HEADER_EXPAND_SNAP_PX) {
+        const clamped = Math.round(
+          Math.min(HEADER_MAX_PX, Math.max(HEADER_EXPAND_SNAP_PX, rawHeight))
+        );
+        setHeaderPref({ collapsed: false, customHeightPx: clamped });
+      } else {
+        setHeaderPref({ collapsed: true, customHeightPx: null });
+      }
+      return;
+    }
+
+    if (rawHeight < HEADER_COLLAPSE_SNAP_PX) {
+      setHeaderPref({ collapsed: true, customHeightPx: null });
+    } else {
+      const clamped = Math.round(
+        Math.min(HEADER_MAX_PX, Math.max(HEADER_MIN_PX, rawHeight))
+      );
+      setHeaderPref({ collapsed: false, customHeightPx: clamped });
+    }
+  };
+
+  const finishSplitterDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    dragStateRef.current = null;
+    setIsResizingHeader(false);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore release errors
+    }
+  };
 
   const handleReview = async (rating: 1 | 2 | 3 | 4) => {
     if (reviewing) return;
@@ -155,50 +282,39 @@ function KnowledgeSurfaceImpl({
 
   return (
     <div className="flex flex-col h-full min-h-0 min-w-0 relative fill-paper">
-      {/* Compact Comic Sketchbook Card Header */}
-      <div className="px-3 pt-2.5 pb-2 border-b-2 border-current shrink-0 min-w-0 space-y-2">
-        {/* Top Meta Strip + Pin Sticky Button */}
-        <div className="flex flex-wrap items-center justify-between gap-1.5">
-          <div className="flex flex-wrap items-center gap-1.5">
+      {/* Full-Screen Drag Shield so vertical resize across iframes never loses pointer events */}
+      {isResizingHeader && (
+        <div
+          className="fixed inset-0 z-[60] cursor-row-resize select-none"
+          aria-hidden="true"
+        />
+      )}
+
+      {/* Compact 1-Row or Full Resizable Comic Sketchbook Card Header */}
+      {headerPref.collapsed ? (
+        <div
+          ref={headerRef}
+          data-testid="knowledge-header"
+          data-collapsed="true"
+          className="px-3 py-1.5 min-h-[40px] shrink-0 min-w-0 flex items-center justify-between gap-2 fill-paper"
+        >
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
             <span
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border-[1.5px] border-current text-[11px] font-black fill-${card.accent}`}
-            >
-              #{card.tag || t('knowledge.defaultTag')}
-            </span>
-            <span
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border-[1.5px] border-current text-[11px] font-black ${kindMeta.badgeFill}`}
+              className={`inline-flex items-center justify-center w-5 h-5 rounded-md border-[1.5px] border-current shrink-0 ${kindMeta.badgeFill}`}
+              title={kindMeta.label}
             >
               <KindIcon className="w-3 h-3" />
-              {kindMeta.label}
             </span>
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-current/50 fill-paper text-[11px] font-extrabold">
-              <Clock className="w-3 h-3" />
-              {card.estimatedMinutes} min
-            </span>
-            {card.fsrs && (
-              <span className="text-[11px] font-bold opacity-70">
-                {card.fsrs.reps > 0
-                  ? t('knowledge.reviewedCount', { count: card.fsrs.reps })
-                  : t('knowledge.newCard')}
-              </span>
-            )}
+            <h1 className="text-sm font-black tracking-[-0.02em] leading-tight truncate min-w-0">
+              {card.title}
+            </h1>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            {card.renderKind !== 'interactive-html' && (
-              <CardRevisionPopover
-                pluginId={plugin.id}
-                cardId={card.id}
-                updatedAt={card.updatedAt}
-                content={card.content}
-                hideWhenEmpty
-                size="sm"
-              />
-            )}
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => void handlePinSticky()}
-              className={`ink-btn px-2.5 py-1 text-xs font-black inline-flex items-center gap-1 cursor-pointer ${
+              className={`ink-btn px-2 py-0.5 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
                 stickySaved ? 'fill-mint' : 'fill-cream'
               }`}
               title={
@@ -206,70 +322,197 @@ function KnowledgeSurfaceImpl({
                   ? t('knowledge.pinSelectedTitle')
                   : t('knowledge.pinSummaryTitle')
               }
+              aria-label={t('knowledge.pinSticky')}
             >
               {stickySaved ? (
-                <>
-                  <Check className="w-3.5 h-3.5" />
-                  {t('knowledge.pinned')}
-                </>
+                <Check className="w-3 h-3 shrink-0" />
               ) : (
-                <>
-                  <StickyNote className="w-3.5 h-3.5" />
-                  {t('knowledge.pinSticky')}
-                </>
+                <StickyNote className="w-3 h-3 shrink-0" />
               )}
+              <span className="hidden sm:inline">
+                {stickySaved ? t('knowledge.pinned') : t('knowledge.pinSticky')}
+              </span>
+            </button>
+            <button
+              type="button"
+              data-testid="knowledge-header-toggle"
+              onClick={toggleHeaderCollapsed}
+              title={t('knowledge.headerExpandTitle')}
+              aria-label={t('knowledge.headerExpand')}
+              className="ink-btn fill-paper px-2 py-0.5 text-[11px] font-black inline-flex items-center gap-0.5 cursor-pointer"
+            >
+              <span>{t('knowledge.headerExpand')}</span>
+              <ChevronDown className="w-3 h-3 shrink-0" />
             </button>
           </div>
         </div>
+      ) : (
+        <div
+          ref={headerRef}
+          data-testid="knowledge-header"
+          data-collapsed="false"
+          style={
+            headerPref.customHeightPx !== null
+              ? { height: `${headerPref.customHeightPx}px` }
+              : undefined
+          }
+          className={`px-3 pt-2.5 pb-2 shrink-0 min-w-0 space-y-2 ${
+            headerPref.customHeightPx !== null
+              ? 'overflow-y-auto overflow-x-hidden ink-scroll'
+              : ''
+          }`}
+        >
+          {/* Top Meta Strip + Pin Sticky + Collapse Button */}
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border-[1.5px] border-current text-[11px] font-black fill-${card.accent}`}
+              >
+                #{card.tag || t('knowledge.defaultTag')}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border-[1.5px] border-current text-[11px] font-black ${kindMeta.badgeFill}`}
+              >
+                <KindIcon className="w-3 h-3" />
+                {kindMeta.label}
+              </span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-current/50 fill-paper text-[11px] font-extrabold">
+                <Clock className="w-3 h-3" />
+                {card.estimatedMinutes} min
+              </span>
+              {card.fsrs && (
+                <span className="text-[11px] font-bold opacity-70">
+                  {card.fsrs.reps > 0
+                    ? t('knowledge.reviewedCount', { count: card.fsrs.reps })
+                    : t('knowledge.newCard')}
+                </span>
+              )}
+            </div>
 
-        {/* Heavy Bold Card Title + Summary */}
-        <div>
-          <h1 className="text-lg sm:text-[22px] font-black tracking-[-0.02em] leading-tight">
-            {card.title}
-          </h1>
-          {card.summary && (
-            <p className="text-xs font-bold opacity-75 mt-0.5 leading-snug">
-              {card.summary}
-            </p>
-          )}
-        </div>
-
-        {/* Memory Consolidation (FSRS) 4-Button Quick Review Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
-          <div className="flex flex-wrap items-center gap-1">
-            <span
-              title={t('knowledge.fsrsTooltip')}
-              className="text-[11px] font-black opacity-80 mr-0.5 cursor-help underline decoration-dotted underline-offset-2"
-            >
-              {t('knowledge.fsrsLabel')}
-            </span>
-            {FSRS_RATINGS.map((item) => {
-              const active = lastRated === item.rating;
-              return (
-                <button
-                  key={item.rating}
-                  type="button"
-                  disabled={reviewing}
-                  onClick={() => void handleReview(item.rating)}
-                  className={`px-2 py-0.5 rounded-lg border-[1.5px] border-current text-[11px] font-black transition-all cursor-pointer ${
-                    item.fillClass
-                  } ${
-                    active
-                      ? 'shadow-[2px_2px_0_var(--shadow-ink)] -translate-y-[1px]'
-                      : 'opacity-90 hover:opacity-100 hover:-translate-y-[1px]'
-                  }`}
-                >
-                  {t(item.labelKey)}({item.rating})
-                </button>
-              );
-            })}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {card.renderKind !== 'interactive-html' && (
+                <CardRevisionPopover
+                  pluginId={plugin.id}
+                  cardId={card.id}
+                  updatedAt={card.updatedAt}
+                  content={card.content}
+                  hideWhenEmpty
+                  size="sm"
+                />
+              )}
+              <button
+                type="button"
+                onClick={() => void handlePinSticky()}
+                className={`ink-btn px-2.5 py-1 text-xs font-black inline-flex items-center gap-1 cursor-pointer ${
+                  stickySaved ? 'fill-mint' : 'fill-cream'
+                }`}
+                title={
+                  selectedText
+                    ? t('knowledge.pinSelectedTitle')
+                    : t('knowledge.pinSummaryTitle')
+                }
+              >
+                {stickySaved ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    {t('knowledge.pinned')}
+                  </>
+                ) : (
+                  <>
+                    <StickyNote className="w-3.5 h-3.5" />
+                    {t('knowledge.pinSticky')}
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                data-testid="knowledge-header-toggle"
+                onClick={toggleHeaderCollapsed}
+                title={t('knowledge.headerCollapseTitle')}
+                aria-label={t('knowledge.headerCollapse')}
+                className="ink-btn fill-paper px-2 py-1 text-xs font-black inline-flex items-center gap-0.5 cursor-pointer"
+              >
+                <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+              </button>
+            </div>
           </div>
-          {lastRated !== null && (
-            <span className="text-[11px] font-black em-green">
-              ✓ {formatNextReviewHint(card, locale)}
-            </span>
-          )}
+
+          {/* Heavy Bold Card Title + Summary */}
+          <div>
+            <h1 className="text-lg sm:text-[22px] font-black tracking-[-0.02em] leading-tight">
+              {card.title}
+            </h1>
+            {card.summary && (
+              <p className="text-xs font-bold opacity-75 mt-0.5 leading-snug">
+                {card.summary}
+              </p>
+            )}
+          </div>
+
+          {/* Memory Consolidation (FSRS) 4-Button Quick Review Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+            <div className="flex flex-wrap items-center gap-1">
+              <span
+                title={t('knowledge.fsrsTooltip')}
+                className="text-[11px] font-black opacity-80 mr-0.5 cursor-help underline decoration-dotted underline-offset-2"
+              >
+                {t('knowledge.fsrsLabel')}
+              </span>
+              {FSRS_RATINGS.map((item) => {
+                const active = lastRated === item.rating;
+                return (
+                  <button
+                    key={item.rating}
+                    type="button"
+                    disabled={reviewing}
+                    onClick={() => void handleReview(item.rating)}
+                    className={`px-2 py-0.5 rounded-lg border-[1.5px] border-current text-[11px] font-black transition-all cursor-pointer ${
+                      item.fillClass
+                    } ${
+                      active
+                        ? 'shadow-[2px_2px_0_var(--shadow-ink)] -translate-y-[1px]'
+                        : 'opacity-90 hover:opacity-100 hover:-translate-y-[1px]'
+                    }`}
+                  >
+                    {t(item.labelKey)}({item.rating})
+                  </button>
+                );
+              })}
+            </div>
+            {lastRated !== null && (
+              <span className="text-[11px] font-black em-green">
+                ✓ {formatNextReviewHint(card, locale)}
+              </span>
+            )}
+          </div>
         </div>
+      )}
+
+      {/* Tactile Horizontal Drag Splitter (Resize Header Vertically / Double-Click Collapse) */}
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label={t('knowledge.headerSplitterAria')}
+        title={t('knowledge.headerSplitterTitle')}
+        data-testid="knowledge-header-splitter"
+        onPointerDown={handleSplitterPointerDown}
+        onPointerMove={handleSplitterPointerMove}
+        onPointerUp={finishSplitterDrag}
+        onPointerCancel={finishSplitterDrag}
+        onDoubleClick={toggleHeaderCollapsed}
+        className={`h-3 shrink-0 cursor-row-resize select-none touch-none flex items-center justify-center border-t border-current/20 border-b-2 border-b-current transition-colors group ${
+          isResizingHeader
+            ? 'fill-cream'
+            : 'bg-[var(--bg-muted)] hover:bg-[var(--fill-cream)]'
+        }`}
+      >
+        <span
+          className={`w-10 h-1 rounded-full transition-colors ${
+            isResizingHeader
+              ? 'bg-current'
+              : 'bg-current/35 group-hover:bg-current/80'
+          }`}
+        />
       </div>
 
       {/* Main Scrollable Card Body Resolved via Pluggable cardRendererRegistry */}

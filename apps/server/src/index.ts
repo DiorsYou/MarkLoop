@@ -40,6 +40,7 @@ import {
 import {
   extractCardsFromReferencesWithHarness,
   forgePluginWithHarness,
+  resolveAgentChatScopeId,
   runAgentLoop,
   runOSHarnessLoop,
   summarizeTranscriptChunks,
@@ -355,6 +356,7 @@ const inkContextSchema = z.object({
 const agentChatSchema = z.object({
   pluginId: z.string().min(1),
   cardId: z.string().min(1),
+  chatScopeId: z.string().min(1).max(160).optional(),
   message: z.string().min(1),
   mode: z.enum(['explain', 'socratic', 'quiz', 'reasoner']).default('explain'),
   compareCardId: z.string().optional(),
@@ -728,6 +730,14 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
       return c.json({ error: 'Plugin not found' }, 404);
     }
     return c.json(plugin);
+  });
+
+  app.get('/api/plugins/:pluginId/chat-sessions', (c) => {
+    const result = store.listPluginChatSessions(c.req.param('pluginId'));
+    if (!result) {
+      return c.json({ error: 'Plugin not found' }, 404);
+    }
+    return c.json(result);
   });
 
   // Cards
@@ -1838,6 +1848,12 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
     }
     if (!store.getCard(reqBody.pluginId, reqBody.cardId)) {
       return c.json({ error: `Card not found: ${reqBody.cardId}` }, 404);
+    }
+    try {
+      resolveAgentChatScopeId(reqBody.pluginId, reqBody.cardId, reqBody.chatScopeId);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Invalid chatScopeId';
+      return c.json({ error: message }, 400);
     }
 
     const reqSignal = c.req.raw.signal;

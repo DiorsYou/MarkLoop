@@ -48,6 +48,12 @@ export const workbenchZhCN = {
   'knowledge.fsrsLabel': '记忆巩固（防遗忘）:',
   'knowledge.dropTitle': '松手切换精读此卡片',
   'knowledge.dropHint': '放入左侧手账主画布立即展开学习',
+  'knowledge.headerSplitterAria': '上下拖动调整顶栏高度，双击一键收起或展开',
+  'knowledge.headerSplitterTitle': '上下拖动调整顶栏高度 · 双击一键收起/展开',
+  'knowledge.headerCollapse': '收起',
+  'knowledge.headerExpand': '展开',
+  'knowledge.headerCollapseTitle': '一键收起顶栏，腾出更多阅读与互动空间',
+  'knowledge.headerExpandTitle': '展开完整卡片顶栏（摘要与记忆巩固）',
 
   // Markdown surface (MarkdownCardSurface.tsx)
   'markdown.pen.yellow': '荧光黄',
@@ -88,6 +94,7 @@ export const workbenchZhCN = {
   'sandbox.enterFullscreen': '专注大屏',
   'sandbox.runningFullscreen': '正在「专注大屏」模式中运行《{title}》',
   'sandbox.returnWorkbench': '返回工作台视图',
+  'sandbox.telemetryToggleTitle': '展开或收起互动卡片实时状态详情',
 
   // Study workbench shell (StudyWorkbench.tsx)
   'workbench.replying': '回复中',
@@ -754,6 +761,29 @@ export const workbenchZhCN = {
   'agent.session.startedNewNotice': '已开启全新对话',
   'agent.session.resumedNotice': '已恢复历史对话：「{title}」',
   'agent.session.todayTime': '今天 {time}',
+  'agent.scope.cardBtn': '本卡',
+  'agent.scope.cardTitle': '本卡独立对话：每张知识卡单独保存自己的对话记录',
+  'agent.scope.pluginBtn': '全库串联',
+  'agent.scope.pluginTitle': '全库跨卡串联对话：切换不同卡片时保持同一段连续对话',
+  'agent.scope.cardHint': '独立记录本卡对话',
+  'agent.scope.pluginHint': '切换卡片保持对话连贯',
+  'agent.scope.pluginGroupLabel': '跨卡串联对话',
+  'agent.scope.jumpCardTitle': '点击跳转到左侧精读卡《{title}》（保持当前串联对话）',
+  'agent.scope.currentCardTitle': '提问时所在的卡片：《{title}》',
+  'agent.scope.welcomePluginBanner':
+    '当前为「全库串联」模式：在《{plugin}》内切换卡片时对话会无缝延续。',
+  'agent.session.tabCurrent': '当前',
+  'agent.session.tabLibrary': '全库分类',
+  'agent.session.libraryEmpty':
+    '本知识库暂无已保存的历史对话。发消息后会自动按卡片归类存档。',
+  'agent.session.libraryLoading': '正在加载全库历史对话…',
+  'agent.session.quoteBtn': '引用',
+  'agent.session.quoteTitle': '将此历史对话摘要引用到当前输入框',
+  'agent.session.quoteSnippet':
+    '> [引用自《{label}》历史对话「{title}」]\n> {preview}\n\n',
+  'agent.session.quoteSnippetNoPreview':
+    '> [引用自《{label}》历史对话「{title}」]\n\n',
+  'agent.session.jumpTitle': '切换到对应卡片/模式并恢复这段历史对话',
 
   // PDF reader surface (PdfReaderSurface.tsx) & PDF entries
   'pdf.loading': '正在加载本地 PDF…',

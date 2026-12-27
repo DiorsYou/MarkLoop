@@ -1504,4 +1504,198 @@ describe('VaultStore', () => {
     expect(store.deleteCard('plug-harness', legacyCard.id)).toBe(true);
     expect(fs.existsSync(sessionBundleFile)).toBe(false);
   });
+
+  it('supports cross-card plugin chat scopes, cardId/cardTitle metadata persistence, card-grouped listPluginChatSessions, and deletePlugin cleanup', () => {
+    expect(store.listPluginChatSessions('plug-does-not-exist')).toBeNull();
+    expect(store.listPluginChatSessions('../bad-id')).toBeNull();
+
+    const plugin = store.createPlugin({
+      id: 'plug-cross-chat',
+      name: '跨卡串联测试库',
+      shortName: '跨卡测试',
+      tagline: 'Cross-card chat grouping test',
+      icon: 'harness',
+      accent: 'sky',
+      tutorPersona: '导师',
+      systemPrompt: 'Prompt',
+    });
+
+    const cardA = store.createCard(plugin.id, {
+      id: 'card-cross-a',
+      title: '卡片 A：前缀缓存',
+      tag: '缓存',
+      bentoSpan: 'square',
+      accent: 'sky',
+      estimatedMinutes: 5,
+      summary: 'Card A',
+      renderKind: 'markdown',
+      content: 'Card A body',
+    });
+
+    const cardB = store.createCard(plugin.id, {
+      id: 'card-cross-b',
+      title: '卡片 B：压缩策略',
+      tag: '压缩',
+      bentoSpan: 'square',
+      accent: 'mint',
+      estimatedMinutes: 5,
+      summary: 'Card B',
+      renderKind: 'markdown',
+      content: 'Card B body',
+    });
+
+    // Empty card C with no chats should be excluded from grouped results
+    store.createCard(plugin.id, {
+      id: 'card-cross-c-empty',
+      title: '卡片 C：空会话卡',
+      tag: '空',
+      bentoSpan: 'square',
+      accent: 'cream',
+      estimatedMinutes: 3,
+      summary: 'Card C',
+      renderKind: 'markdown',
+      content: 'Card C body',
+    });
+
+    // Initially no groups since no chats exist yet
+    const emptyGrouped = store.listPluginChatSessions(plugin.id)!;
+    expect(emptyGrouped).not.toBeNull();
+    expect(emptyGrouped.pluginId).toBe(plugin.id);
+    expect(emptyGrouped.pluginScopeId).toBe(`plugin-${plugin.id}`);
+    expect(emptyGrouped.groups).toEqual([]);
+
+    // 1. Cross-card plugin-level thread persists optional cardId & cardTitle across append, reload, replace & resume
+    const pluginScopeId = `plugin-${plugin.id}`;
+    const u1 = store.appendChatMessage(pluginScopeId, {
+      role: 'user',
+      content: '先看卡片 A 的核心原则',
+      cardId: cardA.id,
+      cardTitle: cardA.title,
+    });
+    const a1 = store.appendChatMessage(pluginScopeId, {
+      role: 'assistant',
+      content: '卡片 A 的核心是保持前缀稳定。',
+      cardId: cardA.id,
+      cardTitle: cardA.title,
+      modelUsed: 'deepseek-chat',
+    });
+    expect(u1.cardId).toBe(cardA.id);
+    expect(u1.cardTitle).toBe(cardA.title);
+    expect(a1.cardId).toBe(cardA.id);
+    expect(a1.cardTitle).toBe(cardA.title);
+
+    store.appendChatMessage(pluginScopeId, {
+      role: 'user',
+      content: '切到卡片 B，这两张卡怎么配合？',
+      cardId: cardB.id,
+      cardTitle: cardB.title,
+    });
+
+    const pluginHistory = store.getChatHistory(pluginScopeId);
+    expect(pluginHistory.length).toBe(3);
+    expect(pluginHistory[0].cardId).toBe(cardA.id);
+    expect(pluginHistory[0].cardTitle).toBe(cardA.title);
+    expect(pluginHistory[2].cardId).toBe(cardB.id);
+    expect(pluginHistory[2].cardTitle).toBe(cardB.title);
+
+    // replaceChatHistory preserves cardId & cardTitle
+    const replaced = store.replaceChatHistory(pluginScopeId, pluginHistory);
+    expect(replaced[0].cardId).toBe(cardA.id);
+    expect(replaced[2].cardTitle).toBe(cardB.title);
+
+    // 2. Seed Card A (older timestamp) and Card B (newer timestamp) sessions via legacy chat files
+    // so deterministic ordering by newest updatedAt descending is tested cleanly
+    fs.writeFileSync(
+      path.join(tmpDir, 'chats', `${cardA.id}.json`),
+      JSON.stringify([
+        {
+          id: 'msg-a-old',
+          role: 'user',
+          content: '卡片 A 的旧问题',
+          timestamp: '2026-12-20T10:00:00.000Z',
+        },
+      ]),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'chats', `${cardB.id}.json`),
+      JSON.stringify([
+        {
+          id: 'msg-b-new',
+          role: 'user',
+          content: '卡片 B 的最新问题',
+          timestamp: '2026-12-27T11:30:00.000Z',
+        },
+      ]),
+      'utf8',
+    );
+    // Also backdate pluginScopeId's session file to prove the plugin group STILL comes first
+    const pluginSessionsPath = path.join(tmpDir, 'chat-sessions', `${pluginScopeId}.json`);
+    const rawPluginBundle = JSON.parse(fs.readFileSync(pluginSessionsPath, 'utf8'));
+    rawPluginBundle.sessions[0].updatedAt = '2026-12-19T08:00:00.000Z';
+    fs.writeFileSync(pluginSessionsPath, JSON.stringify(rawPluginBundle), 'utf8');
+
+    const grouped = store.listPluginChatSessions(plugin.id)!;
+    expect(grouped.pluginId).toBe(plugin.id);
+    expect(grouped.pluginScopeId).toBe(pluginScopeId);
+    expect(grouped.groups.length).toBe(3);
+
+    // Plugin group MUST be first even when older than card sessions
+    expect(grouped.groups[0].scopeKind).toBe('plugin');
+    expect(grouped.groups[0].scopeId).toBe(pluginScopeId);
+    expect(grouped.groups[0].cardId).toBeUndefined();
+    expect(grouped.groups[0].label).toBe(plugin.name);
+    expect(grouped.groups[0].sessions.length).toBe(1);
+
+    // Card groups sorted by newest updatedAt descending (Card B before Card A; empty Card C excluded)
+    expect(grouped.groups[1].scopeKind).toBe('card');
+    expect(grouped.groups[1].scopeId).toBe(cardB.id);
+    expect(grouped.groups[1].cardId).toBe(cardB.id);
+    expect(grouped.groups[1].label).toBe(cardB.title);
+
+    expect(grouped.groups[2].scopeKind).toBe('card');
+    expect(grouped.groups[2].scopeId).toBe(cardA.id);
+    expect(grouped.groups[2].cardId).toBe(cardA.id);
+    expect(grouped.groups[2].label).toBe(cardA.title);
+
+    // 3. applySyncPush preserves cardId & cardTitle on incoming chat messages
+    const pushRes = store.applySyncPush({
+      clientId: 'tablet-1',
+      chatsByCard: {
+        [pluginScopeId]: [
+          {
+            id: 'msg-sync-cross-1',
+            role: 'user',
+            content: '平板端继续追问卡片 B',
+            timestamp: '2026-12-27T12:00:00.000Z',
+            cardId: cardB.id,
+            cardTitle: cardB.title,
+          },
+        ],
+      },
+    });
+    expect(pushRes.applied.chats).toBe(1);
+    const syncedHistory = store.getChatHistory(pluginScopeId);
+    const syncedMsg = syncedHistory.find((m) => m.id === 'msg-sync-cross-1');
+    expect(syncedMsg?.cardId).toBe(cardB.id);
+    expect(syncedMsg?.cardTitle).toBe(cardB.title);
+
+    // 4. deletePlugin removes plugin dir + plugin-${id} & card chat-sessions/chats files cleanly
+    const pluginChatFile = path.join(tmpDir, 'chats', `${pluginScopeId}.json`);
+    const cardASessionsFile = path.join(tmpDir, 'chat-sessions', `${cardA.id}.json`);
+    const cardAChatFile = path.join(tmpDir, 'chats', `${cardA.id}.json`);
+    expect(fs.existsSync(pluginSessionsPath)).toBe(true);
+    expect(fs.existsSync(pluginChatFile)).toBe(true);
+    expect(fs.existsSync(cardASessionsFile)).toBe(true);
+    expect(fs.existsSync(cardAChatFile)).toBe(true);
+
+    expect(store.deletePlugin(plugin.id)).toBe(true);
+    expect(store.deletePlugin(plugin.id)).toBe(false);
+    expect(store.getPlugin(plugin.id)).toBeNull();
+    expect(store.listPluginChatSessions(plugin.id)).toBeNull();
+    expect(fs.existsSync(pluginSessionsPath)).toBe(false);
+    expect(fs.existsSync(pluginChatFile)).toBe(false);
+    expect(fs.existsSync(cardASessionsFile)).toBe(false);
+    expect(fs.existsSync(cardAChatFile)).toBe(false);
+  });
 });

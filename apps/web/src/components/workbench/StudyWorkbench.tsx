@@ -23,7 +23,7 @@ import {
   MessageSquare,
   PanelRightOpen,
 } from 'lucide-react';
-import { useOSStore } from '../../store/useOSStore';
+import { getPluginChatScopeId, useOSStore } from '../../store/useOSStore';
 import { PluginIcon } from '../icons/PluginIcons';
 import { AgentPane } from './AgentPane';
 import {
@@ -180,8 +180,17 @@ function DroppableAgentPane({
   );
 }
 
-function MobileStreamingDot({ cardId }: { cardId: string }) {
-  const isStreaming = useOSStore((s) => s.streamingCardId === cardId);
+function MobileStreamingDot({
+  cardId,
+  pluginId,
+}: {
+  cardId: string;
+  pluginId: string;
+}) {
+  const pluginScopeId = getPluginChatScopeId(pluginId);
+  const isStreaming = useOSStore(
+    (s) => s.streamingCardId === cardId || s.streamingCardId === pluginScopeId
+  );
   if (!isStreaming) return null;
   return (
     <span
@@ -830,7 +839,12 @@ function StudyWorkbenchImpl() {
             >
               <span className="inline-flex items-center gap-1">
                 <MessageSquare className="w-4 h-4 shrink-0" />
-                {activeCard && <MobileStreamingDot cardId={activeCard.id} />}
+                {activeCard && (
+                  <MobileStreamingDot
+                    cardId={activeCard.id}
+                    pluginId={activePlugin.id}
+                  />
+                )}
               </span>
               <span className="truncate leading-none">
                 {t('workbench.mobileAgent')}

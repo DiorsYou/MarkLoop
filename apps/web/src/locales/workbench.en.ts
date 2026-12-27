@@ -51,6 +51,16 @@ export const workbenchEn: WorkbenchMessages = {
   'knowledge.fsrsLabel': 'Spaced Review (FSRS):',
   'knowledge.dropTitle': 'Drop to open this card',
   'knowledge.dropHint': 'Release on the study canvas to start reading',
+  'knowledge.headerSplitterAria':
+    'Drag up or down to resize header; double-click to collapse or expand',
+  'knowledge.headerSplitterTitle':
+    'Drag up/down to resize header · Double-click to collapse/expand',
+  'knowledge.headerCollapse': 'Collapse',
+  'knowledge.headerExpand': 'Expand',
+  'knowledge.headerCollapseTitle':
+    'Collapse header to reclaim reading & interactive space',
+  'knowledge.headerExpandTitle':
+    'Expand full card header (summary & spaced review)',
 
   // Markdown surface (MarkdownCardSurface.tsx)
   'markdown.pen.yellow': 'Yellow',
@@ -93,6 +103,7 @@ export const workbenchEn: WorkbenchMessages = {
   'sandbox.enterFullscreen': 'Fullscreen',
   'sandbox.runningFullscreen': 'Running "{title}" in Fullscreen Focus mode',
   'sandbox.returnWorkbench': 'Return to Workbench',
+  'sandbox.telemetryToggleTitle': 'Show or hide live widget state details',
 
   // Study workbench shell (StudyWorkbench.tsx)
   'workbench.replying': 'Replying',
@@ -815,6 +826,33 @@ The final piece is the Permission Gate: before an Agent modifies your workspace 
   'agent.session.startedNewNotice': 'Started a fresh chat session',
   'agent.session.resumedNotice': 'Resumed session: "{title}"',
   'agent.session.todayTime': 'Today {time}',
+  'agent.scope.cardBtn': 'Card',
+  'agent.scope.cardTitle':
+    'Card mode: each card keeps its own independent chat history',
+  'agent.scope.pluginBtn': 'Library',
+  'agent.scope.pluginTitle':
+    'Library mode: keep one continuous chat thread as you switch across cards',
+  'agent.scope.cardHint': 'Scoped to this card',
+  'agent.scope.pluginHint': 'Continuous across cards',
+  'agent.scope.pluginGroupLabel': 'Cross-Card Library Thread',
+  'agent.scope.jumpCardTitle':
+    'Jump to "{title}" on the study canvas (stays in library chat)',
+  'agent.scope.currentCardTitle': 'Asked on card: "{title}"',
+  'agent.scope.welcomePluginBanner':
+    'Library mode active: your conversation continues seamlessly across cards in "{plugin}".',
+  'agent.session.tabCurrent': 'Current',
+  'agent.session.tabLibrary': 'All by Card',
+  'agent.session.libraryEmpty':
+    'No saved chat sessions in this library yet. Conversations are grouped by card automatically.',
+  'agent.session.libraryLoading': 'Loading library chat history…',
+  'agent.session.quoteBtn': 'Quote',
+  'agent.session.quoteTitle':
+    'Insert a quoted reference to this session into the composer',
+  'agent.session.quoteSnippet':
+    '> [Quoted from "{label}" session "{title}"]\n> {preview}\n\n',
+  'agent.session.quoteSnippetNoPreview':
+    '> [Quoted from "{label}" session "{title}"]\n\n',
+  'agent.session.jumpTitle': 'Switch to this card/thread and resume the session',
 
   // PDF reader surface (PdfReaderSurface.tsx) & PDF entries
   'pdf.loading': 'Loading local PDF…',

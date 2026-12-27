@@ -20,6 +20,7 @@ import type {
   LearningSkillDefinition,
   OSCommandRequest,
   PendingToolProposal,
+  PluginChatSessionGroup,
   PublicSettings,
   StickyNote,
   StudyPlanItem,
@@ -45,6 +46,72 @@ import {
 
 type ThemeMode = 'sketch-light' | 'chalk-dark';
 type SettingsTab = 'api' | 'mobile' | 'tools';
+export type ChatScopeMode = 'card' | 'plugin';
+
+const CHAT_SCOPE_MODE_STORAGE_KEY = 'markloop-chat-scope-mode';
+
+export function getPluginChatScopeId(pluginId: string): string {
+  return `plugin-${pluginId}`;
+}
+
+function readStoredChatScopeModes(): Record<string, ChatScopeMode> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(CHAT_SCOPE_MODE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, ChatScopeMode> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (v === 'card' || v === 'plugin') {
+        out[k] = v;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function persistChatScopeModes(modes: Record<string, ChatScopeMode>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(CHAT_SCOPE_MODE_STORAGE_KEY, JSON.stringify(modes));
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+function resolveActiveChatScopeId(state: {
+  activePluginId: string | null;
+  activeCardId: string | null;
+  chatScopeModeByPlugin: Record<string, ChatScopeMode>;
+}): string | null {
+  if (!state.activePluginId) return state.activeCardId;
+  const mode = state.chatScopeModeByPlugin[state.activePluginId] ?? 'card';
+  if (mode === 'plugin') return getPluginChatScopeId(state.activePluginId);
+  return state.activeCardId;
+}
+
+function resolveOwnerPluginIdForScope(
+  state: {
+    activePluginId: string | null;
+    plugins: KnowledgePluginWithCards[];
+  },
+  scopeId: string,
+): string | null {
+  if (!scopeId || scopeId === OS_HOME_CHAT_SCOPE) return null;
+  if (scopeId.startsWith('plugin-')) {
+    const pid = scopeId.slice('plugin-'.length);
+    return pid || null;
+  }
+  for (const plugin of state.plugins) {
+    if (plugin.cards.some((c) => c.id === scopeId)) {
+      return plugin.id;
+    }
+  }
+  return state.activePluginId;
+}
 
 export interface FocusTimerState {
   label: string;
@@ -56,6 +123,7 @@ export interface FocusTimerState {
 export interface SendAgentMessageOpts {
   message: string;
   mode: AgentChatRequest['mode'];
+  chatScopeId?: string;
   compareCardId?: string;
   frameDataUrl?: string;
   videoTimestampSec?: number;
@@ -722,6 +790,8 @@ export interface OSStoreState {
   compareCardId: string | null;
   chatsByCard: Record<string, ChatMessage[]>;
   chatSessionsByScope: Record<string, ChatSessionSummary[]>;
+  chatScopeModeByPlugin: Record<string, ChatScopeMode>;
+  pluginChatGroupsByPlugin: Record<string, PluginChatSessionGroup[]>;
   streamingCardId: string | null;
   streamingText: string;
   streamingReasoning: string;
@@ -846,6 +916,15 @@ export interface OSStoreState {
   removeCustomTool: (id: string) => Promise<void>;
   clearCardChat: (cardId: string) => Promise<void>;
   loadChatSessions: (scopeId: string) => Promise<ChatSessionSummary[]>;
+  loadPluginChatSessions: (pluginId: string) => Promise<PluginChatSessionGroup[]>;
+  setPluginChatScopeMode: (pluginId: string, mode: ChatScopeMode) => Promise<void>;
+  jumpToChatSession: (
+    pluginId: string,
+    scopeId: string,
+    sessionId: string,
+    scopeKind: 'plugin' | 'card',
+    cardId?: string,
+  ) => Promise<void>;
   startNewSession: (scopeId: string, title?: string) => Promise<void>;
   resumeSession: (scopeId: string, sessionId: string) => Promise<void>;
   renameSession: (scopeId: string, sessionId: string, title: string) => Promise<void>;
@@ -867,6 +946,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   compareCardId: null,
   chatsByCard: {},
   chatSessionsByScope: {},
+  chatScopeModeByPlugin: readStoredChatScopeModes(),
+  pluginChatGroupsByPlugin: {},
   streamingCardId: null,
   streamingText: '',
   streamingReasoning: '',
@@ -1229,14 +1310,20 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       compareCardId: null,
     });
 
-    if (targetCardId) {
-      void get().loadChatSessions(targetCardId);
+    const mode = get().chatScopeModeByPlugin[pluginId] ?? 'card';
+    const activeScopeId =
+      mode === 'plugin' ? getPluginChatScopeId(pluginId) : targetCardId;
+
+    void get().loadPluginChatSessions(pluginId);
+
+    if (activeScopeId) {
+      void get().loadChatSessions(activeScopeId);
       try {
-        const history = await api.fetchChatHistory(targetCardId);
+        const history = await api.fetchChatHistory(activeScopeId);
         set((state) => ({
           chatsByCard: {
             ...state.chatsByCard,
-            [targetCardId]: history,
+            [activeScopeId]: history,
           },
         }));
       } catch {
@@ -1250,6 +1337,32 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       activeCardId: cardId,
       compareCardId: state.compareCardId === cardId ? null : state.compareCardId,
     }));
+
+    const stateAfter = get();
+    const pluginId = stateAfter.activePluginId;
+    const mode = pluginId ? (stateAfter.chatScopeModeByPlugin[pluginId] ?? 'card') : 'card';
+
+    if (mode === 'plugin' && pluginId) {
+      const pluginScopeId = getPluginChatScopeId(pluginId);
+      if (
+        !(pluginScopeId in stateAfter.chatsByCard) &&
+        stateAfter.streamingCardId !== pluginScopeId
+      ) {
+        void get().loadChatSessions(pluginScopeId);
+        try {
+          const history = await api.fetchChatHistory(pluginScopeId);
+          set((state) => ({
+            chatsByCard: {
+              ...state.chatsByCard,
+              [pluginScopeId]: history,
+            },
+          }));
+        } catch {
+          // Keep existing local history if fetch fails
+        }
+      }
+      return;
+    }
 
     void get().loadChatSessions(cardId);
     try {
@@ -1679,15 +1792,15 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
 
   enqueueAgentMessage: (opts, cardIdOverride) => {
     const state = get();
-    const targetCardId = cardIdOverride ?? state.activeCardId;
-    if (!targetCardId) return;
+    const targetScopeId = cardIdOverride ?? resolveActiveChatScopeId(state);
+    if (!targetScopeId) return;
     if (state.streamingCardId === null) {
       void state.sendAgentMessage(opts);
       return;
     }
     set({
       queuedAgentMessage: {
-        cardId: targetCardId,
+        cardId: targetScopeId,
         opts,
       },
     });
@@ -1735,6 +1848,11 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           },
         }));
       }
+      void get().loadChatSessions(cardId);
+      const ownerPluginId = resolveOwnerPluginIdForScope(get(), cardId);
+      if (ownerPluginId) {
+        void get().loadPluginChatSessions(ownerPluginId);
+      }
     } catch (err) {
       set({
         error:
@@ -1769,6 +1887,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           [cardId]: res.messages,
         },
       }));
+      void get().loadChatSessions(cardId);
+      void get().loadPluginChatSessions(pluginId);
       return {
         beforeTokens: res.beforeTokens,
         afterTokens: res.afterTokens,
@@ -1797,8 +1917,15 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     const cardId = state.activeCardId;
     if (!pluginId || !cardId) return;
 
+    const scopeMode = state.chatScopeModeByPlugin[pluginId] ?? 'card';
+    const activeScopeId =
+      opts.chatScopeId?.trim() ||
+      (scopeMode === 'plugin' ? getPluginChatScopeId(pluginId) : cardId);
+    const isCrossCardScope = activeScopeId !== cardId;
+
     const effectiveCompareId = opts.compareCardId ?? state.compareCardId ?? undefined;
     const activePlugin = state.plugins.find((p) => p.id === pluginId);
+    const activeCard = activePlugin?.cards.find((c) => c.id === cardId);
     const comparedCard = effectiveCompareId
       ? activePlugin?.cards.find((c) => c.id === effectiveCompareId)
       : undefined;
@@ -1809,6 +1936,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       content: opts.message,
       timestamp: new Date().toISOString(),
       comparedCardTitle: comparedCard?.title,
+      ...(isCrossCardScope ? { cardId, cardTitle: activeCard?.title } : {}),
     };
 
     const controller = new AbortController();
@@ -1819,14 +1947,14 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     set((s) => ({
       error: null,
       compareCardId: effectiveCompareId ?? s.compareCardId,
-      streamingCardId: cardId,
+      streamingCardId: activeScopeId,
       streamingText: '',
       streamingReasoning: '',
       streamingStartedAt: Date.now(),
       activeToolActivities: [],
       chatsByCard: {
         ...s.chatsByCard,
-        [cardId]: [...(s.chatsByCard[cardId] ?? []), optimisticUserMsg],
+        [activeScopeId]: [...(s.chatsByCard[activeScopeId] ?? []), optimisticUserMsg],
       },
     }));
 
@@ -1881,6 +2009,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         {
           pluginId,
           cardId,
+          chatScopeId: activeScopeId,
           message: opts.message,
           mode: opts.mode,
           compareCardId: effectiveCompareId,
@@ -1995,6 +2124,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
                 timestamp: new Date().toISOString(),
                 comparedCardTitle: comparedCard?.title,
                 modelUsed,
+                ...(isCrossCardScope ? { cardId, cardTitle: activeCard?.title } : {}),
               };
               set((s) => ({
                 streamingCardId: null,
@@ -2004,7 +2134,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
                 contextBudget: serverBudget ?? s.contextBudget,
                 chatsByCard: {
                   ...s.chatsByCard,
-                  [cardId]: [...(s.chatsByCard[cardId] ?? []), assistantMsg],
+                  [activeScopeId]: [...(s.chatsByCard[activeScopeId] ?? []), assistantMsg],
                 },
               }));
             } else {
@@ -2028,13 +2158,14 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
               error: err.message,
               chatsByCard: {
                 ...s.chatsByCard,
-                [cardId]: [
-                  ...(s.chatsByCard[cardId] ?? []),
+                [activeScopeId]: [
+                  ...(s.chatsByCard[activeScopeId] ?? []),
                   {
                     id: `local-err-${Date.now()}`,
                     role: 'assistant',
                     content: `⚠️ ${err.message}`,
                     timestamp: new Date().toISOString(),
+                    ...(isCrossCardScope ? { cardId, cardTitle: activeCard?.title } : {}),
                   },
                 ],
               },
@@ -2055,6 +2186,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           content: accumulated,
           timestamp: new Date().toISOString(),
           comparedCardTitle: comparedCard?.title,
+          ...(isCrossCardScope ? { cardId, cardTitle: activeCard?.title } : {}),
         };
         set((s) => ({
           streamingCardId: null,
@@ -2063,7 +2195,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           streamingStartedAt: null,
           chatsByCard: {
             ...s.chatsByCard,
-            [cardId]: [...(s.chatsByCard[cardId] ?? []), fallbackMsg],
+            [activeScopeId]: [...(s.chatsByCard[activeScopeId] ?? []), fallbackMsg],
           },
         }));
       } else if (!gotDone) {
@@ -2078,14 +2210,15 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       // Re-sync authoritative persisted chat history & vault state after stream completes
       try {
         const [persisted] = await Promise.all([
-          api.fetchChatHistory(cardId),
-          get().loadChatSessions(cardId),
+          api.fetchChatHistory(activeScopeId),
+          get().loadChatSessions(activeScopeId),
+          get().loadPluginChatSessions(pluginId),
         ]);
         if (myGen === activeStreamGeneration && persisted.length > 0) {
           set((s) => ({
             chatsByCard: {
               ...s.chatsByCard,
-              [cardId]: persisted,
+              [activeScopeId]: persisted,
             },
           }));
         }
@@ -2104,7 +2237,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         !controller.signal.aborted
       ) {
         const queued = get().queuedAgentMessage;
-        if (queued && queued.cardId === cardId && get().activeCardId === cardId) {
+        const currentScopeId = resolveActiveChatScopeId(get());
+        if (queued && queued.cardId === activeScopeId && currentScopeId === activeScopeId) {
           set({ queuedAgentMessage: null });
           if (activeStreamController === controller) {
             activeStreamController = null;
@@ -2113,7 +2247,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
             if (
               myGen === activeStreamGeneration &&
               get().streamingCardId === null &&
-              get().activeCardId === queued.cardId
+              resolveActiveChatScopeId(get()) === queued.cardId
             ) {
               void get().sendAgentMessage(queued.opts);
             }
@@ -3206,6 +3340,10 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       } else {
         void get().loadChatSessions(cardId);
       }
+      const ownerPluginId = resolveOwnerPluginIdForScope(get(), cardId);
+      if (ownerPluginId) {
+        void get().loadPluginChatSessions(ownerPluginId);
+      }
     } catch (err) {
       set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errClearChat') });
     }
@@ -3224,6 +3362,92 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     } catch {
       return get().chatSessionsByScope[scopeId] ?? [];
     }
+  },
+
+  loadPluginChatSessions: async (pluginId) => {
+    try {
+      const res = await api.fetchPluginChatSessions(pluginId);
+      set((s) => ({
+        pluginChatGroupsByPlugin: {
+          ...s.pluginChatGroupsByPlugin,
+          [pluginId]: res.groups,
+        },
+      }));
+      return res.groups;
+    } catch {
+      return get().pluginChatGroupsByPlugin[pluginId] ?? [];
+    }
+  },
+
+  setPluginChatScopeMode: async (pluginId, mode) => {
+    const nextModes: Record<string, ChatScopeMode> = {
+      ...get().chatScopeModeByPlugin,
+      [pluginId]: mode,
+    };
+    persistChatScopeModes(nextModes);
+    set({ chatScopeModeByPlugin: nextModes });
+
+    const stateAfter = get();
+    const plugin = stateAfter.plugins.find((p) => p.id === pluginId);
+    const activeCardInPlugin =
+      stateAfter.activePluginId === pluginId && stateAfter.activeCardId
+        ? stateAfter.activeCardId
+        : (plugin?.cards[0]?.id ?? null);
+    const targetScopeId =
+      mode === 'plugin' ? getPluginChatScopeId(pluginId) : activeCardInPlugin;
+
+    void get().loadPluginChatSessions(pluginId);
+
+    if (targetScopeId) {
+      void get().loadChatSessions(targetScopeId);
+      if (get().streamingCardId !== targetScopeId) {
+        try {
+          const history = await api.fetchChatHistory(targetScopeId);
+          set((s) => ({
+            chatsByCard: {
+              ...s.chatsByCard,
+              [targetScopeId]: history,
+            },
+          }));
+        } catch {
+          // Keep cached chat history on transient fetch failure
+        }
+      }
+    }
+  },
+
+  jumpToChatSession: async (pluginId, scopeId, sessionId, scopeKind, cardId) => {
+    const nextModes: Record<string, ChatScopeMode> = {
+      ...get().chatScopeModeByPlugin,
+      [pluginId]: scopeKind,
+    };
+    persistChatScopeModes(nextModes);
+
+    set((s) => {
+      const plugin = s.plugins.find((p) => p.id === pluginId);
+      let nextCardId = s.activeCardId;
+      if (scopeKind === 'card') {
+        nextCardId = cardId ?? scopeId;
+      } else if (cardId && plugin?.cards.some((c) => c.id === cardId)) {
+        nextCardId = cardId;
+      } else if (
+        s.activePluginId !== pluginId ||
+        !nextCardId ||
+        (plugin && !plugin.cards.some((c) => c.id === nextCardId))
+      ) {
+        nextCardId = plugin?.cards[0]?.id ?? nextCardId;
+      }
+      return {
+        level: 'plugin',
+        activePluginId: pluginId,
+        activeCardId: nextCardId,
+        compareCardId: s.compareCardId === nextCardId ? null : s.compareCardId,
+        chatScopeModeByPlugin: nextModes,
+      };
+    });
+
+    await get().resumeSession(scopeId, sessionId);
+    void get().loadPluginChatSessions(pluginId);
   },
 
   startNewSession: async (scopeId, title) => {
@@ -3279,6 +3503,10 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
             }
           : {}),
       }));
+      const ownerPluginId = resolveOwnerPluginIdForScope(get(), scopeId);
+      if (ownerPluginId) {
+        void get().loadPluginChatSessions(ownerPluginId);
+      }
     } catch (err) {
       set({
         error:
@@ -3336,6 +3564,10 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
             }
           : {}),
       }));
+      const ownerPluginId = resolveOwnerPluginIdForScope(get(), scopeId);
+      if (ownerPluginId) {
+        void get().loadPluginChatSessions(ownerPluginId);
+      }
     } catch (err) {
       set({
         error:
@@ -3357,6 +3589,10 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           ),
         },
       }));
+      const ownerPluginId = resolveOwnerPluginIdForScope(get(), scopeId);
+      if (ownerPluginId) {
+        void get().loadPluginChatSessions(ownerPluginId);
+      }
     } catch (err) {
       set({
         error:
@@ -3395,6 +3631,10 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
             }
           : {}),
       }));
+      const ownerPluginId = resolveOwnerPluginIdForScope(get(), scopeId);
+      if (ownerPluginId) {
+        void get().loadPluginChatSessions(ownerPluginId);
+      }
     } catch (err) {
       set({
         error:

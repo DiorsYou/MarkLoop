@@ -4013,6 +4013,9 @@ code = compile("1 + 1", "<str>", "eval")
       'tabular-nums',
       'localStorage',
       'LearningBridge',
+      'askAI',
+      'copyText',
+      'getSelection',
     ]) {
       expect(MARKLOOP_INTERACTIVE_LAB_SPEC).toContain(token);
       expect(MARKLOOP_INTERACTIVE_LAB_SPEC_EN).toContain(token);
@@ -4085,6 +4088,8 @@ code = compile("1 + 1", "<str>", "eval")
       expect(toolDef.description).toContain('#FAF6EC');
       expect(toolDef.description).toContain('#1E1D1B');
       expect(toolDef.description).toContain('LearningBridge');
+      expect(toolDef.description).toContain('askAI');
+      expect(toolDef.description).toContain('copyText');
     }
 
     const createCardShape = (createCardTool!.parameters as z.ZodObject<Record<string, z.ZodTypeAny>>).shape;
@@ -4243,5 +4248,191 @@ code = compile("1 + 1", "<str>", "eval")
     expect(offlineOs.offlineMode).toBe(true);
     expect(offlineOs.message.content).not.toMatch(/OpenCode|oc_api/i);
     expect(offlineOs.message.content).toContain('API & 手机扫码');
+  });
+
+  it('supports cross-card plugin-<id> continuous chat scope, card-grouped /api/plugins/:id/chat-sessions, cross-card context prefixing, and compact/rewind on plugin scope', async () => {
+    const app = createApp(store);
+    const plugin = store.listPlugins()[0];
+    expect(plugin.cards.length).toBeGreaterThanOrEqual(2);
+    const cardA = plugin.cards[0];
+    const cardB = plugin.cards[1];
+    const pluginScopeId = `plugin-${plugin.id}`;
+
+    // 1. Unknown plugin returns 404 on GET /api/plugins/:pluginId/chat-sessions
+    const missingPluginRes = await app.request('/api/plugins/plugin-does-not-exist/chat-sessions');
+    expect(missingPluginRes.status).toBe(404);
+
+    // 2. Reject invalid chatScopeId (cross-plugin or traversal) with 400 on HTTP & throw in runAgentLoop
+    const badScopeRes = await app.request('/api/agent/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pluginId: plugin.id,
+        cardId: cardA.id,
+        chatScopeId: 'plugin-other-evil',
+        message: '不应该写入其他插件',
+      }),
+    });
+    expect(badScopeRes.status).toBe(400);
+
+    await expect(
+      runAgentLoop(store, {
+        pluginId: plugin.id,
+        cardId: cardA.id,
+        chatScopeId: '../escape',
+        message: '非法路径',
+        mode: 'explain',
+      }),
+    ).rejects.toThrow(/Invalid chatScopeId/);
+
+    // 3. Turn 1 on Card A inside plugin-<id> scope attaches cardId & cardTitle on user + assistant messages
+    const turnARes = await app.request('/api/agent/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pluginId: plugin.id,
+        cardId: cardA.id,
+        chatScopeId: pluginScopeId,
+        message: '在第一张卡里聊聊核心预算机制',
+        mode: 'explain',
+      }),
+    });
+    expect(turnARes.status).toBe(200);
+    const turnAEvents = parseSseEvents(await turnARes.text());
+    const turnAStart = turnAEvents.find(
+      (e) => e.event === 'trace' && (e.data as { type?: string }).type === 'loop_start',
+    );
+    expect((turnAStart?.data as { detail?: { chatScopeId?: string } })?.detail?.chatScopeId).toBe(
+      pluginScopeId,
+    );
+
+    // 4. Turn 2 on Card B inside the SAME plugin-<id> scope carries continuity across cards!
+    const turnBRes = await runAgentLoop(store, {
+      pluginId: plugin.id,
+      cardId: cardB.id,
+      chatScopeId: pluginScopeId,
+      message: '结合刚才那张卡，对比现在这张卡的前缀稳定规则',
+      mode: 'explain',
+    });
+    expect(turnBRes.message.cardId).toBe(cardB.id);
+    expect(turnBRes.message.cardTitle).toBe(cardB.title);
+
+    const pluginHistory = store.getChatHistory(pluginScopeId);
+    expect(pluginHistory).toHaveLength(4);
+    expect(pluginHistory[0]).toMatchObject({
+      role: 'user',
+      cardId: cardA.id,
+      cardTitle: cardA.title,
+    });
+    expect(pluginHistory[1]).toMatchObject({
+      role: 'assistant',
+      cardId: cardA.id,
+      cardTitle: cardA.title,
+    });
+    expect(pluginHistory[2]).toMatchObject({
+      role: 'user',
+      cardId: cardB.id,
+      cardTitle: cardB.title,
+    });
+    expect(pluginHistory[3]).toMatchObject({
+      role: 'assistant',
+      cardId: cardB.id,
+      cardTitle: cardB.title,
+    });
+    // Per-card scope for Card A & Card B stays cleanly untouched by plugin-<id> turns
+    expect(store.getChatHistory(cardA.id)).toHaveLength(0);
+    expect(store.getChatHistory(cardB.id)).toHaveLength(0);
+
+    // 5. ContextEngine prefixes cross-card prior user turns with `[卡片: <Card A title>] ` while preserving stable systemPrefix
+    const engine = new ContextEngine();
+    const builtOnCardB = await engine.buildContext({
+      settings: store.getSettings(),
+      plugin,
+      card: cardB,
+      history: pluginHistory,
+      userMessage: '继续追问两者关系',
+      mode: 'explain',
+      allowRemoteCompaction: false,
+    });
+    expect(builtOnCardB.systemPrefix).toBe(buildStableSystemPrefix(plugin));
+    const userTurnsInPrompt = builtOnCardB.messages
+      .filter((m) => m.role === 'user' && typeof m.content === 'string')
+      .map((m) => m.content as string);
+    expect(userTurnsInPrompt.some((c) => c.startsWith(`[卡片: ${cardA.title}] 在第一张卡里聊聊核心预算机制`))).toBe(true);
+    // Same-card prior user turn (Card B while on Card B) is NOT redundantly prefixed
+    expect(userTurnsInPrompt.some((c) => c === '结合刚才那张卡，对比现在这张卡的前缀稳定规则')).toBe(true);
+
+    // 6. Seed a card-scoped chat on Card A and verify GET /api/plugins/:pluginId/chat-sessions groups plugin first + card groups
+    store.appendChatMessage(cardA.id, { role: 'user', content: '单卡问答：A 的边界条件？' });
+    store.appendChatMessage(cardA.id, { role: 'assistant', content: '注意阈值设置。' });
+
+    const groupedRes = await app.request(`/api/plugins/${plugin.id}/chat-sessions`);
+    expect(groupedRes.status).toBe(200);
+    const grouped = (await groupedRes.json()) as {
+      pluginId: string;
+      pluginScopeId: string;
+      groups: Array<{
+        scopeId: string;
+        scopeKind: 'plugin' | 'card';
+        cardId?: string;
+        label: string;
+        sessions: ChatSessionSummary[];
+      }>;
+    };
+    expect(grouped.pluginId).toBe(plugin.id);
+    expect(grouped.pluginScopeId).toBe(pluginScopeId);
+    expect(grouped.groups.length).toBe(2);
+    expect(grouped.groups[0].scopeKind).toBe('plugin');
+    expect(grouped.groups[0].scopeId).toBe(pluginScopeId);
+    expect(grouped.groups[0].sessions.length).toBe(1);
+    expect(grouped.groups[1].scopeKind).toBe('card');
+    expect(grouped.groups[1].cardId).toBe(cardA.id);
+
+    // 7. POST /api/chats/plugin-<id>/compact and /rewind work cleanly on plugin scope
+    store.appendChatMessage(pluginScopeId, {
+      role: 'user',
+      content: `再补充一轮关于跨卡上下文长度的详细讨论 ${'z'.repeat(120)}`,
+      cardId: cardB.id,
+      cardTitle: cardB.title,
+    });
+    store.appendChatMessage(pluginScopeId, {
+      role: 'assistant',
+      content: `跨卡串联通过统一作用域保存历史 ${'w'.repeat(120)}`,
+      cardId: cardB.id,
+      cardTitle: cardB.title,
+    });
+    expect(store.getChatHistory(pluginScopeId)).toHaveLength(6);
+
+    const compactPluginRes = await app.request(`/api/chats/${pluginScopeId}/compact`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pluginId: plugin.id, locale: 'zh-CN' }),
+    });
+    expect(compactPluginRes.status).toBe(200);
+    const compactPluginJson = (await compactPluginRes.json()) as {
+      ok: boolean;
+      messages: ChatMessage[];
+      compactedCount: number;
+      afterTokens: number;
+      beforeTokens: number;
+    };
+    expect(compactPluginJson.ok).toBe(true);
+    expect(compactPluginJson.compactedCount).toBe(4);
+    expect(compactPluginJson.messages).toHaveLength(3);
+    expect(compactPluginJson.afterTokens).toBeLessThan(compactPluginJson.beforeTokens);
+
+    const rewindPluginRes = await app.request(`/api/chats/${pluginScopeId}/rewind`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keepCount: 1 }),
+    });
+    expect(rewindPluginRes.status).toBe(200);
+    const rewindPluginJson = (await rewindPluginRes.json()) as {
+      ok: boolean;
+      messages: ChatMessage[];
+    };
+    expect(rewindPluginJson.ok).toBe(true);
+    expect(rewindPluginJson.messages).toHaveLength(1);
+    expect(store.getChatHistory(pluginScopeId)).toHaveLength(1);
   });
 });

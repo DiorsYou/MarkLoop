@@ -7,6 +7,7 @@ import type {
   KnowledgeCard,
   KnowledgePluginWithCards,
   LearningSkillDefinition,
+  PluginChatSessionGroup,
 } from '@learning-os/shared';
 import {
   Activity,
@@ -29,6 +30,7 @@ import {
   Loader2,
   MessageSquarePlus,
   Pencil,
+  Quote,
   RotateCcw,
   Send,
   ShieldAlert,
@@ -43,7 +45,11 @@ import {
   X,
 } from 'lucide-react';
 import { listPluginReferences, type ReferenceFileItem } from '../../lib/api';
-import { useOSStore, type SendAgentMessageOpts } from '../../store/useOSStore';
+import {
+  getPluginChatScopeId,
+  useOSStore,
+  type SendAgentMessageOpts,
+} from '../../store/useOSStore';
 import { SketchMarkdown } from '../common/SketchMarkdown';
 import {
   tWorkbench,
@@ -275,6 +281,8 @@ export function AgentPane({
   const [elapsedSec, setElapsedSec] = useState(0);
   const [thinkingExpanded, setThinkingExpanded] = useState(true);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyTab, setHistoryTab] = useState<'current' | 'library'>('current');
+  const [loadingLibraryGroups, setLoadingLibraryGroups] = useState(false);
   const [historyPos, setHistoryPos] = useState<{
     top: number;
     left: number;
@@ -297,6 +305,8 @@ export function AgentPane({
 
   const chatsByCard = useOSStore((s) => s.chatsByCard);
   const chatSessionsByScope = useOSStore((s) => s.chatSessionsByScope);
+  const chatScopeModeByPlugin = useOSStore((s) => s.chatScopeModeByPlugin);
+  const pluginChatGroupsByPlugin = useOSStore((s) => s.pluginChatGroupsByPlugin);
   const streamingCardId = useOSStore((s) => s.streamingCardId);
   const streamingText = useOSStore((s) => s.streamingText);
   const streamingReasoning = useOSStore((s) => s.streamingReasoning);
@@ -319,9 +329,13 @@ export function AgentPane({
   const rewindChat = useOSStore((s) => s.rewindChat);
   const compactChat = useOSStore((s) => s.compactChat);
   const loadChatSessions = useOSStore((s) => s.loadChatSessions);
+  const loadPluginChatSessions = useOSStore((s) => s.loadPluginChatSessions);
+  const setPluginChatScopeMode = useOSStore((s) => s.setPluginChatScopeMode);
+  const jumpToChatSession = useOSStore((s) => s.jumpToChatSession);
   const startNewSession = useOSStore((s) => s.startNewSession);
   const resumeSession = useOSStore((s) => s.resumeSession);
   const deleteSession = useOSStore((s) => s.deleteSession);
+  const selectCard = useOSStore((s) => s.selectCard);
   const addCard = useOSStore((s) => s.addCard);
   const addSticky = useOSStore((s) => s.addSticky);
   const approveToolProposal = useOSStore((s) => s.approveToolProposal);
@@ -329,12 +343,27 @@ export function AgentPane({
   const setCompareCard = useOSStore((s) => s.setCompareCard);
   const setXrayOpen = useOSStore((s) => s.setXrayOpen);
 
-  const messages = chatsByCard[activeCard.id] ?? [];
-  const sessions: ChatSessionSummary[] = chatSessionsByScope[activeCard.id] ?? [];
-  const isStreamingHere = streamingCardId === activeCard.id;
+  const chatScopeMode = chatScopeModeByPlugin[plugin.id] ?? 'card';
+  const pluginScopeId = getPluginChatScopeId(plugin.id);
+  const activeScopeId =
+    chatScopeMode === 'plugin' ? pluginScopeId : activeCard.id;
+
+  const messages = chatsByCard[activeScopeId] ?? [];
+  const sessions: ChatSessionSummary[] = chatSessionsByScope[activeScopeId] ?? [];
+  const pluginChatGroups: PluginChatSessionGroup[] =
+    pluginChatGroupsByPlugin[plugin.id] ?? [];
+  const totalLibrarySessions = useMemo(
+    () => pluginChatGroups.reduce((sum, g) => sum + g.sessions.length, 0),
+    [pluginChatGroups]
+  );
+  const cardTitleById = useMemo(
+    () => new Map(plugin.cards.map((c) => [c.id, c.title])),
+    [plugin.cards]
+  );
+  const isStreamingHere = streamingCardId === activeScopeId;
   const hasTelemetry = Boolean(widgetTelemetry[activeCard.id]);
   const queuedForThisCard =
-    queuedAgentMessage && queuedAgentMessage.cardId === activeCard.id
+    queuedAgentMessage && queuedAgentMessage.cardId === activeScopeId
       ? queuedAgentMessage
       : null;
 
@@ -383,7 +412,7 @@ export function AgentPane({
     setCompacting(true);
     showStatusNotice(t('agent.compactingNotice'), 0);
     try {
-      const res = await compactChat(plugin.id, activeCard.id);
+      const res = await compactChat(plugin.id, activeScopeId);
       if (!res) {
         showStatusNotice(t('agent.compactFailedNotice'));
         return;
@@ -409,7 +438,7 @@ export function AgentPane({
 
   const updateHistoryPopoverPosition = useCallback(() => {
     if (typeof window === 'undefined') return;
-    const width = Math.min(320, window.innerWidth - 24);
+    const width = Math.min(350, window.innerWidth - 24);
     const trigger = historyTriggerRef.current;
     if (trigger && trigger.getClientRects().length > 0) {
       const rect = trigger.getBoundingClientRect();
@@ -418,7 +447,7 @@ export function AgentPane({
         Math.min(rect.right - width, window.innerWidth - width - 12)
       );
       const spaceBelow = window.innerHeight - rect.bottom;
-      const placeAbove = spaceBelow < 220 && rect.top > spaceBelow;
+      const placeAbove = spaceBelow < 260 && rect.top > spaceBelow;
       const top = placeAbove
         ? Math.max(12, rect.top - 6)
         : Math.min(window.innerHeight - 12, rect.bottom + 6);
@@ -433,17 +462,37 @@ export function AgentPane({
     setHistoryPos({ top, left, width, placeAbove: false });
   }, []);
 
+  const refreshLibraryGroups = useCallback(async () => {
+    setLoadingLibraryGroups(true);
+    try {
+      await loadPluginChatSessions(plugin.id);
+    } finally {
+      setLoadingLibraryGroups(false);
+    }
+  }, [loadPluginChatSessions, plugin.id]);
+
   const openHistoryPopover = useCallback(() => {
     updateHistoryPopoverPosition();
     setHistoryOpen(true);
-    void loadChatSessions(activeCard.id);
-  }, [activeCard.id, loadChatSessions, updateHistoryPopoverPosition]);
+    void loadChatSessions(activeScopeId);
+    void refreshLibraryGroups();
+  }, [
+    activeScopeId,
+    loadChatSessions,
+    refreshLibraryGroups,
+    updateHistoryPopoverPosition,
+  ]);
 
-  // Load card chat sessions cleanly on card switch
+  // Load active scope sessions on scope/card switch
   useEffect(() => {
     setHistoryOpen(false);
-    void loadChatSessions(activeCard.id);
-  }, [activeCard.id, loadChatSessions]);
+    void loadChatSessions(activeScopeId);
+  }, [activeScopeId, loadChatSessions]);
+
+  // Preload grouped plugin sessions when entering or switching library
+  useEffect(() => {
+    void loadPluginChatSessions(plugin.id);
+  }, [plugin.id, loadPluginChatSessions]);
 
   // Keep viewport-clamped History popover anchored & dismiss on Escape / outside-click
   useEffect(() => {
@@ -484,7 +533,7 @@ export function AgentPane({
     setMentionedStickyIds([]);
     setManualMenu(null);
     setHistoryOpen(false);
-    await startNewSession(activeCard.id);
+    await startNewSession(activeScopeId);
     if (hadMessages || fromClearCommand) {
       showStatusNotice(t('agent.session.archivedNotice'), 4500);
     } else {
@@ -501,7 +550,7 @@ export function AgentPane({
     }
     setActingSessionId(session.id);
     try {
-      await resumeSession(activeCard.id, session.id);
+      await resumeSession(activeScopeId, session.id);
       setHistoryOpen(false);
       showStatusNotice(
         t('agent.session.resumedNotice', {
@@ -514,14 +563,81 @@ export function AgentPane({
     }
   };
 
-  const handleDeleteSession = async (sessionId: string) => {
-    if (actingSessionId) return;
-    setActingSessionId(sessionId);
+  const handleJumpToGroupSession = async (
+    group: PluginChatSessionGroup,
+    session: ChatSessionSummary
+  ) => {
+    if (isStreamingHere || actingSessionId) return;
+    const isAlreadyActive =
+      group.scopeId === activeScopeId &&
+      session.active &&
+      (group.scopeKind === 'plugin' || group.cardId === activeCard.id);
+    if (isAlreadyActive) {
+      setHistoryOpen(false);
+      return;
+    }
+    setActingSessionId(session.id);
     try {
-      await deleteSession(activeCard.id, sessionId);
+      await jumpToChatSession(
+        plugin.id,
+        group.scopeId,
+        session.id,
+        group.scopeKind,
+        group.cardId
+      );
+      setHistoryOpen(false);
+      showStatusNotice(
+        t('agent.session.resumedNotice', {
+          title: session.title || t('agent.session.untitled'),
+        }),
+        3200
+      );
     } finally {
       setActingSessionId(null);
     }
+  };
+
+  const handleDeleteSession = async (scopeId: string, sessionId: string) => {
+    if (actingSessionId) return;
+    setActingSessionId(sessionId);
+    try {
+      await deleteSession(scopeId, sessionId);
+    } finally {
+      setActingSessionId(null);
+    }
+  };
+
+  const handleQuoteSession = (
+    groupLabel: string,
+    session: ChatSessionSummary
+  ) => {
+    const title = session.title || t('agent.session.untitled');
+    const preview = (session.preview || '').replace(/\r?\n+/g, ' ').trim();
+    const snippet = preview
+      ? t('agent.session.quoteSnippet', {
+          label: groupLabel,
+          title,
+          preview,
+        })
+      : t('agent.session.quoteSnippetNoPreview', {
+          label: groupLabel,
+          title,
+        });
+    setInput((prev) => {
+      const next = prev.trim() ? `${prev.trimEnd()}\n\n${snippet}` : snippet;
+      setCaretPos(next.length);
+      return next;
+    });
+    setHistoryOpen(false);
+    setManualMenu(null);
+    setDismissedTriggerKey(null);
+    window.requestAnimationFrame(() => {
+      const ta = textareaRef.current;
+      if (ta) {
+        ta.focus();
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+      }
+    });
   };
 
   useEffect(() => {
@@ -633,7 +749,7 @@ export function AgentPane({
     if (el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [activeCard.id]);
+  }, [activeScopeId]);
 
   useEffect(() => {
     if (!isNearBottomRef.current) return;
@@ -1008,6 +1124,7 @@ export function AgentPane({
     return {
       message: effectiveMessage,
       mode: effectiveMode,
+      chatScopeId: activeScopeId,
       compareCardId: compareCard?.id,
       frameDataUrl: attachmentToSend?.dataUrl,
       videoTimestampSec: attachmentToSend?.videoTimestampSec,
@@ -1033,7 +1150,7 @@ export function AgentPane({
   const handleQueueMessage = () => {
     const payload = prepareOutgoingPayload();
     if (!payload) return;
-    enqueueAgentMessage(payload, activeCard.id);
+    enqueueAgentMessage(payload, activeScopeId);
     textareaRef.current?.focus();
   };
 
@@ -1041,7 +1158,7 @@ export function AgentPane({
     if (rewinding || isStreamingHere) return;
     setRewinding(true);
     try {
-      await rewindChat(activeCard.id, idx);
+      await rewindChat(activeScopeId, idx);
       setInput(content);
       setCaretPos(content.length);
       setManualMenu(null);
@@ -1062,7 +1179,7 @@ export function AgentPane({
     if (rewinding || isStreamingHere) return;
     setRewinding(true);
     try {
-      await rewindChat(activeCard.id, keepCount);
+      await rewindChat(activeScopeId, keepCount);
     } finally {
       setRewinding(false);
     }
@@ -1146,7 +1263,7 @@ export function AgentPane({
     const promptText = messages[prevUserIdx].content;
     setRewinding(true);
     try {
-      await rewindChat(activeCard.id, prevUserIdx);
+      await rewindChat(activeScopeId, prevUserIdx);
     } finally {
       setRewinding(false);
     }
@@ -1154,6 +1271,7 @@ export function AgentPane({
     void sendAgentMessage({
       message: promptText,
       mode,
+      chatScopeId: activeScopeId,
       compareCardId: compareCard?.id,
       enabledRefNames: pluginReferences.length > 0 ? enabledRefNames : undefined,
       strictGrounding: strictGrounding || undefined,
@@ -1307,7 +1425,7 @@ export function AgentPane({
 
   const renderToolActivityStrip = (live: boolean) => {
     if (activeToolActivities.length === 0) return null;
-    if (!live && toolActivityCardId !== activeCard.id) return null;
+    if (!live && toolActivityCardId !== activeScopeId) return null;
     return (
       <div className="w-full min-w-0">
         <button
@@ -1369,64 +1487,114 @@ export function AgentPane({
       ref={paneRootRef}
       className="flex flex-col h-full min-h-0 min-w-0 max-w-full overflow-x-hidden relative fill-paper"
     >
-      {/* Compact Persona & Live Connection Header */}
+      {/* Compact Persona, Live Connection & Chat Scope Mode Header */}
       {!compactHeader && (
-        <div className="px-2.5 py-2 border-b-2 border-current flex items-center justify-between gap-1.5 bg-[var(--bg-muted)] shrink-0 min-w-0 max-w-full overflow-hidden">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1 min-w-0">
-              <Sparkles className="w-3.5 h-3.5 shrink-0" />
-              <span className="text-xs font-black truncate">{plugin.tutorPersona}</span>
+        <div className="px-2.5 py-2 border-b-2 border-current bg-[var(--bg-muted)] shrink-0 min-w-0 max-w-full overflow-hidden space-y-1.5">
+          <div className="flex items-center justify-between gap-1.5 min-w-0 max-w-full">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1 min-w-0">
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span className="text-xs font-black truncate">{plugin.tutorPersona}</span>
+              </div>
+              <div className="text-[10px] font-bold opacity-70 truncate">
+                {activeModelLabel}
+              </div>
             </div>
-            <div className="text-[10px] font-bold opacity-70 truncate">
-              {activeModelLabel}
+
+            <div className="flex items-center gap-1 shrink-0">
+              {hasTelemetry && (
+                <span
+                  className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full border-[1.5px] border-current fill-mint text-[10px] font-black shrink-0"
+                  title={t('agent.telemetryTitle')}
+                >
+                  <Activity className="w-2.5 h-2.5" />
+                  {t('agent.telemetryBadge')}
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={isStreamingHere}
+                onClick={() => void handleStartNewSession(false)}
+                title={t('agent.session.newTitle')}
+                className="min-h-[38px] lg:min-h-0 px-2 lg:px-1.5 py-1.5 lg:py-1 rounded-lg border border-current/55 fill-paper hover:bg-[var(--fill-mint)] text-[11px] lg:text-[10px] font-black inline-flex items-center gap-0.5 transition-colors cursor-pointer disabled:opacity-45 shrink-0 touch-manipulation"
+              >
+                <MessageSquarePlus className="w-3.5 h-3.5 lg:w-3 lg:h-3 shrink-0" />
+                <span>{t('agent.session.newBtn')}</span>
+              </button>
+              <button
+                ref={historyTriggerRef}
+                type="button"
+                data-testid="agent-history-btn"
+                onClick={() => {
+                  if (historyOpen) {
+                    setHistoryOpen(false);
+                  } else {
+                    openHistoryPopover();
+                  }
+                }}
+                title={t('agent.session.historyTitle')}
+                className={`min-h-[38px] lg:min-h-0 px-2 lg:px-1.5 py-1.5 lg:py-1 rounded-lg border text-[11px] lg:text-[10px] font-black inline-flex items-center gap-0.5 transition-colors cursor-pointer shrink-0 touch-manipulation ${
+                  historyOpen
+                    ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                    : 'border-current/55 fill-paper hover:bg-[var(--fill-cream)]'
+                }`}
+              >
+                <History className="w-3.5 h-3.5 lg:w-3 lg:h-3 shrink-0" />
+                <span>{t('agent.session.historyBtn')}</span>
+                {(sessions.length > 0 || totalLibrarySessions > 0) && (
+                  <span className="px-1 rounded border border-current/45 fill-cream text-[9px] font-mono leading-tight">
+                    {sessions.length > 0 ? sessions.length : totalLibrarySessions}
+                  </span>
+                )}
+              </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
-            {hasTelemetry && (
-              <span
-                className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full border-[1.5px] border-current fill-mint text-[10px] font-black shrink-0"
-                title={t('agent.telemetryTitle')}
+          {/* 2-Pill Chat Scope Switcher: Per-Card vs Continuous Cross-Card Library Thread */}
+          <div
+            data-testid="agent-scope-switcher"
+            className="flex flex-wrap items-center justify-between gap-1.5 min-w-0 max-w-full"
+          >
+            <div
+              role="group"
+              aria-label={t('agent.scope.pluginBtn')}
+              className="inline-flex items-center p-0.5 rounded-lg border-[1.5px] border-current fill-paper gap-0.5 max-w-full shrink-0"
+            >
+              <button
+                type="button"
+                data-testid="agent-scope-card"
+                onClick={() => void setPluginChatScopeMode(plugin.id, 'card')}
+                title={t('agent.scope.cardTitle')}
+                className={`px-2 py-0.5 rounded-md text-[10.5px] font-black inline-flex items-center gap-1 transition-all cursor-pointer touch-manipulation ${
+                  chatScopeMode === 'card'
+                    ? 'border border-current fill-sky shadow-[1px_1px_0_var(--shadow-ink)]'
+                    : 'border border-transparent opacity-70 hover:opacity-100'
+                }`}
               >
-                <Activity className="w-2.5 h-2.5" />
-                {t('agent.telemetryBadge')}
-              </span>
-            )}
-            <button
-              type="button"
-              disabled={isStreamingHere}
-              onClick={() => void handleStartNewSession(false)}
-              title={t('agent.session.newTitle')}
-              className="min-h-[38px] lg:min-h-0 px-2 lg:px-1.5 py-1.5 lg:py-1 rounded-lg border border-current/55 fill-paper hover:bg-[var(--fill-mint)] text-[11px] lg:text-[10px] font-black inline-flex items-center gap-0.5 transition-colors cursor-pointer disabled:opacity-45 shrink-0 touch-manipulation"
-            >
-              <MessageSquarePlus className="w-3.5 h-3.5 lg:w-3 lg:h-3 shrink-0" />
-              <span>{t('agent.session.newBtn')}</span>
-            </button>
-            <button
-              ref={historyTriggerRef}
-              type="button"
-              onClick={() => {
-                if (historyOpen) {
-                  setHistoryOpen(false);
-                } else {
-                  openHistoryPopover();
-                }
-              }}
-              title={t('agent.session.historyTitle')}
-              className={`min-h-[38px] lg:min-h-0 px-2 lg:px-1.5 py-1.5 lg:py-1 rounded-lg border text-[11px] lg:text-[10px] font-black inline-flex items-center gap-0.5 transition-colors cursor-pointer shrink-0 touch-manipulation ${
-                historyOpen
-                  ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                  : 'border-current/55 fill-paper hover:bg-[var(--fill-cream)]'
-              }`}
-            >
-              <History className="w-3.5 h-3.5 lg:w-3 lg:h-3 shrink-0" />
-              <span>{t('agent.session.historyBtn')}</span>
-              {sessions.length > 0 && (
-                <span className="px-1 rounded border border-current/45 fill-cream text-[9px] font-mono leading-tight">
-                  {sessions.length}
-                </span>
-              )}
-            </button>
+                <FileText className="w-2.5 h-2.5 shrink-0" />
+                <span>{t('agent.scope.cardBtn')}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="agent-scope-plugin"
+                onClick={() => void setPluginChatScopeMode(plugin.id, 'plugin')}
+                title={t('agent.scope.pluginTitle')}
+                className={`px-2 py-0.5 rounded-md text-[10.5px] font-black inline-flex items-center gap-1 transition-all cursor-pointer touch-manipulation ${
+                  chatScopeMode === 'plugin'
+                    ? 'border border-current fill-lilac shadow-[1px_1px_0_var(--shadow-ink)]'
+                    : 'border border-transparent opacity-70 hover:opacity-100'
+                }`}
+              >
+                <Link2 className="w-2.5 h-2.5 shrink-0" />
+                <span>{t('agent.scope.pluginBtn')}</span>
+              </button>
+            </div>
+
+            <span className="text-[10px] font-bold opacity-70 truncate min-w-0">
+              {chatScopeMode === 'plugin'
+                ? t('agent.scope.pluginHint')
+                : t('agent.scope.cardHint')}
+            </span>
           </div>
         </div>
       )}
@@ -1487,7 +1655,7 @@ export function AgentPane({
         )}
       </div>
 
-      {/* Viewport-Clamped Multi-Session History / Resume Popover (Zero Edge Clipping) */}
+      {/* Viewport-Clamped Multi-Session History / Resume Popover (2 Tabs: Current vs All by Card) */}
       {historyOpen &&
         historyPos &&
         typeof document !== 'undefined' &&
@@ -1495,6 +1663,8 @@ export function AgentPane({
           <div
             ref={historyPopoverRef}
             role="dialog"
+            data-testid="agent-history-popover"
+            data-no-ai-context="true"
             aria-label={t('agent.session.popoverTitle')}
             style={{
               position: 'fixed',
@@ -1506,9 +1676,9 @@ export function AgentPane({
             className="z-[80] ink-box fill-paper overflow-hidden shadow-[4px_4px_0_var(--shadow-ink)]"
           >
             <div className="px-2.5 py-1.5 border-b-2 border-current fill-cream flex items-center justify-between gap-2">
-              <span className="text-[11px] font-black inline-flex items-center gap-1">
+              <span className="text-[11px] font-black inline-flex items-center gap-1 min-w-0 truncate">
                 <History className="w-3.5 h-3.5 shrink-0" />
-                {t('agent.session.popoverTitle')}
+                <span className="truncate">{t('agent.session.popoverTitle')}</span>
               </span>
               <div className="flex items-center gap-1 shrink-0">
                 <button
@@ -1531,80 +1701,258 @@ export function AgentPane({
               </div>
             </div>
 
-            <div className="p-2 space-y-1.5 max-h-[290px] overflow-y-auto ink-scroll">
-              {sessions.length === 0 ? (
+            {/* 2-Tab Switcher: Current Scope vs Full Library Grouped by Card */}
+            <div className="px-2 py-1.5 border-b border-current/25 bg-[var(--bg-muted)] grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                data-testid="history-tab-current"
+                onClick={() => setHistoryTab('current')}
+                className={`px-2 py-1 rounded-lg border text-[10.5px] font-black inline-flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                  historyTab === 'current'
+                    ? 'border-current fill-sky shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                    : 'border-current/35 fill-paper opacity-75 hover:opacity-100'
+                }`}
+              >
+                <span className="truncate">{t('agent.session.tabCurrent')}</span>
+                <span className="px-1 rounded border border-current/40 fill-paper text-[9px] font-mono leading-tight shrink-0">
+                  {sessions.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-testid="history-tab-library"
+                onClick={() => {
+                  setHistoryTab('library');
+                  void refreshLibraryGroups();
+                }}
+                className={`px-2 py-1 rounded-lg border text-[10.5px] font-black inline-flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                  historyTab === 'library'
+                    ? 'border-current fill-lilac shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                    : 'border-current/35 fill-paper opacity-75 hover:opacity-100'
+                }`}
+              >
+                <span className="truncate">{t('agent.session.tabLibrary')}</span>
+                <span className="px-1 rounded border border-current/40 fill-paper text-[9px] font-mono leading-tight shrink-0">
+                  {totalLibrarySessions}
+                </span>
+              </button>
+            </div>
+
+            <div className="p-2 space-y-1.5 max-h-[310px] overflow-y-auto overflow-x-hidden ink-scroll">
+              {historyTab === 'current' ? (
+                sessions.length === 0 ? (
+                  <div className="py-5 px-2 text-center text-[11px] font-bold opacity-75 leading-relaxed">
+                    {t('agent.session.empty')}
+                  </div>
+                ) : (
+                  sessions.map((sess) => {
+                    const busy = actingSessionId === sess.id;
+                    return (
+                      <div
+                        key={sess.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => void handleResumeSession(sess)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            void handleResumeSession(sess);
+                          }
+                        }}
+                        title={t('agent.session.resumeTitle')}
+                        className={`rounded-xl border-[1.5px] p-2 transition-all cursor-pointer space-y-1 min-w-0 ${
+                          sess.active
+                            ? 'border-current fill-mint shadow-[2px_2px_0_var(--shadow-ink)]'
+                            : 'border-current/60 bg-[var(--bg-muted)] hover:bg-[var(--fill-cream)]'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-1.5 min-w-0">
+                          <div className="min-w-0 flex items-center gap-1 flex-1">
+                            {sess.active && (
+                              <span className="px-1 py-[1px] rounded border border-current fill-paper text-[9px] font-black shrink-0">
+                                {t('agent.session.activeBadge')}
+                              </span>
+                            )}
+                            <span className="text-[11.5px] font-black truncate">
+                              {sess.title || t('agent.session.untitled')}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busy || isStreamingHere}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDeleteSession(activeScopeId, sess.id);
+                            }}
+                            aria-label={t('agent.session.deleteAria')}
+                            title={t('agent.session.deleteAria')}
+                            className="p-0.5 rounded border border-current/40 fill-paper hover:bg-[var(--fill-coral)] cursor-pointer disabled:opacity-45 shrink-0"
+                          >
+                            {busy ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Trash2 className="w-3 h-3" />
+                            )}
+                          </button>
+                        </div>
+
+                        {sess.preview && (
+                          <p className="m-0 text-[10.5px] font-medium opacity-80 line-clamp-2 leading-snug break-words">
+                            {sess.preview}
+                          </p>
+                        )}
+
+                        <div className="flex items-center justify-between gap-2 text-[9.5px] font-bold opacity-70">
+                          <span>
+                            {t('agent.session.msgCount', {
+                              count: sess.messageCount,
+                            })}
+                          </span>
+                          <span>{formatSessionTime(sess.updatedAt, locale)}</span>
+                        </div>
+                      </div>
+                    );
+                  })
+                )
+              ) : loadingLibraryGroups && pluginChatGroups.length === 0 ? (
+                <div className="py-6 px-2 text-center text-[11px] font-bold opacity-75 inline-flex items-center justify-center gap-1.5 w-full">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span>{t('agent.session.libraryLoading')}</span>
+                </div>
+              ) : pluginChatGroups.length === 0 ? (
                 <div className="py-5 px-2 text-center text-[11px] font-bold opacity-75 leading-relaxed">
-                  {t('agent.session.empty')}
+                  {t('agent.session.libraryEmpty')}
                 </div>
               ) : (
-                sessions.map((sess) => {
-                  const busy = actingSessionId === sess.id;
-                  return (
-                    <div
-                      key={sess.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => void handleResumeSession(sess)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          void handleResumeSession(sess);
-                        }
-                      }}
-                      title={t('agent.session.resumeTitle')}
-                      className={`rounded-xl border-[1.5px] p-2 transition-all cursor-pointer space-y-1 ${
-                        sess.active
-                          ? 'border-current fill-mint shadow-[2px_2px_0_var(--shadow-ink)]'
-                          : 'border-current/60 bg-[var(--bg-muted)] hover:bg-[var(--fill-cream)]'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-1.5">
-                        <div className="min-w-0 flex items-center gap-1">
-                          {sess.active && (
-                            <span className="px-1 py-[1px] rounded border border-current fill-paper text-[9px] font-black shrink-0">
-                              {t('agent.session.activeBadge')}
-                            </span>
-                          )}
-                          <span className="text-[11.5px] font-black truncate">
-                            {sess.title || t('agent.session.untitled')}
+                <div className="space-y-2.5 min-w-0">
+                  {pluginChatGroups.map((group) => {
+                    const resolvedGroupLabel =
+                      group.scopeKind === 'plugin'
+                        ? t('agent.scope.pluginGroupLabel')
+                        : (group.cardId && cardTitleById.get(group.cardId)) ||
+                          group.label;
+                    return (
+                      <div
+                        key={group.scopeId}
+                        data-testid={`history-group-${group.scopeKind}`}
+                        className="space-y-1 min-w-0"
+                      >
+                        <div className="flex items-center justify-between gap-1.5 px-1 text-[10px] font-black opacity-85 min-w-0">
+                          <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                            {group.scopeKind === 'plugin' ? (
+                              <Link2 className="w-3 h-3 shrink-0" />
+                            ) : (
+                              <FileText className="w-3 h-3 shrink-0" />
+                            )}
+                            <span className="truncate">{resolvedGroupLabel}</span>
+                          </span>
+                          <span className="px-1 rounded border border-current/35 fill-paper text-[9px] font-mono shrink-0">
+                            {group.sessions.length}
                           </span>
                         </div>
-                        <button
-                          type="button"
-                          disabled={busy || isStreamingHere}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleDeleteSession(sess.id);
-                          }}
-                          aria-label={t('agent.session.deleteAria')}
-                          title={t('agent.session.deleteAria')}
-                          className="p-0.5 rounded border border-current/40 fill-paper hover:bg-[var(--fill-coral)] cursor-pointer disabled:opacity-45 shrink-0"
-                        >
-                          {busy ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <Trash2 className="w-3 h-3" />
-                          )}
-                        </button>
-                      </div>
 
-                      {sess.preview && (
-                        <p className="m-0 text-[10.5px] font-medium opacity-80 line-clamp-2 leading-snug">
-                          {sess.preview}
-                        </p>
-                      )}
+                        <div className="space-y-1 min-w-0">
+                          {group.sessions.map((sess) => {
+                            const busy = actingSessionId === sess.id;
+                            const isCurrentActive =
+                              group.scopeId === activeScopeId && sess.active;
+                            return (
+                              <div
+                                key={`${group.scopeId}:${sess.id}`}
+                                role="button"
+                                tabIndex={0}
+                                onClick={() =>
+                                  void handleJumpToGroupSession(group, sess)
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    void handleJumpToGroupSession(group, sess);
+                                  }
+                                }}
+                                title={t('agent.session.jumpTitle')}
+                                className={`rounded-xl border-[1.5px] p-2 transition-all cursor-pointer space-y-1 min-w-0 ${
+                                  isCurrentActive
+                                    ? 'border-current fill-mint shadow-[2px_2px_0_var(--shadow-ink)]'
+                                    : 'border-current/60 bg-[var(--bg-muted)] hover:bg-[var(--fill-cream)]'
+                                }`}
+                              >
+                                <div className="flex items-start justify-between gap-1.5 min-w-0">
+                                  <div className="min-w-0 flex items-center gap-1 flex-1">
+                                    {isCurrentActive && (
+                                      <span className="px-1 py-[1px] rounded border border-current fill-paper text-[9px] font-black shrink-0">
+                                        {t('agent.session.activeBadge')}
+                                      </span>
+                                    )}
+                                    <span className="text-[11.5px] font-black truncate">
+                                      {sess.title || t('agent.session.untitled')}
+                                    </span>
+                                  </div>
 
-                      <div className="flex items-center justify-between gap-2 text-[9.5px] font-bold opacity-70">
-                        <span>
-                          {t('agent.session.msgCount', {
-                            count: sess.messageCount,
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      data-testid="history-quote-btn"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleQuoteSession(
+                                          resolvedGroupLabel,
+                                          sess
+                                        );
+                                      }}
+                                      title={t('agent.session.quoteTitle')}
+                                      className="px-1.5 py-0.5 rounded border border-current/55 fill-sky hover:bg-[var(--fill-cream)] text-[9.5px] font-black inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+                                    >
+                                      <Quote className="w-2.5 h-2.5 shrink-0" />
+                                      <span>{t('agent.session.quoteBtn')}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busy || isStreamingHere}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleDeleteSession(
+                                          group.scopeId,
+                                          sess.id
+                                        );
+                                      }}
+                                      aria-label={t('agent.session.deleteAria')}
+                                      title={t('agent.session.deleteAria')}
+                                      className="p-0.5 rounded border border-current/40 fill-paper hover:bg-[var(--fill-coral)] cursor-pointer disabled:opacity-45 shrink-0"
+                                    >
+                                      {busy ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <Trash2 className="w-3 h-3" />
+                                      )}
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {sess.preview && (
+                                  <p className="m-0 text-[10.5px] font-medium opacity-80 line-clamp-2 leading-snug break-words">
+                                    {sess.preview}
+                                  </p>
+                                )}
+
+                                <div className="flex items-center justify-between gap-2 text-[9.5px] font-bold opacity-70">
+                                  <span>
+                                    {t('agent.session.msgCount', {
+                                      count: sess.messageCount,
+                                    })}
+                                  </span>
+                                  <span>
+                                    {formatSessionTime(sess.updatedAt, locale)}
+                                  </span>
+                                </div>
+                              </div>
+                            );
                           })}
-                        </span>
-                        <span>{formatSessionTime(sess.updatedAt, locale)}</span>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })
+                    );
+                  })}
+                </div>
               )}
             </div>
           </div>,
@@ -1645,6 +1993,16 @@ export function AgentPane({
       >
         {messages.length === 0 && !isStreamingHere ? (
           <div className="space-y-2.5 min-w-0">
+            {chatScopeMode === 'plugin' && (
+              <div className="rounded-xl border-[1.5px] border-dashed border-current/60 fill-lilac px-2.5 py-1.5 text-[11px] font-black leading-snug flex items-start gap-1.5">
+                <Link2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>
+                  {t('agent.scope.welcomePluginBanner', {
+                    plugin: plugin.name,
+                  })}
+                </span>
+              </div>
+            )}
             <div className="bubble-agent p-2.5 text-xs leading-relaxed break-words">
               <div className="font-black mb-1">
                 {t('agent.welcomeTitle', { persona: plugin.tutorPersona })}
@@ -1685,6 +2043,11 @@ export function AgentPane({
             const isLastMessage = idx === messages.length - 1;
             const hasPrecedingUser =
               !isUser && messages.slice(0, idx).some((m) => m.role === 'user');
+            const showCrossCardPill =
+              chatScopeMode === 'plugin' && isUser && Boolean(msg.cardTitle);
+            const canJumpCard = Boolean(
+              msg.cardId && msg.cardId !== activeCard.id
+            );
             return (
               <div key={msg.id} className="space-y-1.5 w-full min-w-0 group/msg">
                 <div
@@ -1692,13 +2055,52 @@ export function AgentPane({
                     isUser ? 'items-end' : 'items-start'
                   }`}
                 >
-                  {msg.comparedCardTitle && (
-                    <span className="mb-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-current/50 fill-lilac text-[10px] font-black max-w-full">
-                      <Link2 className="w-2.5 h-2.5 shrink-0" />
-                      <span className="truncate">
-                        {t('agent.comparingCard', { title: msg.comparedCardTitle })}
-                      </span>
-                    </span>
+                  {(showCrossCardPill || msg.comparedCardTitle) && (
+                    <div
+                      className={`mb-1 flex flex-wrap items-center gap-1 max-w-full ${
+                        isUser ? 'justify-end' : 'justify-start'
+                      }`}
+                    >
+                      {showCrossCardPill && msg.cardTitle && (
+                        <button
+                          type="button"
+                          data-testid="agent-msg-card-pill"
+                          disabled={!canJumpCard}
+                          onClick={() => {
+                            if (msg.cardId && msg.cardId !== activeCard.id) {
+                              void selectCard(msg.cardId);
+                            }
+                          }}
+                          title={
+                            canJumpCard
+                              ? t('agent.scope.jumpCardTitle', {
+                                  title: msg.cardTitle,
+                                })
+                              : t('agent.scope.currentCardTitle', {
+                                  title: msg.cardTitle,
+                                })
+                          }
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-current/55 text-[10px] font-black max-w-full transition-colors ${
+                            canJumpCard
+                              ? 'fill-sky hover:bg-[var(--fill-cream)] cursor-pointer'
+                              : 'fill-paper opacity-80 cursor-default'
+                          }`}
+                        >
+                          <FileText className="w-2.5 h-2.5 shrink-0" />
+                          <span className="truncate">{msg.cardTitle}</span>
+                        </button>
+                      )}
+                      {msg.comparedCardTitle && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-current/50 fill-lilac text-[10px] font-black max-w-full">
+                          <Link2 className="w-2.5 h-2.5 shrink-0" />
+                          <span className="truncate">
+                            {t('agent.comparingCard', {
+                              title: msg.comparedCardTitle,
+                            })}
+                          </span>
+                        </span>
+                      )}
+                    </div>
                   )}
                   <div
                     className={`max-w-[95%] min-w-0 overflow-hidden break-words ${

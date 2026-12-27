@@ -25,17 +25,17 @@ function normalizeCommand(raw: string): string {
 export const MARKLOOP_INTERACTIVE_LAB_SPEC = [
   'MarkLoop 手账风互动实验卡规范（必须严格遵守）：',
   '- 视觉体系：纸面背景 `#FAF6EC`，卡片表面 `#FFFDF7`，主墨色 `#1E1D1B`，次墨色 `#5A5448`；马卡龙强调色：奶黄 `#FFF6D1`、薄荷 `#D9F5E3`、天蓝 `#D9EEFF`、淡紫 `#E8DDFD`、珊瑚 `#FFDAD6`；边框 `2px solid #1E1D1B`，圆角 `12px–14px`，硬偏移阴影 `3px 3px 0 #1E1D1B`，按钮按下态 `transform: translate(1.5px, 1.5px); box-shadow: 1px 1px 0 #1E1D1B`；数字与指标统一启用 `font-variant-numeric: tabular-nums`。',
-  '- 布局与离线要求：单流响应式布局（绝不制造嵌套滚动条/多层 overflow 滚框），100% 离线自包含单文件 HTML+CSS+JS（禁止加载任何外部 CDN 字体、脚本或样式）。',
+  '- 布局与离线要求：单流响应式布局（绝不制造嵌套滚动条/多层 overflow 滚框），100% 离线自包含单文件 HTML+CSS+JS（禁止加载任何外部 CDN 字体、脚本或样式）；制作可折叠/展开面板时，仅在标题栏绑定切换点击（或在回调开头判断 `if (window.getSelection()?.toString()) return;`），确保学习者可自由划词复制与右键提问。',
   '- 创作自主权：根据学科与主题自由挑选最具启发性的互动形态——不限于滑块，可以是分步模拟器（Step / Play / Reset，如算法/内存/调度推演）、实时 SVG/Canvas 可视化画板（曲线、热力图、注意力/分布图、时延拆解）、互动排障台（定位瓶颈与根因）、代码执行追踪器或互动演练打卡台。',
-  '- Harness 联动：通过 `localStorage` 自动持久化用户进度（宿主已透明桥接），并在关键交互后调用 `window.LearningBridge?.reportState({ ... })` 上报核心状态，方便 AI 导师实时感知你的实验数值。',
+  '- Harness 联动：通过 `localStorage` 自动持久化用户进度（宿主已透明桥接）；在关键交互后调用 `window.LearningBridge?.reportState({ ... })` 上报核心状态，可用 `window.LearningBridge?.askAI("问题", { autoSend?: boolean })` 一键将问题填入或直接发给 AI 导师（如“卡壳了·让导师讲这题”），并用 `window.LearningBridge?.copyText("文本")` 安全复制到剪贴板。',
 ].join('\n');
 
 export const MARKLOOP_INTERACTIVE_LAB_SPEC_EN = [
   'MarkLoop Sketch-Style Interactive Lab Spec (follow strictly):',
   '- Visual tokens: paper canvas `#FAF6EC`, card surface `#FFFDF7`, ink `#1E1D1B`, muted ink `#5A5448`; pastel accents: cream `#FFF6D1`, mint `#D9F5E3`, sky `#D9EEFF`, lilac `#E8DDFD`, coral `#FFDAD6`; `2px solid #1E1D1B` borders, `12px–14px` border-radius, hard offset shadow `3px 3px 0 #1E1D1B`, button press `transform: translate(1.5px, 1.5px); box-shadow: 1px 1px 0 #1E1D1B`, and `font-variant-numeric: tabular-nums` on numbers.',
-  '- Layout & offline contract: clean responsive single-flow layout (zero nested scrollboxes), 100% offline self-contained single-file HTML+CSS+JS with zero external CDN fonts, scripts, or stylesheets.',
+  '- Layout & offline contract: clean responsive single-flow layout (zero nested scrollboxes), 100% offline self-contained single-file HTML+CSS+JS with zero external CDN fonts, scripts, or stylesheets; for expandable/collapsible panels, bind toggle clicks only to the header bar (or return early when `window.getSelection()?.toString()` is non-empty) so learners can freely highlight and right-click text.',
   '- Creative autonomy: choose the most illuminating interactive form for the topic — not limited to sliders: step-by-step simulators (Step / Play / Reset), live SVG/Canvas visual playgrounds (curves, heatmaps, attention/distribution plots, latency breakdowns), interactive fault-diagnosis/debugging labs, code execution tracers, or interactive drills/checklists.',
-  '- Harness bridge: persist learner state via `localStorage` (host-bridged automatically) and call `window.LearningBridge?.reportState({ ... })` on key interactions so the AI Mentor sees live experiments.',
+  '- Harness bridge: persist learner state via `localStorage` (host-bridged automatically); call `window.LearningBridge?.reportState({ ... })` on key interactions so the AI Mentor sees live experiments, `window.LearningBridge?.askAI("prompt", { autoSend?: boolean })` to fill or directly send a question to the AI Mentor in one click, and `window.LearningBridge?.copyText("text")` for safe host-bridged clipboard copying.',
 ].join('\n');
 
 export const BUILTIN_LEARNING_SKILLS: LearningSkillDefinition[] = [

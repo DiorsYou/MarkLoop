@@ -25,6 +25,8 @@ import type {
   NetworkInfoResponse,
   OSCommandRequest,
   PendingToolProposal,
+  PluginChatSessionGroup,
+  PluginChatSessionsResponse,
   PublicMcpServerConfig,
   PublicSettings,
   StickyNote,
@@ -680,6 +682,24 @@ export async function fetchChatSessions(
     activeSessionId:
       typeof data?.activeSessionId === 'string' ? data.activeSessionId : null,
     sessions: unwrapArray<ChatSessionSummary>(data, ['sessions', 'items']),
+  };
+}
+
+export async function fetchPluginChatSessions(
+  pluginId: string,
+): Promise<PluginChatSessionsResponse> {
+  const data = await requestJson<{
+    pluginId?: string;
+    pluginScopeId?: string;
+    groups?: PluginChatSessionGroup[];
+  }>(`/plugins/${encodeURIComponent(pluginId)}/chat-sessions`);
+  return {
+    pluginId: typeof data?.pluginId === 'string' ? data.pluginId : pluginId,
+    pluginScopeId:
+      typeof data?.pluginScopeId === 'string'
+        ? data.pluginScopeId
+        : `plugin-${pluginId}`,
+    groups: unwrapArray<PluginChatSessionGroup>(data, ['groups', 'items']),
   };
 }
 
