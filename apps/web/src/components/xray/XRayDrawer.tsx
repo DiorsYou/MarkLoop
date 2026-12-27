@@ -58,6 +58,7 @@ export function XRayDrawer() {
   const { locale, t } = useOsI18n();
   const xrayOpen = useOSStore((s) => s.xrayOpen);
   const setXrayOpen = useOSStore((s) => s.setXrayOpen);
+  const settings = useOSStore((s) => s.settings);
   const contextBudget = useOSStore((s) => s.contextBudget);
   const traces = useOSStore((s) => s.traces);
 
@@ -73,17 +74,26 @@ export function XRayDrawer() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [xrayOpen, setXrayOpen]);
 
-  const totalBarBase = contextBudget
-    ? Math.max(
-        contextBudget.systemTokens +
-          contextBudget.cardTokens +
-          contextBudget.compareTokens +
-          contextBudget.historyTokens,
-        1,
-      )
-    : 1;
-
-  const pctOf = (n: number) => `${Math.max((n / totalBarBase) * 100, n > 0 ? 4 : 0)}%`;
+  const effectiveMaxTokens = Math.max(
+    1,
+    settings?.maxContextTokens ?? contextBudget?.maxTokens ?? 128_000,
+  );
+  const compactionThresholdPct =
+    typeof settings?.compactionThresholdPct === 'number'
+      ? Math.min(98, Math.max(2, Math.round(settings.compactionThresholdPct)))
+      : 75;
+  const totalUsed = contextBudget
+    ? contextBudget.systemTokens +
+      contextBudget.cardTokens +
+      contextBudget.compareTokens +
+      contextBudget.historyTokens
+    : 0;
+  const liveUsagePct = contextBudget
+    ? Number(Math.min(100, (contextBudget.totalTokens / effectiveMaxTokens) * 100).toFixed(1))
+    : 0;
+  const barDenominator = Math.max(effectiveMaxTokens, totalUsed, 1);
+  const pctOf = (n: number) => `${Math.min(100, (n / barDenominator) * 100)}%`;
+  const thresholdMarkerLeft = Math.min(98, Math.max(2, compactionThresholdPct));
 
   return (
     <AnimatePresence>
@@ -91,6 +101,7 @@ export function XRayDrawer() {
         <>
           <motion.div
             key="xray-backdrop"
+            data-no-ai-context="true"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -100,6 +111,7 @@ export function XRayDrawer() {
           />
           <motion.aside
             key="xray-panel"
+            data-no-ai-context="true"
             initial={{ x: '100%' }}
             animate={{ x: 0 }}
             exit={{ x: '100%' }}
@@ -134,50 +146,74 @@ export function XRayDrawer() {
             <div className="flex-1 min-h-0 flex flex-col gap-3 p-3 overflow-hidden">
               {/* Live Context Budget Card */}
               <div className="ink-box p-3 shrink-0 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <Layers className="w-4 h-4 stroke-[2.5]" />
                     <h3 className="text-sm font-black">{t('xray.budgetTitle')}</h3>
                   </div>
+                  <span
+                    data-testid="xray-budget-badge"
+                    title={`${(contextBudget?.totalTokens ?? 0).toLocaleString()} / ${effectiveMaxTokens.toLocaleString()} tokens`}
+                    className="rounded-md border-[1.5px] border-[var(--ink)] fill-cream px-2 py-0.5 text-xs font-black"
+                  >
+                    {contextBudget
+                      ? `${liveUsagePct.toFixed(1)}% · ${contextBudget.totalTokens.toLocaleString()} / ${formatTokenCount(effectiveMaxTokens)} tok`
+                      : `0 / ${formatTokenCount(effectiveMaxTokens)} tok`}
+                  </span>
+                </div>
+
+                {/* True Capacity Stacked Bar + Configured Compaction Threshold Marker */}
+                <div
+                  data-testid="xray-budget-bar"
+                  className="relative h-5 w-full overflow-hidden rounded-lg border-2 border-[var(--ink)] bg-[var(--bg-muted)] flex"
+                >
                   {contextBudget && (
-                    <span
-                      title={`${contextBudget.totalTokens.toLocaleString()} / ${contextBudget.maxTokens.toLocaleString()} tokens`}
-                      className="rounded-md border-[1.5px] border-[var(--ink)] fill-cream px-2 py-0.5 text-xs font-black"
-                    >
-                      {contextBudget.usagePct.toFixed(1)}% · {contextBudget.totalTokens.toLocaleString()} /{' '}
-                      {formatTokenCount(contextBudget.maxTokens)} tok
-                    </span>
+                    <>
+                      {contextBudget.systemTokens > 0 && (
+                        <div
+                          data-segment="system"
+                          style={{ width: pctOf(contextBudget.systemTokens), minWidth: '3px' }}
+                          className="h-full bg-[#7CC4FA] border-r border-[var(--ink)]/50 transition-all"
+                          title={`System: ${contextBudget.systemTokens.toLocaleString()} tokens`}
+                        />
+                      )}
+                      {contextBudget.cardTokens > 0 && (
+                        <div
+                          data-segment="card"
+                          style={{ width: pctOf(contextBudget.cardTokens), minWidth: '3px' }}
+                          className="h-full bg-[#FFE77A] border-r border-[var(--ink)]/50 transition-all"
+                          title={`Card: ${contextBudget.cardTokens.toLocaleString()} tokens`}
+                        />
+                      )}
+                      {contextBudget.compareTokens > 0 && (
+                        <div
+                          data-segment="compare"
+                          style={{ width: pctOf(contextBudget.compareTokens), minWidth: '3px' }}
+                          className="h-full bg-[#FFA896] border-r border-[var(--ink)]/50 transition-all"
+                          title={`Compare: ${contextBudget.compareTokens.toLocaleString()} tokens`}
+                        />
+                      )}
+                      {contextBudget.historyTokens > 0 && (
+                        <div
+                          data-segment="history"
+                          style={{ width: pctOf(contextBudget.historyTokens), minWidth: '3px' }}
+                          className="h-full bg-[#C9B6FB] border-r border-[var(--ink)]/40 transition-all"
+                          title={`History: ${contextBudget.historyTokens.toLocaleString()} tokens`}
+                        />
+                      )}
+                    </>
                   )}
+                  <div
+                    data-testid="xray-compaction-marker"
+                    style={{ left: `${thresholdMarkerLeft}%` }}
+                    title={t('xray.compactionThresholdTooltip', { pct: compactionThresholdPct })}
+                    aria-label={t('xray.compactionThresholdTooltip', { pct: compactionThresholdPct })}
+                    className="absolute inset-y-0 w-[2px] -ml-[1px] bg-[var(--em-red)] z-10"
+                  />
                 </div>
 
                 {contextBudget ? (
                   <>
-                    {/* Stacked horizontal manga bar */}
-                    <div className="h-5 w-full overflow-hidden rounded-lg border-2 border-[var(--ink)] bg-[var(--bg-muted)] flex">
-                      <div
-                        style={{ width: pctOf(contextBudget.systemTokens) }}
-                        className="h-full bg-[#7CC4FA] border-r border-[var(--ink)]/50 transition-all"
-                        title={`System: ${contextBudget.systemTokens} tokens`}
-                      />
-                      <div
-                        style={{ width: pctOf(contextBudget.cardTokens) }}
-                        className="h-full bg-[#FFE77A] border-r border-[var(--ink)]/50 transition-all"
-                        title={`Card: ${contextBudget.cardTokens} tokens`}
-                      />
-                      {contextBudget.compareTokens > 0 && (
-                        <div
-                          style={{ width: pctOf(contextBudget.compareTokens) }}
-                          className="h-full bg-[#FFA896] border-r border-[var(--ink)]/50 transition-all"
-                          title={`Compare: ${contextBudget.compareTokens} tokens`}
-                        />
-                      )}
-                      <div
-                        style={{ width: pctOf(contextBudget.historyTokens) }}
-                        className="h-full bg-[#C9B6FB] transition-all"
-                        title={`History: ${contextBudget.historyTokens} tokens`}
-                      />
-                    </div>
-
                     {/* Token Legend */}
                     <div className="grid grid-cols-4 gap-1.5 text-[11px] font-extrabold">
                       <div className="rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-1">
@@ -223,6 +259,7 @@ export function XRayDrawer() {
                           : t('xray.cacheChanged')}
                       </span>
                       <span
+                        data-testid="xray-compaction-pill"
                         className={`inline-flex items-center gap-1 rounded-lg border-[1.5px] border-[var(--ink)] px-2 py-0.5 text-[11px] font-black ${
                           contextBudget.compacted ? 'fill-coral' : 'bg-[var(--bg-muted)]'
                         }`}
@@ -233,15 +270,26 @@ export function XRayDrawer() {
                           <Sparkles className="w-3 h-3" />
                         )}
                         {contextBudget.compacted
-                          ? t('xray.compacted')
-                          : t('xray.compactionStandby')}
+                          ? t('xray.compactedPct', { pct: compactionThresholdPct })
+                          : t('xray.compactionStandbyPct', { pct: compactionThresholdPct })}
                       </span>
                     </div>
                   </>
                 ) : (
-                  <div className="rounded-xl border-2 border-dashed border-[var(--ink-muted)] p-3 text-xs font-bold text-[var(--ink-soft)]">
-                    {t('xray.emptyBudgetHint')}
-                  </div>
+                  <>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        data-testid="xray-compaction-pill"
+                        className="inline-flex items-center gap-1 rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] px-2 py-0.5 text-[11px] font-black"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        {t('xray.compactionStandbyPct', { pct: compactionThresholdPct })}
+                      </span>
+                    </div>
+                    <div className="rounded-xl border-2 border-dashed border-[var(--ink-muted)] p-3 text-xs font-bold text-[var(--ink-soft)]">
+                      {t('xray.emptyBudgetHint')}
+                    </div>
+                  </>
                 )}
               </div>
 

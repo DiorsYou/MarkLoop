@@ -399,7 +399,10 @@ export const osEn: OsMessages = {
   'xray.cacheStable': 'Cache Prefix Stable',
   'xray.cacheChanged': 'Cache Prefix Changed',
   'xray.compacted': 'Auto-Compacted',
+  'xray.compactedPct': 'Auto-Compacted · {pct}%',
   'xray.compactionStandby': 'Compaction Standby',
+  'xray.compactionStandbyPct': 'Auto-Compaction Standby · {pct}%',
+  'xray.compactionThresholdTooltip': 'Compaction threshold {pct}%',
   'xray.emptyBudgetHint':
     'Start a chat to see live System / Card / Compare / History token usage and prefix cache status here.',
   'xray.traceTitle': 'Execution Trace',

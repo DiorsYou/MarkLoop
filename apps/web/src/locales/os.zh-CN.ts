@@ -390,7 +390,10 @@ export const osZhCN = {
   'xray.cacheStable': 'Cache Prefix 稳定（命中自动缓存）',
   'xray.cacheChanged': 'Cache Prefix 变更',
   'xray.compacted': '已触发自动精简',
+  'xray.compactedPct': '已触发自动精简 · 阈值 {pct}%',
   'xray.compactionStandby': '自动精简待命',
+  'xray.compactionStandbyPct': '自动精简待命 · {pct}%',
+  'xray.compactionThresholdTooltip': '自动精简阈值 {pct}%',
   'xray.emptyBudgetHint':
     '发起对话后，这里会实时展示 System / Card / Compare / History 的 Token 占比与前缀缓存命中状态。',
   'xray.traceTitle': '执行记录',

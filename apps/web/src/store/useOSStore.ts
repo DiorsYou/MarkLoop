@@ -3066,7 +3066,29 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       const nextTheme: ThemeMode =
         updated.theme === 'chalk-dark' ? 'chalk-dark' : 'sketch-light';
       applyThemeToDom(nextTheme);
-      set({ settings: updated, theme: nextTheme });
+      set((s) => {
+        let nextBudget = s.contextBudget;
+        if (
+          s.contextBudget &&
+          typeof updated.maxContextTokens === 'number' &&
+          updated.maxContextTokens > 0
+        ) {
+          const nextMax = updated.maxContextTokens;
+          const nextUsagePct = Number(
+            Math.min(100, (s.contextBudget.totalTokens / nextMax) * 100).toFixed(1),
+          );
+          nextBudget = {
+            ...s.contextBudget,
+            maxTokens: nextMax,
+            usagePct: nextUsagePct,
+          };
+        }
+        return {
+          settings: updated,
+          theme: nextTheme,
+          contextBudget: nextBudget,
+        };
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : tOs(get().locale, 'store.errSaveSettings');
       set({ error: msg });
