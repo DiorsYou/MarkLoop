@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
+  Brain,
   Check,
   Code2,
   Copy,
@@ -173,6 +174,8 @@ function parseCliArgs(input: string): string[] {
   return args;
 }
 
+const MAX_LEARNER_MEMORY_CHARS = 16_384;
+
 function parseHeadersText(input: string): Record<string, string> | undefined {
   const out: Record<string, string> = {};
   for (const rawLine of input.split(/\r?\n/)) {
@@ -197,6 +200,7 @@ export function SettingsModal() {
   const preferences = useOSStore((s) => s.preferences);
   const syncState = useOSStore((s) => s.syncState);
   const customTools = useOSStore((s) => s.customTools);
+  const learnerMemoryRevision = useOSStore((s) => s.learnerMemoryRevision);
   const setSettingsOpen = useOSStore((s) => s.setSettingsOpen);
   const setSettingsTab = useOSStore((s) => s.setSettingsTab);
   const saveSettings = useOSStore((s) => s.saveSettings);
@@ -258,6 +262,13 @@ export function SettingsModal() {
   const [copiedText, setCopiedText] = useState<string | null>(null);
   const [generatingToken, setGeneratingToken] = useState(false);
   const [freshGeneratedToken, setFreshGeneratedToken] = useState<string | null>(null);
+
+  const [memoryContent, setMemoryContent] = useState('');
+  const [memoryUpdatedAt, setMemoryUpdatedAt] = useState<string | null>(null);
+  const [memoryLoading, setMemoryLoading] = useState(false);
+  const [memorySaving, setMemorySaving] = useState(false);
+  const [memoryError, setMemoryError] = useState<string | null>(null);
+  const [memoryNotice, setMemoryNotice] = useState<string | null>(null);
   const hideFreshTokenTimerRef = useRef<number | null>(null);
   const [remoteNotice, setRemoteNotice] = useState<string | null>(null);
   const [serverUrlDraft, setServerUrlDraft] = useState(() => api.getStoredServerBaseUrl());
@@ -448,6 +459,61 @@ export function SettingsModal() {
       setMcpLoading(false);
     }
   };
+
+  const loadLearnerMemory = useCallback(async () => {
+    setMemoryLoading(true);
+    setMemoryError(null);
+    try {
+      const doc = await api.fetchLearnerMemory();
+      setMemoryContent(doc.content);
+      setMemoryUpdatedAt(doc.updatedAt);
+    } catch (err) {
+      setMemoryError(err instanceof Error ? err.message : t('settings.memory.errLoad'));
+    } finally {
+      setMemoryLoading(false);
+    }
+  }, [t]);
+
+  const handleSaveMemory = async () => {
+    if (memorySaving) return;
+    setMemorySaving(true);
+    setMemoryError(null);
+    setMemoryNotice(null);
+    try {
+      const saved = await api.saveLearnerMemory(
+        memoryContent.slice(0, MAX_LEARNER_MEMORY_CHARS),
+      );
+      setMemoryContent(saved.content);
+      setMemoryUpdatedAt(saved.updatedAt);
+      setMemoryNotice(t('settings.memory.saved'));
+    } catch (err) {
+      setMemoryError(err instanceof Error ? err.message : t('settings.memory.errSave'));
+    } finally {
+      setMemorySaving(false);
+    }
+  };
+
+  const handleClearMemory = async () => {
+    if (memorySaving) return;
+    setMemorySaving(true);
+    setMemoryError(null);
+    setMemoryNotice(null);
+    try {
+      const saved = await api.saveLearnerMemory('');
+      setMemoryContent(saved.content);
+      setMemoryUpdatedAt(saved.updatedAt);
+      setMemoryNotice(t('settings.memory.cleared'));
+    } catch (err) {
+      setMemoryError(err instanceof Error ? err.message : t('settings.memory.errSave'));
+    } finally {
+      setMemorySaving(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    void loadLearnerMemory();
+  }, [settingsOpen, learnerMemoryRevision, loadLearnerMemory]);
 
   useEffect(() => {
     if (settingsOpen && settingsTab === 'mobile') {
@@ -2694,7 +2760,113 @@ export function SettingsModal() {
                     )}
                   </div>
 
-                  {/* Section 3: Safe Runtime Diagnostics Card */}
+                  {/* Section 3: Long-Term Learner Memory (memory.md) */}
+                  <div
+                    data-testid="learner-memory-section"
+                    data-no-ai-context="true"
+                    className="border-t-2 border-dashed border-[var(--ink-muted)] pt-3.5"
+                  >
+                    <div className="rounded-xl border-2 border-[var(--ink)] fill-paper p-3 space-y-2.5 min-w-0">
+                      <div className="flex flex-wrap items-start justify-between gap-2 min-w-0">
+                        <div className="min-w-0 flex-1">
+                          <h3 className="text-sm font-black tracking-tight flex items-center gap-1.5">
+                            <Brain className="w-4 h-4 shrink-0" />
+                            <span>{t('settings.memory.title')}</span>
+                          </h3>
+                          <p className="text-[11px] font-bold text-[var(--ink-soft)] mt-0.5 leading-relaxed">
+                            {t('settings.memory.desc')}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <span className="rounded-md border border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5 font-mono text-[10.5px] font-black">
+                            {t('settings.memory.charCount', {
+                              count: memoryContent.length.toLocaleString(),
+                              max: MAX_LEARNER_MEMORY_CHARS.toLocaleString(),
+                            })}
+                          </span>
+                          {memoryUpdatedAt && (
+                            <span className="rounded-md border border-[var(--ink)] fill-cream px-1.5 py-0.5 text-[10.5px] font-extrabold">
+                              {t('settings.memory.updatedAt', {
+                                time: new Date(memoryUpdatedAt).toLocaleString(
+                                  locale === 'en' ? 'en-US' : 'zh-CN',
+                                  {
+                                    month: '2-digit',
+                                    day: '2-digit',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                    hour12: false,
+                                  },
+                                ),
+                              })}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <textarea
+                        data-testid="learner-memory-textarea"
+                        value={memoryContent}
+                        onChange={(e) => {
+                          setMemoryContent(e.target.value.slice(0, MAX_LEARNER_MEMORY_CHARS));
+                          if (memoryNotice) setMemoryNotice(null);
+                          if (memoryError) setMemoryError(null);
+                        }}
+                        disabled={memoryLoading || memorySaving}
+                        maxLength={MAX_LEARNER_MEMORY_CHARS}
+                        rows={5}
+                        placeholder={t('settings.memory.placeholder')}
+                        className="ink-input w-full min-w-0 p-2.5 text-xs font-mono leading-relaxed resize-y ink-scroll"
+                      />
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                        <div className="min-w-0 flex-1">
+                          {memoryError ? (
+                            <p className="text-[11px] font-black text-[var(--em-red)] break-words">
+                              {memoryError}
+                            </p>
+                          ) : memoryNotice ? (
+                            <p className="text-[11px] font-black text-[var(--em-green)] break-words">
+                              {memoryNotice}
+                            </p>
+                          ) : memoryLoading ? (
+                            <p className="text-[11px] font-bold text-[var(--ink-muted)] inline-flex items-center gap-1">
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                              <span>{t('settings.memory.loading')}</span>
+                            </p>
+                          ) : null}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            data-testid="learner-memory-clear"
+                            disabled={memoryLoading || memorySaving || memoryContent.length === 0}
+                            onClick={() => void handleClearMemory()}
+                            className="ink-btn bg-[var(--bg-surface)] px-2.5 py-1 text-xs"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>{t('settings.memory.clearBtn')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="learner-memory-save"
+                            disabled={memoryLoading || memorySaving}
+                            onClick={() => void handleSaveMemory()}
+                            className="ink-btn fill-mint px-3 py-1 text-xs"
+                          >
+                            {memorySaving ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Check className="w-3.5 h-3.5" />
+                            )}
+                            <span>{t('settings.memory.saveBtn')}</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Section 4: Safe Runtime Diagnostics Card */}
                   <div className="border-t-2 border-dashed border-[var(--ink-muted)] pt-3.5">
                     <div className="rounded-xl border-2 border-[var(--ink)] fill-paper p-3 space-y-2">
                       <div className="flex flex-wrap items-start justify-between gap-2">

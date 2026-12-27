@@ -759,4 +759,23 @@ export const osEn: OsMessages = {
   'cmdBar.toolLabel.update_plugin': 'Update Library',
   'cmdBar.toolLabel.import_web_url': 'Import Web URL',
   'cmdBar.toolLabel.update_custom_tool': 'Update Custom Tool',
+  'cmdBar.toolLabel.dispatch_widget_command': 'Control Interactive Card',
+  'cmdBar.toolLabel.read_memory': 'Read Learner Memory',
+  'cmdBar.toolLabel.update_memory': 'Update Learner Memory',
+
+  // Settings: Long-Term Learner Memory (memory.md)
+  'settings.memory.title': 'Long-Term Learner Memory (memory.md)',
+  'settings.memory.desc':
+    'Stores cross-library study preferences, weak spots, and goals locally in vault/memory.md. AI reads and updates it transparently; edit or clear anytime.',
+  'settings.memory.placeholder':
+    'Example:\n- Prefer intuitive analogies before formal proofs\n- Focusing on dynamic programming and graph algorithms\n- Keep English examples concise and natural',
+  'settings.memory.charCount': '{count} / {max}',
+  'settings.memory.updatedAt': 'Updated {time}',
+  'settings.memory.loading': 'Loading memory...',
+  'settings.memory.saveBtn': 'Save Memory',
+  'settings.memory.clearBtn': 'Clear',
+  'settings.memory.saved': 'Saved to local memory.md',
+  'settings.memory.cleared': 'Cleared long-term learner memory',
+  'settings.memory.errLoad': 'Failed to load learner memory',
+  'settings.memory.errSave': 'Failed to save learner memory',
 };

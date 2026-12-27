@@ -1741,6 +1741,29 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
     return c.json(store.resetPreferences());
   });
 
+  // Transparent Editable Long-Term Learner Memory (vault/memory.md)
+  const saveMemorySchema = z.object({
+    content: z.string(),
+  });
+
+  app.get('/api/memory', (c) => {
+    return c.json(store.getLearnerMemory());
+  });
+
+  app.put('/api/memory', async (c) => {
+    let raw: unknown;
+    try {
+      raw = await c.req.json();
+    } catch {
+      return c.json({ error: 'Invalid JSON body; content string is required' }, 400);
+    }
+    const parsed = saveMemorySchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json({ error: 'content string is required', issues: parsed.error.issues }, 400);
+    }
+    return c.json(store.saveLearnerMemory(parsed.data.content));
+  });
+
   // External MCP Server Registry & Runtime Status
   app.get('/api/mcp/servers', (c) => {
     const fullConfigs = store.listMcpServers();

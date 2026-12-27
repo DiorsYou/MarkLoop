@@ -152,6 +152,9 @@ const TOOL_LABEL_KEY_MAP: Record<string, WorkbenchMessageKey> = {
   update_plugin: 'agent.tool.update_plugin',
   import_web_url: 'agent.tool.import_web_url',
   update_custom_tool: 'agent.tool.update_custom_tool',
+  dispatch_widget_command: 'agent.tool.dispatch_widget_command',
+  read_memory: 'agent.tool.read_memory',
+  update_memory: 'agent.tool.update_memory',
 };
 
 function formatAttachmentTime(sec: number): string {

@@ -19,6 +19,7 @@ import type {
   InkStroke,
   KnowledgeCard,
   KnowledgePluginWithCards,
+  LearnerMemoryDoc,
   LearningSkillDefinition,
   McpServerStatus,
   ModelCapabilityInfo,
@@ -847,6 +848,41 @@ export async function saveSettings(patch: Record<string, unknown>): Promise<Publ
     body: JSON.stringify(patch),
   });
   return unwrapObject<PublicSettings>(data, 'settings');
+}
+
+export async function fetchLearnerMemory(): Promise<LearnerMemoryDoc> {
+  const data = await requestJson<{
+    content?: unknown;
+    updatedAt?: unknown;
+    memory?: { content?: unknown; updatedAt?: unknown };
+  }>('/memory');
+  const target =
+    data && typeof data === 'object' && data.memory && typeof data.memory === 'object'
+      ? data.memory
+      : data;
+  return {
+    content: typeof target?.content === 'string' ? target.content : '',
+    updatedAt: typeof target?.updatedAt === 'string' ? target.updatedAt : null,
+  };
+}
+
+export async function saveLearnerMemory(content: string): Promise<LearnerMemoryDoc> {
+  const data = await requestJson<{
+    content?: unknown;
+    updatedAt?: unknown;
+    memory?: { content?: unknown; updatedAt?: unknown };
+  }>('/memory', {
+    method: 'PUT',
+    body: JSON.stringify({ content }),
+  });
+  const target =
+    data && typeof data === 'object' && data.memory && typeof data.memory === 'object'
+      ? data.memory
+      : data;
+  return {
+    content: typeof target?.content === 'string' ? target.content : content,
+    updatedAt: typeof target?.updatedAt === 'string' ? target.updatedAt : null,
+  };
 }
 
 export async function testSettings(

@@ -18,6 +18,7 @@ import type {
   UIActionEvent,
   UIPreferences,
   VideoHighlightNote,
+  WidgetCommandPayload,
 } from '@learning-os/shared';
 import type { VaultStore } from '../vault/store.js';
 import { formatTimeLabel } from './context-engine.js';
@@ -601,18 +602,183 @@ export function createDefaultToolRegistry(): ToolRegistry {
     tier: 0,
     source: 'builtin',
     description:
-      '跨来源全文检索当前插件已启用的所有参考资料（本地大书、上传文档、抓取网页、llms.txt 与 GitHub 仓库），返回按相关性排序的带编号溯源引用 [1: 来源 · 位置]（Tier 0 只读）。回答需要多来源综合或严格溯源时优先调用此工具！',
+      '跨来源全文检索当前插件已启用的所有参考资料（本地大书、上传文档、抓取网页、llms.txt 与 GitHub 仓库）；传入 pluginId: "*"（或 "all"）可跨全部知识插件同时检索参考资料库与知识卡片，返回带插件与来源标识的编号引用 [1: 插件名 / 来源 · 位置]（Tier 0 只读）。',
     parameters: z.object({
       query: z.string().min(1).describe('检索问题或关键词（支持中英文）'),
-      limit: z.number().int().min(1).max(10).default(6).describe('返回引用片段条数（默认 6）'),
-      pluginId: z.string().optional().describe('可选插件 ID，默认为当前插件'),
+      limit: z.number().int().min(1).max(12).default(6).describe('返回引用片段条数（1-12，默认 6）'),
+      pluginId: z
+        .string()
+        .optional()
+        .describe('可选插件 ID，默认为当前插件；传入 "*" 或 "all" 可跨全部插件检索资料库与知识卡片'),
     }),
     execute: async (ctx, { query, limit, pluginId }) => {
-      const targetPluginId = pluginId || ctx.pluginId;
-      if (!targetPluginId) {
-        return { ok: false, error: '请提供 pluginId 参数以检索资料库。' };
+      const rawTarget = (pluginId || ctx.pluginId || '').trim();
+      if (!rawTarget) {
+        return { ok: false, error: '请提供 pluginId 参数以检索资料库（跨库检索请传 "*"）。' };
       }
-      const res = await libraryIndex.searchLibrary(ctx.store, targetPluginId, query, {
+
+      if (rawTarget === '*' || rawTarget.toLowerCase() === 'all') {
+        const cleanQuery = query.trim();
+        const lowerQuery = cleanQuery.toLowerCase();
+        const rawTokens = lowerQuery
+          .split(/[\s,，。；;、！？!?:：/\\|()[\]{}<>]+/)
+          .filter((t) => t.length >= 2);
+        const searchTerms = Array.from(
+          new Set([
+            ...(lowerQuery.length >= 2 ? [lowerQuery] : []),
+            ...rawTokens,
+          ]),
+        );
+
+        const extractCardPlainText = (card: KnowledgeCard): string => {
+          if (card.renderKind === 'interactive-html') {
+            return card.content
+              .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+              .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+              .replace(/<[^>]+>/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim();
+          }
+          return card.content.replace(/\s+/g, ' ').trim();
+        };
+
+        const buildCardSnippet = (text: string, matchedTerm: string): string => {
+          const compact = text.replace(/\s+/g, ' ').trim();
+          if (compact.length <= 200) return compact;
+          const idx = compact.toLowerCase().indexOf(matchedTerm);
+          if (idx < 0) return `${compact.slice(0, 196)}…`;
+          const start = Math.max(0, idx - 60);
+          const end = Math.min(compact.length, start + 200);
+          return `${start > 0 ? '…' : ''}${compact.slice(start, end)}${end < compact.length ? '…' : ''}`;
+        };
+
+        interface CrossHit {
+          pluginId: string;
+          pluginName: string;
+          sourceType: 'reference' | 'card';
+          cardId?: string;
+          sourceName: string;
+          location: string;
+          snippet: string;
+          score: number;
+        }
+
+        const allPlugins = ctx.store.listPlugins();
+        const allHits: CrossHit[] = [];
+        let totalIndexedSources = 0;
+        let totalIndexedChunks = 0;
+
+        for (const plugin of allPlugins) {
+          // 1. Search plugin reference library
+          const refRes = await libraryIndex.searchLibrary(ctx.store, plugin.id, cleanQuery, {
+            limit: Math.min(limit, 6),
+          });
+          totalIndexedSources += refRes.indexedSources;
+          totalIndexedChunks += refRes.totalChunks;
+          for (let i = 0; i < refRes.citations.length; i++) {
+            const cit = refRes.citations[i];
+            allHits.push({
+              pluginId: plugin.id,
+              pluginName: plugin.name,
+              sourceType: 'reference',
+              sourceName: cit.sourceName,
+              location: cit.location,
+              snippet: cit.snippet,
+              score: 12 - i * 1.2,
+            });
+          }
+
+          // 2. Search plugin knowledge cards (title, tag, summary, body)
+          for (const card of plugin.cards) {
+            const titleL = card.title.toLowerCase();
+            const tagL = card.tag.toLowerCase();
+            const summaryL = card.summary.toLowerCase();
+            const bodyText = extractCardPlainText(card);
+            const bodyL = bodyText.toLowerCase();
+
+            let score = 0;
+            let bestTerm = lowerQuery;
+            if (lowerQuery && titleL.includes(lowerQuery)) score += 14;
+            if (lowerQuery && summaryL.includes(lowerQuery)) score += 10;
+            if (lowerQuery && bodyL.includes(lowerQuery)) score += 7;
+
+            for (const term of searchTerms) {
+              if (titleL.includes(term)) {
+                score += 6;
+                bestTerm = term;
+              }
+              if (tagL.includes(term)) {
+                score += 4;
+              }
+              if (summaryL.includes(term)) {
+                score += 4;
+                if (!titleL.includes(bestTerm)) bestTerm = term;
+              }
+              if (bodyL.includes(term)) {
+                score += 2.5;
+                if (!titleL.includes(bestTerm) && !summaryL.includes(bestTerm)) bestTerm = term;
+              }
+            }
+
+            if (score > 0) {
+              const snippetSource =
+                bodyL.includes(bestTerm) && bodyText
+                  ? bodyText
+                  : `${card.summary}${bodyText ? ` — ${bodyText}` : ''}`;
+              allHits.push({
+                pluginId: plugin.id,
+                pluginName: plugin.name,
+                sourceType: 'card',
+                cardId: card.id,
+                sourceName: card.title,
+                location: `Card · ${card.tag}`,
+                snippet: buildCardSnippet(snippetSource, bestTerm),
+                score,
+              });
+            }
+          }
+        }
+
+        // Rank cleanly with light per-plugin diversity so multi-plugin hits surface
+        allHits.sort((a, b) => b.score - a.score);
+        const pluginCounts = new Map<string, number>();
+        const reranked = allHits
+          .map((hit) => {
+            const seen = pluginCounts.get(hit.pluginId) ?? 0;
+            pluginCounts.set(hit.pluginId, seen + 1);
+            return { hit, adjustedScore: hit.score - seen * 0.8 };
+          })
+          .sort((a, b) => b.adjustedScore - a.adjustedScore)
+          .slice(0, limit)
+          .map(({ hit }, idx) => ({
+            index: idx + 1,
+            pluginId: hit.pluginId,
+            pluginName: hit.pluginName,
+            sourceType: hit.sourceType,
+            ...(hit.cardId ? { cardId: hit.cardId } : {}),
+            sourceName: hit.sourceName,
+            location: hit.location,
+            snippet: hit.snippet,
+          }));
+
+        const formatted = reranked
+          .map((c) => `[${c.index}: ${c.pluginName} / ${c.sourceName} · ${c.location}] ${c.snippet}`)
+          .join('\n');
+
+        return {
+          ok: true,
+          pluginId: '*',
+          crossLibrary: true,
+          searchedPlugins: allPlugins.length,
+          query: cleanQuery,
+          indexedSources: totalIndexedSources,
+          totalChunks: totalIndexedChunks,
+          citations: reranked,
+          formatted,
+        };
+      }
+
+      const res = await libraryIndex.searchLibrary(ctx.store, rawTarget, query, {
         enabledRefNames: ctx.enabledRefNames,
         limit,
       });
@@ -621,7 +787,7 @@ export function createDefaultToolRegistry(): ToolRegistry {
         .join('\n');
       return {
         ok: true,
-        pluginId: targetPluginId,
+        pluginId: rawTarget,
         query,
         engine: res.engine,
         indexedSources: res.indexedSources,
@@ -805,7 +971,7 @@ export function createDefaultToolRegistry(): ToolRegistry {
     tier: 1,
     source: 'builtin',
     description:
-      '在指定或当前学科插件中创建一张新的知识卡片：支持原生漫画手账 Markdown (`markdown`，可用 ==荧光笔== 高亮)、自包含离线互动实验卡 (`interactive-html`，零外链 CDN、单流布局零嵌套滚动；MarkLoop 手账视觉：纸面 #FAF6EC / 卡片 #FFFDF7 / 主墨 #1E1D1B / 次墨 #5A5448 / 边框 2px solid #1E1D1B / 硬阴影 3px 3px 0 #1E1D1B / 马卡龙色 #FFF6D1/#D9F5E3/#D9EEFF/#E8DDFD/#FFDAD6 / tabular-nums；可自由创作分步模拟器、SVG/Canvas 可视化画板、故障排障台、代码追踪器或演练打卡器，支持 localStorage 持久化与 window.LearningBridge?.reportState / askAI(prompt, { autoSend }) / copyText) 或快测卡 (`quiz`)，自动审计并同步前端 Bento 墙。',
+      '在指定或当前学科插件中创建一张新的知识卡片：支持原生漫画手账 Markdown (`markdown`，可用 ==荧光笔== 高亮)、自包含离线互动实验卡 (`interactive-html`，零外链 CDN、单流布局零嵌套滚动；MarkLoop 手账视觉：纸面 #FAF6EC / 卡片 #FFFDF7 / 主墨 #1E1D1B / 次墨 #5A5448 / 边框 2px solid #1E1D1B / 硬阴影 3px 3px 0 #1E1D1B / 马卡龙色 #FFF6D1/#D9F5E3/#D9EEFF/#E8DDFD/#FFDAD6 / tabular-nums；可自由创作分步模拟器、SVG/Canvas 可视化画板、故障排障台、代码追踪器或演练打卡器，支持 localStorage 持久化与双向 window.LearningBridge：reportState / askAI / copyText / openCard / pinSticky / addPlan / recordReview / onCommand) 或快测卡 (`quiz`)，自动审计并同步前端 Bento 墙。',
     parameters: z.object({
       pluginId: z.string().optional().describe('目标插件 ID（在首页 OS 模式下请明确传入目标插件 ID）'),
       title: z.string().min(1).describe('卡片标题'),
@@ -819,7 +985,7 @@ export function createDefaultToolRegistry(): ToolRegistry {
         .string()
         .min(1)
         .describe(
-          '卡片正文（Markdown，或 100% 离线单文件 HTML+CSS+JS：纸面 #FAF6EC、卡片 #FFFDF7、2px solid #1E1D1B、3px 3px 0 #1E1D1B、马卡龙色 #FFF6D1/#D9F5E3/#D9EEFF/#E8DDFD/#FFDAD6、单流无嵌套滚动、支持 SVG/Canvas 可视化、localStorage 与 window.LearningBridge?.reportState / askAI / copyText）',
+          '卡片正文（Markdown，或 100% 离线单文件 HTML+CSS+JS：纸面 #FAF6EC、卡片 #FFFDF7、2px solid #1E1D1B、3px 3px 0 #1E1D1B、马卡龙色 #FFF6D1/#D9F5E3/#D9EEFF/#E8DDFD/#FFDAD6、单流无嵌套滚动、支持 SVG/Canvas 可视化、localStorage 与双向 window.LearningBridge：reportState / askAI / copyText / openCard / pinSticky / addPlan / recordReview / onCommand）',
         ),
       accent: accentSchema.default('paper').describe('手账卡片底色'),
       bentoSpan: bentoSpanSchema.default('square').describe('Bento 网格占位'),
@@ -1464,7 +1630,7 @@ export function createDefaultToolRegistry(): ToolRegistry {
     tier: 1,
     source: 'builtin',
     description:
-      '对互动实验卡（interactive-html）或知识卡片执行带版本快照与静态 JS 语法校验的热修：修改前自动校验脚本语法并保存可一键回退的 CardRevision 快照，支持单处局部替换（findText -> replaceText）、原子多点批量替换（edits 数组）或整卡重写（newHtml；保持零外链 CDN、单流零嵌套滚动与 MarkLoop 手账视觉 #FAF6EC/#FFFDF7/2px solid #1E1D1B/3px 3px 0 #1E1D1B/马卡龙色 #FFF6D1/#D9F5E3/#D9EEFF/#E8DDFD/#FFDAD6，支持 SVG/Canvas、localStorage 与 window.LearningBridge?.reportState / askAI(prompt, { autoSend }) / copyText），保存后实时同步前端刷新（Tier 1）。',
+      '对互动实验卡（interactive-html）或知识卡片执行带版本快照与静态 JS 语法校验的热修：修改前自动校验脚本语法并保存可一键回退的 CardRevision 快照，支持单处局部替换（findText -> replaceText）、原子多点批量替换（edits 数组）或整卡重写（newHtml；保持零外链 CDN、单流零嵌套滚动与 MarkLoop 手账视觉 #FAF6EC/#FFFDF7/2px solid #1E1D1B/3px 3px 0 #1E1D1B/马卡龙色 #FFF6D1/#D9F5E3/#D9EEFF/#E8DDFD/#FFDAD6，支持 SVG/Canvas、localStorage 与双向 window.LearningBridge：reportState / askAI / copyText / openCard / pinSticky / addPlan / recordReview / onCommand），保存后实时同步前端刷新（Tier 1）。',
     parameters: z.object({
       pluginId: z.string().optional().describe('目标插件 ID，默认当前插件'),
       cardId: z.string().optional().describe('目标卡片 ID，默认当前卡片'),
@@ -1485,7 +1651,7 @@ export function createDefaultToolRegistry(): ToolRegistry {
         .min(1)
         .optional()
         .describe(
-          '整卡重写模式：100% 离线自包含 HTML/CSS/JS（保持 MarkLoop 手账视觉 #FAF6EC/#FFFDF7/#1E1D1B/马卡龙色、单流布局、SVG/Canvas、localStorage 与 window.LearningBridge?.reportState / askAI / copyText）或正文内容',
+          '整卡重写模式：100% 离线自包含 HTML/CSS/JS（保持 MarkLoop 手账视觉 #FAF6EC/#FFFDF7/#1E1D1B/马卡龙色、单流布局、SVG/Canvas、localStorage 与双向 window.LearningBridge：reportState / askAI / copyText / openCard / pinSticky / addPlan / recordReview / onCommand）或正文内容',
         ),
       reason: z.string().max(120).optional().describe('本次修改说明（记录于历史版本列表中）'),
     }),
@@ -2128,6 +2294,140 @@ export function createDefaultToolRegistry(): ToolRegistry {
         ...(proposal.changeSummary ? { changeSummary: proposal.changeSummary } : {}),
         safetyWarnings,
         message: '已生成 Tier-2 工具更新审批卡片，等待用户在聊天区审查代码改动并点击批准后才会原位覆盖更新并执行。',
+      };
+    },
+  });
+
+  // Wave 2 — Bidirectional Widget Command Bus & Transparent Long-Term Learner Memory
+  registry.registerTool({
+    name: 'dispatch_widget_command',
+    tier: 1,
+    source: 'builtin',
+    description:
+      '向当前或指定互动实验卡（interactive-html）下发实时控制指令（通过双向 LearningBridge.onCommand 接收），可用于演示推演步骤、高亮节点、载入预设参数或切换视图（Tier 1）。',
+    parameters: z.object({
+      cardId: z.string().optional().describe('目标互动卡片 ID，默认当前卡片'),
+      command: z
+        .string()
+        .min(1)
+        .max(120)
+        .describe('指令名称（如 "load_preset"、"step_forward"、"highlight_node"）'),
+      args: z
+        .record(z.unknown())
+        .optional()
+        .describe('可选 JSON 参数对象，透传给卡片内的 LearningBridge.onCommand(command, args)'),
+    }),
+    execute: async (ctx, args) => {
+      const targetCardId = (args.cardId || ctx.cardId || '').trim();
+      if (!targetCardId) {
+        return { ok: false, error: '请提供目标互动卡片 cardId。' };
+      }
+      const payload: WidgetCommandPayload = {
+        cardId: targetCardId,
+        command: args.command.trim(),
+        args: args.args ?? {},
+        issuedAt: new Date().toISOString(),
+      };
+
+      await ctx.emitStatePatch({
+        kind: 'widget_command',
+        ...(ctx.pluginId ? { pluginId: ctx.pluginId } : {}),
+        cardId: targetCardId,
+        payload,
+      });
+
+      return {
+        ok: true,
+        cardId: targetCardId,
+        command: payload.command,
+        args: payload.args,
+        issuedAt: payload.issuedAt,
+      };
+    },
+  });
+
+  registry.registerTool({
+    name: 'read_memory',
+    tier: 0,
+    source: 'builtin',
+    description:
+      '只读查看用户透明可编辑的长期学习者记忆文档（vault/memory.md），了解用户的学习偏好、薄弱点、目标与背景（Tier 0 只读）。',
+    parameters: z.object({}),
+    execute: async (ctx) => {
+      const doc = ctx.store.getLearnerMemory();
+      return {
+        ok: true,
+        content: doc.content,
+        updatedAt: doc.updatedAt,
+        chars: doc.content.length,
+      };
+    },
+  });
+
+  registry.registerTool({
+    name: 'update_memory',
+    tier: 1,
+    source: 'builtin',
+    description:
+      '更新透明可编辑的长期学习者记忆（vault/memory.md，用户可在设置中随时查看和修改）：支持 mode="append"（增量追加并自动跳过完全重复块）或 mode="replace"（整体整理重写），保存后实时通知前端刷新（Tier 1 写入）。',
+    parameters: z.object({
+      mode: z
+        .enum(['append', 'replace'])
+        .default('append')
+        .describe('写入模式：append（增量去重追加）或 replace（整体替换/整理）'),
+      content: z.string().describe('要追加或替换的 Markdown 记忆内容（replace 模式传空串可清空）'),
+    }),
+    execute: async (ctx, args) => {
+      const current = ctx.store.getLearnerMemory();
+      const norm = (s: string) => s.replace(/\r\n/g, '\n').trim();
+      let nextContent: string;
+
+      if (args.mode === 'replace') {
+        nextContent = norm(args.content);
+      } else {
+        const addition = norm(args.content);
+        if (!addition) {
+          return {
+            ok: false,
+            error: 'append 模式内容不能为空；如需清空记忆请使用 mode="replace" 并传空串。',
+          };
+        }
+        const existingNorm = norm(current.content);
+        const existingBlocks = existingNorm
+          ? existingNorm
+              .split(/\n{2,}/)
+              .map((b) => b.trim())
+              .filter(Boolean)
+          : [];
+        const isExactDuplicate =
+          existingBlocks.includes(addition) ||
+          (existingNorm.length > 0 && existingNorm.includes(addition));
+        if (isExactDuplicate) {
+          return {
+            ok: true,
+            mode: 'append',
+            deduplicated: true,
+            content: current.content,
+            updatedAt: current.updatedAt,
+            chars: current.content.length,
+          };
+        }
+        nextContent = existingNorm ? `${existingNorm}\n\n${addition}` : addition;
+      }
+
+      const saved = ctx.store.saveLearnerMemory(nextContent);
+      await ctx.emitStatePatch({
+        kind: 'memory_updated',
+        payload: saved,
+      });
+
+      return {
+        ok: true,
+        mode: args.mode,
+        deduplicated: false,
+        content: saved.content,
+        updatedAt: saved.updatedAt,
+        chars: saved.content.length,
       };
     },
   });

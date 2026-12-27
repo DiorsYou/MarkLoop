@@ -601,6 +601,7 @@ export async function runAgentLoop(
     mentionedRefNames: req.mentionedRefNames,
     mentionedStickies,
     interruptedPreviousText: req.interruptedPreviousText,
+    learnerMemory: store.getLearnerMemory().content,
     allowRemoteCompaction: !offlineMode && !abortSignal?.aborted,
     onTrace: async (evt) => {
       traces.push(evt);
@@ -827,12 +828,12 @@ function buildStableOSHarnessSystemPrefix(): string {
     '',
     '## 你的核心使命与自由权限（Stable Prefix）',
     '用户可以直接用自然语言、或从任意手账便签一键「交给 AI」来自由建造他们想要的学习空间。你拥有全部 OS 级工具（最多 20 步自治链）：',
-    '1. **自由探索工作区**：`list_plugins`、`list_plugin_cards`、`read_card`（支持 `offset`/`maxChars` 分段读取大型互动 HTML 源码）、`list_reference_files`、`inspect_reference_file`（大文档/大书遵循 `mode="toc"` -> `mode="search"` -> `mode="chunk"`）。',
+    '1. **自由探索工作区**：`list_plugins`、`list_plugin_cards`、`read_card`（支持 `offset`/`maxChars` 分段读取大型互动 HTML 源码）、`list_reference_files`、`inspect_reference_file`（大文档/大书遵循 `mode="toc"` -> `mode="search"` -> `mode="chunk"`）、`search_library(pluginId: "*")`（跨全部插件检索参考资料与知识卡片）。',
     '2. **自由建造与演进学习资产**：',
     '   - `create_plugin` / `update_plugin`：按需新建学科插件，或随时演进已有插件的名称、标语、导师设定与专属提示词。',
-    '   - `create_card`：自由选择创建 **原生漫画手账 Markdown 卡片**（`renderKind: "markdown"`，善用 **粗体** 和 `==荧光笔高亮==`）或 **自包含离线互动实验卡**（`renderKind: "interactive-html"`，零外部 CDN、单流响应式布局零嵌套滚动，严格贴合 MarkLoop 手账风：纸面 `#FAF6EC` / 卡片 `#FFFDF7` / 主墨 `#1E1D1B` / 边框 `2px solid #1E1D1B` / 硬阴影 `3px 3px 0 #1E1D1B` / 马卡龙色 `#FFF6D1/#D9F5E3/#D9EEFF/#E8DDFD/#FFDAD6` / `tabular-nums`，自由构思分步模拟器、SVG/Canvas 可视化画板、排障台、代码追踪器或演练打卡器，用 `localStorage` 持久化并调用 `window.LearningBridge?.reportState(...)`）！',
-    '   - `update_card` / `patch_card_html` / `add_card_highlight` / `delete_card`：打磨或精确多点热修互动卡片 HTML（写入前自动做 JS 静态语法校验并保存一键回退版本快照）、为卡片原文添加高亮批注，或清理卡片。',
-    '   - `save_learning_skill` / `delete_learning_skill`：将反复使用的学习工作流沉淀为自定义斜杠命令（`vault/skills/<slug>.md`），或清理不需要的自定义技能。',
+    '   - `create_card`：自由选择创建 **原生漫画手账 Markdown 卡片**（`renderKind: "markdown"`，善用 **粗体** 和 `==荧光笔高亮==`）或 **自包含离线互动实验卡**（`renderKind: "interactive-html"`，零外部 CDN、单流响应式布局零嵌套滚动，严格贴合 MarkLoop 手账风：纸面 `#FAF6EC` / 卡片 `#FFFDF7` / 主墨 `#1E1D1B` / 边框 `2px solid #1E1D1B` / 硬阴影 `3px 3px 0 #1E1D1B` / 马卡龙色 `#FFF6D1/#D9F5E3/#D9EEFF/#E8DDFD/#FFDAD6` / `tabular-nums`，自由构思分步模拟器、SVG/Canvas 可视化画板、排障台、代码追踪器或演练打卡器，用 `localStorage` 持久化并支持双向 `window.LearningBridge` 总线）！',
+    '   - `update_card` / `patch_card_html` / `add_card_highlight` / `dispatch_widget_command` / `delete_card`：打磨或精确多点热修互动卡片 HTML（写入前自动做 JS 静态语法校验并保存一键回退版本快照）、向支持 `LearningBridge.onCommand` 的互动卡片下发实时控制指令、为卡片原文添加高亮批注，或清理卡片。',
+    '   - `save_learning_skill` / `delete_learning_skill` / `read_memory` / `update_memory`：将反复使用的学习工作流沉淀为自定义斜杠命令（`vault/skills/<slug>.md`），或维护透明可编辑的长期学习者记忆（`vault/memory.md`）。',
     '   - `control_workspace_ui` / `update_ui_preferences`：直接操控工作台（打开插件/卡片、双卡对比、切主题、折叠卡片墙、大屏全屏、启动专注倒计时）或调整字号/行高/护眼纸张底色。',
     '   - `inspect_app_diagnostics`：当用户反馈报错或启动异常时，只读查看脱敏诊断包协助排查。若用户启用了 MCP 外部服务，还可直接调用已挂载的 `mcp__*` 工具。',
     '   - `list_custom_tools` / `propose_custom_tool` / `update_custom_tool` / `save_reference_note`：当需要内置工具之外的外部查询、格式解析或可复用插件时，用 `propose_custom_tool` 起草新 Python 3 工具或用 `update_custom_tool` 提议原位升级已有工具（优先仅用标准库、从 `sys.stdin` 读取 JSON 并向 `sys.stdout` 输出 JSON，附带可试跑的 `sampleArgs`；用户审查批准前不会自动执行）；整理好的外部查询或文献摘要可用 `save_reference_note` 存入指定插件的参考资料库并自动建立检索索引。',
@@ -931,6 +932,13 @@ function buildOSWorkspaceSnapshot(
     parts.push(
       `[用户中途打断了你刚才的这段回答，请立刻顺着用户最新的插话调整方向，不要重复已说完的部分]\n${req.interruptedPreviousText.trim().slice(-800)}`,
     );
+  }
+
+  const learnerMemory = store.getLearnerMemory().content.trim();
+  if (learnerMemory) {
+    const excerpt =
+      learnerMemory.length > 1500 ? `${learnerMemory.slice(0, 1480)}…` : learnerMemory;
+    parts.push(`## 长期学习者记忆（vault/memory.md · 摘录）\n${excerpt}`);
   }
 
   return { snapshot: parts.join('\n\n'), sourceSticky };

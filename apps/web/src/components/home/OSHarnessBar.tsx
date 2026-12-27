@@ -61,6 +61,9 @@ const TOOL_LABEL_KEYS: Record<string, OsMessageKey> = {
   update_plugin: 'cmdBar.toolLabel.update_plugin',
   import_web_url: 'cmdBar.toolLabel.import_web_url',
   update_custom_tool: 'cmdBar.toolLabel.update_custom_tool',
+  dispatch_widget_command: 'cmdBar.toolLabel.dispatch_widget_command',
+  read_memory: 'cmdBar.toolLabel.read_memory',
+  update_memory: 'cmdBar.toolLabel.update_memory',
 };
 
 function getPathLeaf(p: string): string {

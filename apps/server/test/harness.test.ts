@@ -4878,4 +4878,204 @@ code = compile("1 + 1", "<str>", "eval")
       expect(approveUpdJson.runResult.parsed).toEqual({ v: 2, out: 40 });
     }
   });
+
+  it('supports Wave 2 dispatch_widget_command, bidirectional LearningBridge spec, learner memory REST + tools + KV-cache-safe tail injection, and cross-library search_library("*")', async () => {
+    const app = createApp(store);
+    const plugins = store.listPlugins();
+    expect(plugins.length).toBeGreaterThanOrEqual(2);
+    const pluginA = plugins[0];
+    const pluginB = plugins[1];
+    const cardA = pluginA.cards[0];
+
+    // 1. Bidirectional LearningBridge spec tokens in skills.ts (zh-CN & en, zero CJK in en)
+    for (const token of [
+      'onCommand',
+      'openCard',
+      'pinSticky',
+      'addPlan',
+      'recordReview',
+      'dispatch_widget_command',
+    ]) {
+      expect(MARKLOOP_INTERACTIVE_LAB_SPEC).toContain(token);
+      expect(MARKLOOP_INTERACTIVE_LAB_SPEC_EN).toContain(token);
+    }
+    expect(/[\u4e00-\u9fa5]/.test(MARKLOOP_INTERACTIVE_LAB_SPEC_EN)).toBe(false);
+
+    // 2. dispatch_widget_command emits widget_command StatePatchEvent matching WidgetCommandPayload
+    const patches: Array<{ kind: string; pluginId?: string; cardId?: string; payload?: unknown }> = [];
+    const registry = createDefaultToolRegistry();
+    const tools = createHarnessTools(
+      {
+        store,
+        settings: store.getSettings(),
+        pluginId: pluginA.id,
+        cardId: cardA.id,
+        emitTrace: () => {},
+        emitStatePatch: (p) => {
+          patches.push({ kind: p.kind, pluginId: p.pluginId, cardId: p.cardId, payload: p.payload });
+        },
+      },
+      registry,
+    );
+
+    const cmdRes = (await tools.dispatch_widget_command.execute!(
+      {
+        command: 'highlight_node',
+        args: { nodeId: 'n3', zoom: 1.5 },
+      },
+      { toolCallId: 'w2-cmd-1', messages: [] },
+    )) as { ok: boolean; cardId: string; command: string; args: Record<string, unknown>; issuedAt: string };
+    expect(cmdRes.ok).toBe(true);
+    expect(cmdRes.cardId).toBe(cardA.id);
+    expect(cmdRes.command).toBe('highlight_node');
+    expect(cmdRes.issuedAt).toBeTruthy();
+
+    const cmdPatch = patches.find((p) => p.kind === 'widget_command');
+    expect(cmdPatch).toBeDefined();
+    expect(cmdPatch!.cardId).toBe(cardA.id);
+    expect(cmdPatch!.payload).toMatchObject({
+      cardId: cardA.id,
+      command: 'highlight_node',
+      args: { nodeId: 'n3', zoom: 1.5 },
+    });
+
+    // 3. GET /api/memory & PUT /api/memory + read_memory & update_memory (append dedup + replace + memory_updated patch)
+    const emptyMemRes = await app.request('/api/memory');
+    expect(emptyMemRes.status).toBe(200);
+    expect(await emptyMemRes.json()).toEqual({ content: '', updatedAt: null });
+
+    const putMemRes = await app.request('/api/memory', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: '## 学习偏好\n- 喜欢先看直观反例再看公式推导' }),
+    });
+    expect(putMemRes.status).toBe(200);
+    const savedMem = (await putMemRes.json()) as { content: string; updatedAt: string | null };
+    expect(savedMem.content).toContain('直观反例');
+    expect(savedMem.updatedAt).toBeTruthy();
+
+    const badPutMem = await app.request('/api/memory', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ wrongField: 123 }),
+    });
+    expect(badPutMem.status).toBe(400);
+
+    const readMemRes = (await tools.read_memory.execute!(
+      {},
+      { toolCallId: 'w2-mem-read', messages: [] },
+    )) as { ok: boolean; content: string; chars: number };
+    expect(readMemRes.ok).toBe(true);
+    expect(readMemRes.content).toContain('直观反例');
+
+    // Append new block -> succeeds & emits memory_updated
+    const append1 = (await tools.update_memory.execute!(
+      { mode: 'append', content: '- 薄弱点：动态规划状态压缩容易漏边界' },
+      { toolCallId: 'w2-mem-app1', messages: [] },
+    )) as { ok: boolean; deduplicated: boolean; content: string };
+    expect(append1.ok).toBe(true);
+    expect(append1.deduplicated).toBe(false);
+    expect(append1.content).toContain('动态规划状态压缩');
+    expect(patches.some((p) => p.kind === 'memory_updated')).toBe(true);
+
+    // Append exact duplicate block -> deduplicated cleanly
+    const appendDup = (await tools.update_memory.execute!(
+      { mode: 'append', content: '- 薄弱点：动态规划状态压缩容易漏边界' },
+      { toolCallId: 'w2-mem-app2', messages: [] },
+    )) as { ok: boolean; deduplicated: boolean };
+    expect(appendDup.ok).toBe(true);
+    expect(appendDup.deduplicated).toBe(true);
+
+    // Replace with long >2000-char memory -> verify dynamic tail excerpt <= 1500 chars AND KV-cache prefix invariant!
+    const prefixBefore = buildStableSystemPrefix(pluginA);
+    const longMem = `MEMORY_MARKER_ALPHA ${'M'.repeat(2400)} MEMORY_TAIL_TRUNCATED`;
+    const replaceRes = (await tools.update_memory.execute!(
+      { mode: 'replace', content: longMem },
+      { toolCallId: 'w2-mem-rep', messages: [] },
+    )) as { ok: boolean; content: string };
+    expect(replaceRes.ok).toBe(true);
+
+    const engine = new ContextEngine();
+    const builtWithoutMem = await engine.buildContext({
+      settings: store.getSettings(),
+      plugin: pluginA,
+      card: cardA,
+      history: [],
+      userMessage: '帮我复习',
+      mode: 'explain',
+      learnerMemory: '',
+      allowRemoteCompaction: false,
+    });
+    const builtWithMem = await engine.buildContext({
+      settings: store.getSettings(),
+      plugin: pluginA,
+      card: cardA,
+      history: [],
+      userMessage: '帮我复习',
+      mode: 'explain',
+      learnerMemory: store.getLearnerMemory().content,
+      allowRemoteCompaction: false,
+    });
+    // CRITICAL KV-CACHE INVARIANT: static prefix byte-identical regardless of memory.md changes
+    expect(builtWithMem.systemPrefix).toBe(prefixBefore);
+    expect(builtWithMem.systemPrefix).toBe(builtWithoutMem.systemPrefix);
+    expect(builtWithMem.systemPrefix).not.toContain('MEMORY_MARKER_ALPHA');
+    expect(builtWithMem.budget.cachePrefixStable).toBe(true);
+
+    const dynamicSerialized = JSON.stringify(builtWithMem.messages);
+    expect(dynamicSerialized).toContain('MEMORY_MARKER_ALPHA');
+    expect(dynamicSerialized).not.toContain('MEMORY_TAIL_TRUNCATED');
+
+    // Clear memory via PUT /api/memory { content: "" }
+    const clearMemRes = await app.request('/api/memory', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: '' }),
+    });
+    expect(clearMemRes.status).toBe(200);
+    expect((await clearMemRes.json()).content).toBe('');
+
+    // 4. Cross-library search_library({ query, pluginId: "*" }) returns tagged hits across 2+ plugins
+    store.saveReferenceFile(
+      pluginA.id,
+      'cross-ref-a.md',
+      Buffer.from('# 梯度裁剪原理\n\n独有跨库关键词 QuantumBeaconAlpha 用于限制反向传播梯度爆炸。', 'utf8'),
+    );
+    store.createCard(pluginB.id, {
+      title: 'QuantumBeaconAlpha 实战风控笔记',
+      tag: '跨库专题',
+      summary: '结合 QuantumBeaconAlpha 控制策略回撤与杠杆风险。',
+      renderKind: 'markdown',
+      content: '在多因子策略中引入 QuantumBeaconAlpha 熔断机制可显著降低尾部波动。',
+      accent: 'mint',
+      bentoSpan: 'square',
+      estimatedMinutes: 8,
+    });
+
+    const crossRes = (await tools.search_library.execute!(
+      { query: 'QuantumBeaconAlpha', pluginId: '*', limit: 8 },
+      { toolCallId: 'w2-cross-search', messages: [] },
+    )) as {
+      ok: boolean;
+      crossLibrary?: boolean;
+      citations: Array<{
+        index: number;
+        pluginId: string;
+        pluginName: string;
+        sourceType: string;
+        sourceName: string;
+        location: string;
+        snippet: string;
+      }>;
+      formatted: string;
+    };
+    expect(crossRes.ok).toBe(true);
+    expect(crossRes.crossLibrary).toBe(true);
+    const hitPluginIds = new Set(crossRes.citations.map((c) => c.pluginId));
+    expect(hitPluginIds.has(pluginA.id)).toBe(true);
+    expect(hitPluginIds.has(pluginB.id)).toBe(true);
+    expect(crossRes.citations.every((c) => Boolean(c.pluginId && c.pluginName))).toBe(true);
+    expect(crossRes.formatted).toContain(pluginA.name);
+    expect(crossRes.formatted).toContain(pluginB.name);
+  });
 });

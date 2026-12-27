@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type {
+  AccentToken,
   AppLocale,
   KnowledgeCard,
   KnowledgePluginWithCards,
@@ -38,6 +39,37 @@ interface WidgetRuntimeError {
 let lastConsumedFullscreenSeq = 0;
 
 const WIDGET_KV_PREFIX = 'learningos:widget-kv:';
+const WIDGET_ACTION_WINDOW_MS = 1000;
+const WIDGET_ACTION_MAX_PER_WINDOW = 5;
+const VALID_ACCENT_TOKENS: ReadonlySet<AccentToken> = new Set([
+  'cream',
+  'mint',
+  'sky',
+  'lilac',
+  'coral',
+  'paper',
+]);
+
+export function consumeWidgetActionSlot(
+  timestamps: number[],
+  now = Date.now(),
+  windowMs = WIDGET_ACTION_WINDOW_MS,
+  maxPerWindow = WIDGET_ACTION_MAX_PER_WINDOW
+): boolean {
+  const cutoff = now - windowMs;
+  let keepFrom = 0;
+  while (keepFrom < timestamps.length && timestamps[keepFrom] <= cutoff) {
+    keepFrom += 1;
+  }
+  if (keepFrom > 0) {
+    timestamps.splice(0, keepFrom);
+  }
+  if (timestamps.length >= maxPerWindow) {
+    return false;
+  }
+  timestamps.push(now);
+  return true;
+}
 
 function readHostWidgetStorage(cardId: string): Record<string, string> {
   if (typeof window === 'undefined') return {};
@@ -476,6 +508,53 @@ export function buildSandboxedHtml(
     }
   }
 
+  function postWidgetAction(action, payload) {
+    try {
+      window.parent.postMessage(
+        {
+          type: 'LEARNING_WIDGET_ACTION',
+          cardId: CARD_ID,
+          action: action,
+          payload: payload
+        },
+        '*'
+      );
+    } catch (err) {
+      // Ignore cross-frame messaging errors in isolated contexts
+    }
+  }
+
+  var commandListeners = [];
+
+  window.addEventListener('message', function (ev) {
+    try {
+      var data = ev && ev.data;
+      if (!data || typeof data !== 'object') return;
+      if (data.type !== 'LEARNING_WIDGET_COMMAND') return;
+      if (data.cardId !== CARD_ID) return;
+      var cmd = typeof data.command === 'string' ? data.command : '';
+      if (!cmd) return;
+      var cmdArgs =
+        data.args && typeof data.args === 'object' && !Array.isArray(data.args)
+          ? data.args
+          : {};
+      var snapshot = commandListeners.slice();
+      for (var c = 0; c < snapshot.length; c++) {
+        try {
+          snapshot[c](cmd, cmdArgs);
+        } catch (cbErr) {
+          postRuntimeError(
+            cbErr && cbErr.message ? cbErr.message : String(cbErr),
+            0,
+            0
+          );
+        }
+      }
+    } catch (err) {
+      // Ignore command dispatch errors
+    }
+  });
+
   window.LearningBridge = {
     reportState: function (payload) {
       try {
@@ -504,6 +583,43 @@ export function buildSandboxedHtml(
     },
     copyText: function (text) {
       postCopyToHost(text);
+    },
+    openCard: function (targetCardId) {
+      postWidgetAction('openCard', {
+        targetCardId: String(
+          targetCardId === undefined || targetCardId === null ? '' : targetCardId
+        )
+      });
+    },
+    pinSticky: function (title, text, accent) {
+      postWidgetAction('pinSticky', {
+        title: title === undefined || title === null ? '' : String(title),
+        text: text === undefined || text === null ? '' : String(text),
+        accent: typeof accent === 'string' ? accent : undefined
+      });
+    },
+    addPlan: function (text, minutes) {
+      postWidgetAction('addPlan', {
+        text: text === undefined || text === null ? '' : String(text),
+        minutes: typeof minutes === 'number' ? minutes : undefined
+      });
+    },
+    recordReview: function (rating) {
+      postWidgetAction('recordReview', {
+        rating: Number(rating)
+      });
+    },
+    onCommand: function (fn) {
+      if (typeof fn !== 'function') {
+        return function () {};
+      }
+      commandListeners.push(fn);
+      return function () {
+        var idx = commandListeners.indexOf(fn);
+        if (idx >= 0) {
+          commandListeners.splice(idx, 1);
+        }
+      };
     }
   };
 
@@ -744,6 +860,8 @@ export function InteractiveHtmlSandbox({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
   const storagePulseTimerRef = useRef<number | null>(null);
+  const actionTimestampsRef = useRef<number[]>([]);
+  const lastForwardedCommandRef = useRef<string | null>(null);
 
   const [iframeKey, setIframeKey] = useState(0);
   const [justSynced, setJustSynced] = useState(false);
@@ -765,9 +883,36 @@ export function InteractiveHtmlSandbox({
   const sendAgentMessage = useOSStore((s) => s.sendAgentMessage);
   const streamingCardId = useOSStore((s) => s.streamingCardId);
   const uiFullscreenCard = useOSStore((s) => s.uiFullscreenCard);
+  const widgetCommandSignal = useOSStore((s) => s.widgetCommandSignal);
   const setPendingAgentDraft = useOSStore((s) => s.setPendingAgentDraft);
 
   const pluginId = plugin?.id ?? card.pluginId;
+  const pluginRef = useRef(plugin);
+  pluginRef.current = plugin;
+
+  // Forward AI / host widget commands down into the sandboxed iframe
+  useEffect(() => {
+    if (!widgetCommandSignal) return;
+    if (widgetCommandSignal.cardId !== card.id) return;
+    const dedupeKey = `${widgetCommandSignal.issuedAt}|${widgetCommandSignal.command}`;
+    if (lastForwardedCommandRef.current === dedupeKey) return;
+    const targetWindow = iframeRef.current?.contentWindow;
+    if (!targetWindow) return;
+    lastForwardedCommandRef.current = dedupeKey;
+    try {
+      targetWindow.postMessage(
+        {
+          type: 'LEARNING_WIDGET_COMMAND',
+          cardId: card.id,
+          command: widgetCommandSignal.command,
+          args: widgetCommandSignal.args ?? {},
+        },
+        '*'
+      );
+    } catch {
+      // Ignore cross-frame postMessage errors
+    }
+  }, [widgetCommandSignal, card.id]);
 
   // React to AI control_workspace_ui fullscreen signal
   useEffect(() => {
@@ -836,7 +981,7 @@ export function InteractiveHtmlSandbox({
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      if (iframeRef.current && event.source !== iframeRef.current.contentWindow) {
+      if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) {
         return;
       }
       const data = event.data;
@@ -846,6 +991,7 @@ export function InteractiveHtmlSandbox({
       const msg = data as {
         type?: unknown;
         cardId?: unknown;
+        action?: unknown;
         payload?: unknown;
         data?: unknown;
         url?: unknown;
@@ -857,6 +1003,86 @@ export function InteractiveHtmlSandbox({
         colno?: unknown;
       };
       if (msg.cardId !== card.id) {
+        return;
+      }
+
+      if (msg.type === 'LEARNING_WIDGET_ACTION') {
+        if (!consumeWidgetActionSlot(actionTimestampsRef.current)) {
+          return;
+        }
+        const action = typeof msg.action === 'string' ? msg.action : '';
+        const actionPayload =
+          msg.payload && typeof msg.payload === 'object' && !Array.isArray(msg.payload)
+            ? (msg.payload as Record<string, unknown>)
+            : {};
+        const storeState = useOSStore.getState();
+        const activePluginObj =
+          storeState.plugins.find((p) => p.id === pluginId) ?? pluginRef.current;
+
+        if (action === 'openCard') {
+          const targetCardId =
+            typeof actionPayload.targetCardId === 'string'
+              ? actionPayload.targetCardId.trim()
+              : '';
+          if (
+            targetCardId &&
+            activePluginObj?.cards.some((c) => c.id === targetCardId)
+          ) {
+            if (expandedRef.current) {
+              setExpanded(false);
+            }
+            void storeState.selectCard(targetCardId);
+          }
+          return;
+        }
+
+        if (action === 'pinSticky') {
+          const title =
+            typeof actionPayload.title === 'string'
+              ? actionPayload.title.trim().slice(0, 80)
+              : '';
+          const text =
+            typeof actionPayload.text === 'string'
+              ? actionPayload.text.trim().slice(0, 1000)
+              : '';
+          if (!title || !text) return;
+          const rawAccent =
+            typeof actionPayload.accent === 'string'
+              ? (actionPayload.accent.trim() as AccentToken)
+              : 'cream';
+          const accent: AccentToken = VALID_ACCENT_TOKENS.has(rawAccent)
+            ? rawAccent
+            : 'cream';
+          void storeState.addSticky(title, text, accent, pluginId, card.id);
+          return;
+        }
+
+        if (action === 'addPlan') {
+          const text =
+            typeof actionPayload.text === 'string'
+              ? actionPayload.text.trim().slice(0, 200)
+              : '';
+          if (!text) return;
+          const rawMin = Number(actionPayload.minutes);
+          const minutes =
+            Number.isFinite(rawMin) && rawMin > 0
+              ? Math.round(Math.min(180, Math.max(5, rawMin)))
+              : 15;
+          void storeState.addPlan(text, pluginId, card.id, minutes);
+          return;
+        }
+
+        if (action === 'recordReview') {
+          const rawRating = actionPayload.rating;
+          if (
+            typeof rawRating === 'number' &&
+            Number.isInteger(rawRating) &&
+            (rawRating === 1 || rawRating === 2 || rawRating === 3 || rawRating === 4)
+          ) {
+            void storeState.reviewCard(pluginId, card.id, rawRating);
+          }
+          return;
+        }
         return;
       }
 
@@ -908,6 +1134,9 @@ export function InteractiveHtmlSandbox({
       }
 
       if (msg.type === 'LEARNING_WIDGET_ASK_AI') {
+        if (!consumeWidgetActionSlot(actionTimestampsRef.current)) {
+          return;
+        }
         if (typeof msg.prompt === 'string') {
           const prompt = msg.prompt.trim().slice(0, 2000);
           if (prompt) {
@@ -1018,7 +1247,7 @@ export function InteractiveHtmlSandbox({
         window.clearTimeout(storagePulseTimerRef.current);
       }
     };
-  }, [card.id, problemLabels, locale]);
+  }, [card.id, pluginId, problemLabels, locale]);
 
   const customTelemetryEntries = useMemo(() => {
     if (!telemetry) return [];

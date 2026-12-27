@@ -26,6 +26,7 @@ import type {
   StudyPlanItem,
   UIActionEvent,
   UIPreferences,
+  WidgetCommandPayload,
 } from '@learning-os/shared';
 import * as api from '../lib/api';
 import {
@@ -811,6 +812,8 @@ export interface OSStoreState {
   customTools: CustomToolDefinition[];
   pendingToolProposals: PendingToolProposal[];
   referencesRevision: number;
+  widgetCommandSignal: WidgetCommandPayload | null;
+  learnerMemoryRevision: number;
   widgetTelemetry: Record<string, Record<string, unknown>>;
   cardInkAwareness: Record<string, CardInkAwarenessEntry>;
   traces: HarnessTraceEvent[];
@@ -969,6 +972,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   customTools: [],
   pendingToolProposals: [],
   referencesRevision: 0,
+  widgetCommandSignal: null,
+  learnerMemoryRevision: 0,
   widgetTelemetry: {},
   cardInkAwareness: {},
   traces: [],
@@ -3051,6 +3056,43 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     if (kind === 'references_updated' || kind === 'reference_linked') {
       set((s) => ({ referencesRevision: s.referencesRevision + 1 }));
       return true;
+    }
+
+    if (kind === 'widget_command') {
+      const raw = (
+        patch.payload && typeof patch.payload === 'object'
+          ? patch.payload
+          : patch
+      ) as Record<string, unknown>;
+      const cardId = typeof raw.cardId === 'string' ? raw.cardId.trim() : '';
+      const command = typeof raw.command === 'string' ? raw.command.trim() : '';
+      if (cardId && command) {
+        const baseIssuedAt =
+          typeof raw.issuedAt === 'string' && raw.issuedAt.trim()
+            ? raw.issuedAt.trim()
+            : new Date().toISOString();
+        const prevIssuedAt = get().widgetCommandSignal?.issuedAt;
+        const uniqueIssuedAt =
+          prevIssuedAt === baseIssuedAt
+            ? `${baseIssuedAt}#${nextUiSignalSeq()}`
+            : baseIssuedAt;
+        const nextSignal: WidgetCommandPayload = {
+          cardId,
+          command,
+          args:
+            raw.args && typeof raw.args === 'object' && !Array.isArray(raw.args)
+              ? { ...(raw.args as Record<string, unknown>) }
+              : undefined,
+          issuedAt: uniqueIssuedAt,
+        };
+        set({ widgetCommandSignal: nextSignal });
+      }
+      return false;
+    }
+
+    if (kind === 'memory_updated') {
+      set((s) => ({ learnerMemoryRevision: s.learnerMemoryRevision + 1 }));
+      return false;
     }
 
     return true;

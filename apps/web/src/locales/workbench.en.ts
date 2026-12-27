@@ -815,6 +815,9 @@ The final piece is the Permission Gate: before an Agent modifies your workspace 
   'agent.tool.update_plugin': 'Update Library Settings',
   'agent.tool.import_web_url': 'Import Web Source',
   'agent.tool.update_custom_tool': 'Propose Tool Update',
+  'agent.tool.dispatch_widget_command': 'Control Interactive Card',
+  'agent.tool.read_memory': 'Read Learner Memory',
+  'agent.tool.update_memory': 'Update Learner Memory',
   'agent.attachmentLabel': 'Annotated snapshot attached',
   'agent.attachmentRemoveAria': 'Remove attached image',
   'agent.attachmentDefaultPrompt':

@@ -729,6 +729,25 @@ export const osZhCN = {
   'cmdBar.toolLabel.update_plugin': '更新知识库',
   'cmdBar.toolLabel.import_web_url': '导入网页资料',
   'cmdBar.toolLabel.update_custom_tool': '更新自定义工具',
+  'cmdBar.toolLabel.dispatch_widget_command': '控制互动卡片',
+  'cmdBar.toolLabel.read_memory': '读取学习记忆',
+  'cmdBar.toolLabel.update_memory': '更新学习记忆',
+
+  // Settings: Long-Term Learner Memory (memory.md)
+  'settings.memory.title': '长期学习记忆（memory.md）',
+  'settings.memory.desc':
+    '保存跨学科的长期学习偏好、薄弱点与个人习惯，仅存本地 vault/memory.md；AI 会在对话中参考并在必要时更新，你可随时查看或编辑。',
+  'settings.memory.placeholder':
+    '例如：\n- 喜欢先看直觉类比，再给严格推导\n- 正在准备算法面试，优先练动态规划与图论\n- 英语解释尽量用简短地道例句',
+  'settings.memory.charCount': '{count} / {max}',
+  'settings.memory.updatedAt': '更新于 {time}',
+  'settings.memory.loading': '读取记忆中...',
+  'settings.memory.saveBtn': '保存记忆',
+  'settings.memory.clearBtn': '清空',
+  'settings.memory.saved': '已保存到本地 memory.md',
+  'settings.memory.cleared': '已清空长期学习记忆',
+  'settings.memory.errLoad': '读取长期学习记忆失败',
+  'settings.memory.errSave': '保存长期学习记忆失败',
 } as const;
 
 export type OsMessages = { [K in keyof typeof osZhCN]: string };
