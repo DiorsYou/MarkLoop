@@ -2651,6 +2651,12 @@ function openOrUpdateDesktopPetWindow(rawPayload, options = {}) {
     win.webContents.once('did-finish-load', () => {
       if (petWindow !== win || win.isDestroyed()) return;
       petWindowReady = true;
+      try {
+        // Re-assert topmost after transparent layered HWND initialization on Windows
+        win.setAlwaysOnTop(true, 'floating');
+      } catch {
+        // Ignore teardown race
+      }
       if (currentPetState && currentPetState !== nextState) {
         try {
           win.webContents.send('desktop:pet-update', currentPetState);
@@ -3139,6 +3145,7 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
   let desktopPetIpcOk = false;
   let desktopPetFallbackSvgOk = false;
   let desktopPetCustomPngOk = false;
+  let desktopPetFallbackDetail = null;
   if (hasDesktopPetBridge) {
     try {
       // 1. Open with empty default slot (imageSrc: '') -> must render inline SVG sparkle fallback with 0 broken <img>
@@ -3169,9 +3176,9 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
             smokeConsoleErrors.push(`[pet] ${msg.slice(0, 280)}`);
           }
         });
-        if (petWindow.webContents.isLoading()) {
+        if (!petWindowReady) {
           await new Promise((resolve) => {
-            const t = setTimeout(resolve, 2000);
+            const t = setTimeout(resolve, 2500);
             petWindow.webContents.once('did-finish-load', () => {
               clearTimeout(t);
               resolve();
@@ -3180,7 +3187,11 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
         }
         const fallbackProbe = await petWindow.webContents
           .executeJavaScript(
-            `(() => {
+            `(async () => {
+              const deadline = Date.now() + 1500;
+              while (Date.now() < deadline && !document.getElementById('petFallbackSvg')) {
+                await new Promise((r) => setTimeout(r, 25));
+              }
               const img = document.getElementById('petAvatar');
               const fallback = document.getElementById('petFallbackSvg');
               const svg = fallback ? fallback.querySelector('svg') : null;
@@ -3195,6 +3206,12 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
             true,
           )
           .catch(() => null);
+        const petAlwaysOnTop = petWindow.isAlwaysOnTop();
+        desktopPetFallbackDetail = {
+          fallbackProbe,
+          petAlwaysOnTop,
+          petWindowReady,
+        };
         desktopPetFallbackSvgOk = Boolean(
           fallbackProbe &&
             fallbackProbe.hasBridge &&
@@ -3202,7 +3219,7 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
             fallbackProbe.fallbackSvgVisible &&
             fallbackProbe.hasBubble &&
             fallbackProbe.hasHoverBar &&
-            petWindow.isAlwaysOnTop(),
+            petAlwaysOnTop,
         );
       }
 
@@ -3351,6 +3368,7 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
     desktopPetIpcOk,
     desktopPetFallbackSvgOk,
     desktopPetCustomPngOk,
+    ...(!desktopPetFallbackSvgOk && desktopPetFallbackDetail ? { desktopPetFallbackDetail } : {}),
     closeBehaviorIpcOk,
     rootTextLen: probe ? probe.rootTextLen : 0,
     consoleErrorCount: smokeConsoleErrors.length,
