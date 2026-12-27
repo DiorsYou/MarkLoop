@@ -762,6 +762,26 @@ export const osEn: OsMessages = {
   'cmdBar.toolLabel.dispatch_widget_command': 'Control Interactive Card',
   'cmdBar.toolLabel.read_memory': 'Read Learner Memory',
   'cmdBar.toolLabel.update_memory': 'Update Learner Memory',
+  'cmdBar.toolLabel.ask_user_choices': 'Ask User Choices',
+  'cmdBar.toolLabel.start_batch_card_extract': 'Start Batch Card Extract',
+
+  // Background batch jobs pill & popover
+  'batchJobs.pillTitle': 'View background batch jobs',
+  'batchJobs.pillRunning': 'Batch {done}/{total}',
+  'batchJobs.pillDone': '{count} jobs',
+  'batchJobs.popoverTitle': 'Background Batch Jobs',
+  'batchJobs.clearFinished': 'Clear Done',
+  'batchJobs.statusRunning': 'Running',
+  'batchJobs.statusCompleted': 'Completed',
+  'batchJobs.statusCancelled': 'Cancelled',
+  'batchJobs.statusFailed': 'Failed',
+  'batchJobs.currentItem': 'Processing: {item}',
+  'batchJobs.createdCards': '{count} cards created',
+  'batchJobs.cancelBtn': 'Cancel',
+  'batchJobs.errCancel': 'Failed to cancel batch job',
+
+  // Structured choice prompt helper copy
+  'choices.hint': 'Choose an option below to continue',
 
   // Settings: Long-Term Learner Memory (memory.md)
   'settings.memory.title': 'Long-Term Learner Memory (memory.md)',

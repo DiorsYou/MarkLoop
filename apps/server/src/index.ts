@@ -45,6 +45,7 @@ import {
   runOSHarnessLoop,
   summarizeTranscriptChunks,
 } from './harness/agent-loop.js';
+import { batchJobManager } from './harness/batch-jobs.js';
 import {
   executeCustomTool,
   pendingProposalStore,
@@ -1764,6 +1765,20 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
     return c.json(store.saveLearnerMemory(parsed.data.content));
   });
 
+  // Cancellable Background Batch Extraction Jobs
+  app.get('/api/jobs', (c) => {
+    const pluginId = c.req.query('pluginId')?.trim() || undefined;
+    return c.json({ jobs: batchJobManager.listJobs(pluginId) });
+  });
+
+  app.post('/api/jobs/:id/cancel', (c) => {
+    const job = batchJobManager.cancelJob(c.req.param('id'));
+    if (!job) {
+      return c.json({ error: 'Batch job not found' }, 404);
+    }
+    return c.json({ ok: true, job });
+  });
+
   // External MCP Server Registry & Runtime Status
   app.get('/api/mcp/servers', (c) => {
     const fullConfigs = store.listMcpServers();
@@ -1983,6 +1998,7 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
               budget: result.budget,
               offlineMode: result.offlineMode,
               modelUsed: result.modelUsed,
+              ...(result.choicePrompt ? { choicePrompt: result.choicePrompt } : {}),
             }),
           });
         }
@@ -2089,6 +2105,7 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
               offlineMode: result.offlineMode,
               modelUsed: result.modelUsed,
               statePatches: result.statePatches,
+              ...(result.choicePrompt ? { choicePrompt: result.choicePrompt } : {}),
             }),
           });
         }

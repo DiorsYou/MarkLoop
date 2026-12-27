@@ -7,6 +7,7 @@ import type {
   BentoSpan,
   CardHighlight,
   CardRenderKind,
+  ChatChoicePrompt,
   CustomToolDefinition,
   HarnessTraceEvent,
   InkAnnotationDoc,
@@ -22,6 +23,7 @@ import type {
 } from '@learning-os/shared';
 import type { VaultStore } from '../vault/store.js';
 import { formatTimeLabel } from './context-engine.js';
+import { batchJobManager, type BatchJobManager } from './batch-jobs.js';
 import {
   executeCustomTool,
   pendingProposalStore,
@@ -81,6 +83,8 @@ export interface HarnessToolContext {
   mcpManager?: McpClientManager;
   recentTraces?: HarnessTraceEvent[];
   fetchImpl?: typeof fetch;
+  batchJobManager?: BatchJobManager;
+  onChoicePrompt?: (prompt: ChatChoicePrompt) => void;
   emitTrace: (event: Omit<HarnessTraceEvent, 'id' | 'timestamp'>) => Promise<void> | void;
   emitStatePatch: (patch: StatePatchEvent) => Promise<void> | void;
 }
@@ -2429,6 +2433,115 @@ export function createDefaultToolRegistry(): ToolRegistry {
         updatedAt: saved.updatedAt,
         chars: saved.content.length,
       };
+    },
+  });
+
+  // Wave 3 — Structured Choice Cards & Cancellable Background Batch Ingestion
+  registry.registerTool({
+    name: 'ask_user_choices',
+    tier: 0,
+    source: 'builtin',
+    description:
+      '当用户意图存在多种合理方向或需要从 2–5 个学习方案中拍板时，向聊天区展示一张结构化可点击选项卡片（Tier 0）；调用后请用 1–2 句话简洁收尾，等待用户点击选择。',
+    parameters: z.object({
+      question: z.string().min(1).max(300).describe('需要用户确认或选择的清晰问题'),
+      options: z
+        .array(
+          z.object({
+            label: z.string().min(1).max(80).describe('可点击选项标题'),
+            description: z.string().max(180).optional().describe('可选简短补充说明'),
+            value: z
+              .string()
+              .max(300)
+              .optional()
+              .describe('用户点击该选项时实际发送的回复文本（默认同 label）'),
+          }),
+        )
+        .min(2)
+        .max(5)
+        .describe('2 到 5 个结构化选项'),
+    }),
+    execute: async (ctx, args) => {
+      const cleanQuestion = args.question.trim();
+      const cleanOptions = args.options
+        .map((opt) => ({
+          label: opt.label.trim(),
+          ...(opt.description?.trim() ? { description: opt.description.trim() } : {}),
+          ...(opt.value?.trim() ? { value: opt.value.trim() } : {}),
+        }))
+        .filter((opt) => opt.label.length > 0);
+
+      if (!cleanQuestion || cleanOptions.length < 2) {
+        return { ok: false, error: '至少需要提供问题文本与 2 个非空选项。' };
+      }
+
+      const prompt: ChatChoicePrompt = {
+        question: cleanQuestion,
+        options: cleanOptions,
+      };
+      ctx.onChoicePrompt?.(prompt);
+
+      return {
+        ok: true,
+        choicePrompt: prompt,
+        note: '已展示可点击选项卡片，请简洁收尾等待用户点击选择。',
+      };
+    },
+  });
+
+  registry.registerTool({
+    name: 'start_batch_card_extract',
+    tier: 1,
+    source: 'builtin',
+    description:
+      '启动可随时取消的后台批量参考资料提炼任务：按顺序逐份处理插件中的多份参考资料并持续生成 Bento 知识卡片，单份异常不会中断其余文件，且取消时保留已生成的卡片（Tier 1）。',
+    parameters: z.object({
+      pluginId: z.string().optional().describe('目标插件 ID，默认当前插件'),
+      refNames: z
+        .array(z.string().min(1))
+        .optional()
+        .describe('可选要批量提炼的参考资料文件名列表；留空则处理插件全部已启用参考资料'),
+      focus: z.string().max(300).optional().describe('可选提炼主题方向或侧重点'),
+      maxCardsPerRef: z
+        .number()
+        .int()
+        .min(1)
+        .max(5)
+        .default(2)
+        .describe('每份参考资料最多提炼的卡片数（1-5，默认 2）'),
+    }),
+    execute: async (ctx, args) => {
+      const targetPluginId = args.pluginId || ctx.pluginId;
+      if (!targetPluginId) {
+        return { ok: false, error: '请提供目标 pluginId。' };
+      }
+      try {
+        const mgr = ctx.batchJobManager ?? batchJobManager;
+        const job = mgr.startBatchExtract({
+          store: ctx.store,
+          settings: ctx.settings,
+          pluginId: targetPluginId,
+          refNames: args.refNames,
+          focus: args.focus,
+          maxCardsPerRef: args.maxCardsPerRef,
+        });
+
+        await ctx.emitStatePatch({
+          kind: 'jobs_updated',
+          pluginId: targetPluginId,
+          payload: job,
+        });
+
+        return {
+          ok: true,
+          jobId: job.id,
+          totalItems: job.totalItems,
+          job,
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return { ok: false, error: message };
+      }
     },
   });
 

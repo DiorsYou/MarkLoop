@@ -7,6 +7,7 @@ import type {
   AppLocale,
   AppSettings,
   BentoSpan,
+  ChatChoicePrompt,
   ChatMessage,
   ContextBudgetSnapshot,
   ExtractCardsRequest,
@@ -209,6 +210,7 @@ export interface AgentLoopResult {
   offlineMode: boolean;
   modelUsed: string;
   aborted?: boolean;
+  choicePrompt?: ChatChoicePrompt;
 }
 
 function isAbortSignalError(err: unknown, signal?: AbortSignal): boolean {
@@ -649,6 +651,7 @@ export async function runAgentLoop(
   let fullText = '';
   let stepCount = 1;
   let aborted = Boolean(abortSignal?.aborted);
+  let latestChoicePrompt: ChatChoicePrompt | null = null;
 
   if (!aborted) {
     if (offlineMode || !resolved) {
@@ -687,6 +690,9 @@ export async function runAgentLoop(
         enabledRefNames,
         mcpManager: activeMcpManager,
         recentTraces: recentTraceBuffer.list(30),
+        onChoicePrompt: (prompt) => {
+          latestChoicePrompt = prompt;
+        },
         emitTrace,
         emitStatePatch,
       });
@@ -788,6 +794,7 @@ export async function runAgentLoop(
     content: persistedContent,
     ...(compareCard ? { comparedCardTitle: compareCard.title } : {}),
     ...(isCrossCardScope ? { cardId: card.id, cardTitle: card.title } : {}),
+    ...(latestChoicePrompt ? { choicePrompt: latestChoicePrompt } : {}),
     modelUsed,
   });
 
@@ -815,6 +822,7 @@ export async function runAgentLoop(
     offlineMode,
     modelUsed,
     ...(aborted ? { aborted: true } : {}),
+    ...(latestChoicePrompt ? { choicePrompt: latestChoicePrompt } : {}),
   };
 }
 
@@ -837,7 +845,8 @@ function buildStableOSHarnessSystemPrefix(): string {
     '   - `control_workspace_ui` / `update_ui_preferences`：直接操控工作台（打开插件/卡片、双卡对比、切主题、折叠卡片墙、大屏全屏、启动专注倒计时）或调整字号/行高/护眼纸张底色。',
     '   - `inspect_app_diagnostics`：当用户反馈报错或启动异常时，只读查看脱敏诊断包协助排查。若用户启用了 MCP 外部服务，还可直接调用已挂载的 `mcp__*` 工具。',
     '   - `list_custom_tools` / `propose_custom_tool` / `update_custom_tool` / `save_reference_note`：当需要内置工具之外的外部查询、格式解析或可复用插件时，用 `propose_custom_tool` 起草新 Python 3 工具或用 `update_custom_tool` 提议原位升级已有工具（优先仅用标准库、从 `sys.stdin` 读取 JSON 并向 `sys.stdout` 输出 JSON，附带可试跑的 `sampleArgs`；用户审查批准前不会自动执行）；整理好的外部查询或文献摘要可用 `save_reference_note` 存入指定插件的参考资料库并自动建立检索索引。',
-    '   - `link_local_reference` / `import_web_url`：把用户提供的本地大书/文件夹零拷贝挂载到插件，或安全抓取公开网页 / `llms.txt` / GitHub 仓库并自动建立跨来源索引。',
+    '   - `link_local_reference` / `import_web_url` / `start_batch_card_extract`：把用户提供的本地大书/文件夹零拷贝挂载到插件、安全抓取公开网页 / `llms.txt` / GitHub 仓库并自动建立跨来源索引，或启动可取消的后台批量参考资料提炼任务。',
+    '   - `ask_user_choices`：当用户目标存在多种方向需拍板时，弹出 2–5 个可点击选项卡片让用户一键决定。',
     '   - `create_plan_item` / `toggle_plan_item` / `delete_plan_item`：直接编排首页「今日计划清单」。',
     '   - `pin_sticky_note` / `update_sticky_note`：创建、修改或为便签绑定 `pluginId` + `cardId` 直达入口。',
     '3. **便签直达入口黄金法则**：当本次指令附带了用户的源便签（`stickyId`）时，一旦你为它新建或定位到了最合适的插件与卡片，**务必调用 `update_sticky_note({ id: stickyId, pluginId, cardId })`**，让这张便签立刻拥有「直达 ↗」传送门！',
@@ -1095,6 +1104,7 @@ export async function runOSHarnessLoop(
   let fullText = '';
   let stepCount = 1;
   let aborted = Boolean(abortSignal?.aborted);
+  let latestChoicePrompt: ChatChoicePrompt | null = null;
 
   if (!aborted) {
     if (offlineMode || !resolved) {
@@ -1122,6 +1132,9 @@ export async function runOSHarnessLoop(
         cardId: req.cardId,
         mcpManager: activeMcpManager,
         recentTraces: recentTraceBuffer.list(30),
+        onChoicePrompt: (prompt) => {
+          latestChoicePrompt = prompt;
+        },
         emitTrace,
         emitStatePatch,
       });
@@ -1236,6 +1249,7 @@ export async function runOSHarnessLoop(
   const finalMessage = store.appendChatMessage(osChatScopeId, {
     role: 'assistant',
     content: persistedContent,
+    ...(latestChoicePrompt ? { choicePrompt: latestChoicePrompt } : {}),
     modelUsed,
   });
 
@@ -1264,6 +1278,7 @@ export async function runOSHarnessLoop(
     offlineMode,
     modelUsed,
     ...(aborted ? { aborted: true } : {}),
+    ...(latestChoicePrompt ? { choicePrompt: latestChoicePrompt } : {}),
   };
 }
 

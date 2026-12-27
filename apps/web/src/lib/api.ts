@@ -2,6 +2,7 @@ import type {
   AccentToken,
   AgentChatRequest,
   AppLocale,
+  BatchJobRecord,
   BentoSpan,
   CardRenderKind,
   CardRevision,
@@ -883,6 +884,20 @@ export async function saveLearnerMemory(content: string): Promise<LearnerMemoryD
     content: typeof target?.content === 'string' ? target.content : content,
     updatedAt: typeof target?.updatedAt === 'string' ? target.updatedAt : null,
   };
+}
+
+export async function fetchBatchJobs(pluginId?: string): Promise<BatchJobRecord[]> {
+  const query = pluginId ? `?pluginId=${encodeURIComponent(pluginId)}` : '';
+  const data = await requestJson<{ jobs?: BatchJobRecord[] }>(`/jobs${query}`);
+  return unwrapArray<BatchJobRecord>(data, ['jobs', 'items']);
+}
+
+export async function cancelBatchJob(jobId: string): Promise<BatchJobRecord> {
+  const data = await requestJson<{ ok?: boolean; job?: BatchJobRecord }>(
+    `/jobs/${encodeURIComponent(jobId)}/cancel`,
+    { method: 'POST' },
+  );
+  return unwrapObject<BatchJobRecord>(data, 'job');
 }
 
 export async function testSettings(

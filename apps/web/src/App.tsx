@@ -9,6 +9,7 @@ import {
   HelpCircle,
   Keyboard,
   Languages,
+  Layers,
   Link2,
   Loader2,
   Lock,
@@ -437,6 +438,289 @@ const SyncStatusPill = React.memo(function SyncStatusPill() {
       )}
       <span className="truncate">{label}</span>
     </button>
+  );
+});
+
+const BatchJobsPill = React.memo(function BatchJobsPill() {
+  const { t } = useOsI18n();
+  const batchJobs = useOSStore((s) => s.batchJobs);
+  const plugins = useOSStore((s) => s.plugins);
+  const refreshBatchJobs = useOSStore((s) => s.refreshBatchJobs);
+  const cancelBatchJob = useOSStore((s) => s.cancelBatchJob);
+  const dismissFinishedBatchJobs = useOSStore((s) => s.dismissFinishedBatchJobs);
+  const openPlugin = useOSStore((s) => s.openPlugin);
+
+  const [open, setOpen] = useState(false);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const runningJobs = useMemo(
+    () => batchJobs.filter((j) => j.status === 'running'),
+    [batchJobs],
+  );
+  const hasRunning = runningJobs.length > 0;
+  const hasFinished = batchJobs.length > runningJobs.length;
+  const hasFailed = batchJobs.some((j) => j.status === 'failed');
+
+  // Single safe initial fetch on connected boot
+  useEffect(() => {
+    if (isCapacitorNativeApp() && !getStoredServerBaseUrl()) return;
+    void refreshBatchJobs();
+  }, [refreshBatchJobs]);
+
+  // Poll every 2.5s strictly while at least one batch job is running (zero idle polling!)
+  useEffect(() => {
+    if (!hasRunning) return;
+    const timer = window.setInterval(() => {
+      void refreshBatchJobs();
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [hasRunning, refreshBatchJobs]);
+
+  useEffect(() => {
+    if (batchJobs.length === 0 && open) {
+      setOpen(false);
+    }
+  }, [batchJobs.length, open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [open]);
+
+  if (batchJobs.length === 0) return null;
+
+  const primaryRunning = runningJobs[0];
+  const pillFill = hasRunning ? 'fill-cream' : hasFailed ? 'fill-coral' : 'fill-mint';
+
+  const statusLabel = (status: string) => {
+    switch (status) {
+      case 'running':
+        return t('batchJobs.statusRunning');
+      case 'completed':
+        return t('batchJobs.statusCompleted');
+      case 'cancelled':
+        return t('batchJobs.statusCancelled');
+      case 'failed':
+      default:
+        return t('batchJobs.statusFailed');
+    }
+  };
+
+  const statusFill = (status: string) => {
+    switch (status) {
+      case 'running':
+        return 'fill-cream';
+      case 'completed':
+        return 'fill-mint';
+      case 'cancelled':
+        return 'bg-[var(--bg-muted)]';
+      case 'failed':
+      default:
+        return 'fill-coral';
+    }
+  };
+
+  const handleCancel = async (jobId: string) => {
+    if (cancellingId) return;
+    setCancellingId(jobId);
+    try {
+      await cancelBatchJob(jobId);
+    } finally {
+      setCancellingId(null);
+    }
+  };
+
+  return (
+    <div ref={containerRef} className="relative shrink-0">
+      <button
+        type="button"
+        data-testid="batch-jobs-pill"
+        onClick={() => setOpen((v) => !v)}
+        title={t('batchJobs.pillTitle')}
+        className={`ink-btn px-2 py-1 text-xs max-w-[116px] lg:max-w-none ${pillFill}`}
+      >
+        {hasRunning ? (
+          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+        ) : hasFailed ? (
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+        ) : (
+          <Check className="w-3.5 h-3.5 shrink-0 stroke-[2.6]" />
+        )}
+        <span className="truncate font-mono lg:font-sans">
+          {primaryRunning
+            ? t('batchJobs.pillRunning', {
+                done: primaryRunning.completedItems,
+                total: primaryRunning.totalItems,
+              })
+            : t('batchJobs.pillDone', { count: batchJobs.length })}
+        </span>
+      </button>
+
+      <AnimatePresence>
+        {open && (
+          <motion.aside
+            key="batch-jobs-popover"
+            data-no-ai-context="true"
+            initial={{ opacity: 0, y: -8, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -6, scale: 0.97 }}
+            transition={{ type: 'spring', stiffness: 440, damping: 32 }}
+            className="fixed top-[62px] right-3 z-50 w-[348px] max-w-[calc(100vw-24px)] ink-box overflow-hidden flex flex-col max-h-[72dvh]"
+          >
+            <div className="flex items-center justify-between gap-2 border-b-2 border-[var(--ink)] bg-[var(--bg-muted)] px-3 py-2 shrink-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Layers className="w-4 h-4 stroke-[2.4] shrink-0" />
+                <span className="text-xs font-black truncate">
+                  {t('batchJobs.popoverTitle')}
+                </span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {hasFinished && (
+                  <button
+                    type="button"
+                    data-testid="batch-jobs-clear"
+                    onClick={dismissFinishedBatchJobs}
+                    className="ink-btn bg-[var(--bg-surface)] px-2 py-0.5 text-[11px]"
+                  >
+                    {t('batchJobs.clearFinished')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  aria-label={t('common.close')}
+                  className="ink-btn p-1"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto ink-scroll p-2.5 space-y-2 bg-[var(--bg-paper)]">
+              {batchJobs.map((job) => {
+                const safeTotal = Math.max(1, job.totalItems);
+                const pct = Math.min(100, Math.round((job.completedItems / safeTotal) * 100));
+                const ownerPlugin = plugins.find((p) => p.id === job.pluginId);
+                return (
+                  <div
+                    key={job.id}
+                    className="rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-surface)] p-2.5 space-y-1.5 shadow-[2px_2px_0_var(--shadow-ink)] min-w-0"
+                  >
+                    <div className="flex items-start justify-between gap-2 min-w-0">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-black leading-snug break-words">
+                          {job.title}
+                        </p>
+                        {ownerPlugin && (
+                          <p className="text-[10.5px] font-bold text-[var(--ink-muted)] truncate">
+                            {ownerPlugin.name}
+                          </p>
+                        )}
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-md border-[1.5px] border-[var(--ink)] px-1.5 py-0.5 text-[10px] font-black ${statusFill(
+                          job.status,
+                        )}`}
+                      >
+                        {statusLabel(job.status)}
+                      </span>
+                    </div>
+
+                    {/* Progress bar */}
+                    <div className="space-y-1">
+                      <div className="h-2.5 w-full overflow-hidden rounded-full border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)]">
+                        <div
+                          style={{ width: `${pct}%` }}
+                          className={`h-full transition-all ${
+                            job.status === 'failed'
+                              ? 'bg-[#FFA896]'
+                              : job.status === 'completed'
+                                ? 'bg-[#6EE7B7]'
+                                : 'bg-[#7CC4FA]'
+                          }`}
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px] font-bold text-[var(--ink-soft)]">
+                        <span className="font-mono">
+                          {job.completedItems} / {job.totalItems} ({pct}%)
+                        </span>
+                        <span>
+                          {t('batchJobs.createdCards', { count: job.createdCardIds.length })}
+                        </span>
+                      </div>
+                    </div>
+
+                    {job.status === 'running' && job.currentItem && (
+                      <p className="text-[11px] font-bold text-[var(--ink-soft)] truncate">
+                        {t('batchJobs.currentItem', { item: job.currentItem })}
+                      </p>
+                    )}
+
+                    {job.error && (
+                      <p className="rounded-lg border border-[var(--ink)] fill-coral px-2 py-1 text-[11px] font-bold break-words">
+                        {job.error}
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 pt-0.5">
+                      {job.pluginId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpen(false);
+                            void openPlugin(
+                              job.pluginId,
+                              job.createdCardIds[job.createdCardIds.length - 1],
+                            );
+                          }}
+                          className="ink-btn fill-sky px-2 py-0.5 text-[11px]"
+                        >
+                          <span>{t('common.open')}</span>
+                          <ArrowUpRight className="w-3 h-3" />
+                        </button>
+                      )}
+                      {job.status === 'running' && (
+                        <button
+                          type="button"
+                          data-testid="batch-job-cancel"
+                          disabled={cancellingId === job.id}
+                          onClick={() => void handleCancel(job.id)}
+                          className="ink-btn fill-coral px-2 py-0.5 text-[11px]"
+                        >
+                          {cancellingId === job.id ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <X className="w-3 h-3" />
+                          )}
+                          <span>{t('batchJobs.cancelBtn')}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </motion.aside>
+        )}
+      </AnimatePresence>
+    </div>
   );
 });
 
@@ -929,6 +1213,7 @@ export function App() {
 
         {/* Right: Quick OS Action Buttons (compact 3-pill mobile header; full toolbar on lg+) */}
         <div className="flex items-center gap-1.5 shrink-0">
+          <BatchJobsPill />
           <SyncStatusPill />
 
           <button

@@ -52,6 +52,7 @@ import {
   saveCustomSkillFile,
 } from '../src/harness/skills.js';
 import { validateInteractiveHtml } from '../src/harness/html-validator.js';
+import { BatchJobManager, batchJobManager } from '../src/harness/batch-jobs.js';
 import {
   LibraryIndex,
 } from '../src/harness/library-index.js';
@@ -5077,5 +5078,314 @@ code = compile("1 + 1", "<str>", "eval")
     expect(crossRes.citations.every((c) => Boolean(c.pluginId && c.pluginName))).toBe(true);
     expect(crossRes.formatted).toContain(pluginA.name);
     expect(crossRes.formatted).toContain(pluginB.name);
+  });
+
+  it('supports Wave 3 ask_user_choices persistence + SSE done choicePrompt, cancellable BatchJobManager with per-item error isolation, /api/jobs routes, and start_batch_card_extract', async () => {
+    const app = createApp(store);
+    const plugin = store.listPlugins()[0];
+    const card = plugin.cards[0];
+
+    // 1. ask_user_choices captures ChatChoicePrompt directly via onChoicePrompt callback
+    let capturedPrompt: { question: string; options: Array<{ label: string; description?: string; value?: string }> } | null = null;
+    const registry = createDefaultToolRegistry();
+    const directTools = createHarnessTools(
+      {
+        store,
+        settings: store.getSettings(),
+        pluginId: plugin.id,
+        cardId: card.id,
+        onChoicePrompt: (p) => {
+          capturedPrompt = p;
+        },
+        emitTrace: () => {},
+        emitStatePatch: () => {},
+      },
+      registry,
+    );
+
+    const choiceToolRes = (await directTools.ask_user_choices.execute!(
+      {
+        question: '接下来想怎么学这一章？',
+        options: [
+          { label: '先做 2 道诊断题', description: '检测容易踩的坑', value: '/quiz 请围绕本卡出 2 道题' },
+          { label: '做成互动实验卡', description: '可视化拖滑块观察变化', value: '/lab 做一个可视化实验卡' },
+        ],
+      },
+      { toolCallId: 'w3-choice-1', messages: [] },
+    )) as { ok: boolean; choicePrompt: { question: string; options: unknown[] }; note: string };
+    expect(choiceToolRes.ok).toBe(true);
+    expect(capturedPrompt).not.toBeNull();
+    expect(capturedPrompt!.question).toBe('接下来想怎么学这一章？');
+    expect(capturedPrompt!.options).toHaveLength(2);
+
+    // 2. End-to-end mock OpenAI-compatible SSE server invoking ask_user_choices -> persists choicePrompt on assistant ChatMessage & SSE done!
+    let mockTurn = 0;
+    const mockLlmServer = http.createServer((_req, res) => {
+      mockTurn += 1;
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      });
+      if (mockTurn === 1) {
+        const toolArgs = JSON.stringify({
+          question: '你想优先巩固哪一块？',
+          options: [
+            { label: '前缀缓存原理', value: '详细讲前缀缓存' },
+            { label: '自动上下文压缩', value: '详细讲自动上下文压缩' },
+          ],
+        });
+        res.write(
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-w3-1',
+            object: 'chat.completion.chunk',
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  role: 'assistant',
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_choice_1',
+                      type: 'function',
+                      function: { name: 'ask_user_choices', arguments: toolArgs },
+                    },
+                  ],
+                },
+                finish_reason: null,
+              },
+            ],
+          })}\n\n`,
+        );
+        res.write(
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-w3-1',
+            object: 'chat.completion.chunk',
+            choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+          })}\n\n`,
+        );
+        res.write('data: [DONE]\n\n');
+        res.end();
+      } else {
+        res.write(
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-w3-2',
+            object: 'chat.completion.chunk',
+            choices: [{ index: 0, delta: { content: '请选择下面任一方向继续：' }, finish_reason: null }],
+          })}\n\n`,
+        );
+        res.write(
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-w3-2',
+            object: 'chat.completion.chunk',
+            choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+          })}\n\n`,
+        );
+        res.write('data: [DONE]\n\n');
+        res.end();
+      }
+    });
+
+    await new Promise<void>((resolve) => mockLlmServer.listen(0, '127.0.0.1', resolve));
+    const llmPort = (mockLlmServer.address() as { port: number }).port;
+
+    try {
+      store.updateSettings({
+        primary: {
+          provider: 'openai-compatible',
+          apiKey: 'mock-local-token',
+          baseUrl: `http://127.0.0.1:${llmPort}/v1`,
+          model: 'mock-choice-model',
+        },
+      });
+
+      const sseRes = await app.request('/api/agent/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pluginId: plugin.id,
+          cardId: card.id,
+          message: '帮我安排下一步学习',
+          mode: 'explain',
+        }),
+      });
+      expect(sseRes.status).toBe(200);
+      const sseEvents = parseSseEvents(await sseRes.text());
+      const doneEvt = sseEvents.find((e) => e.event === 'done');
+      expect(doneEvt).toBeDefined();
+      const doneData = doneEvt!.data as {
+        message: ChatMessage;
+        choicePrompt?: { question: string; options: Array<{ label: string }> };
+      };
+      expect(doneData.choicePrompt?.question).toBe('你想优先巩固哪一块？');
+      expect(doneData.choicePrompt?.options.map((o) => o.label)).toEqual([
+        '前缀缓存原理',
+        '自动上下文压缩',
+      ]);
+      expect(doneData.message.choicePrompt?.question).toBe('你想优先巩固哪一块？');
+
+      // Persisted cleanly in VaultStore chat history
+      const persisted = store.getChatHistory(card.id);
+      const lastAssistant = persisted[persisted.length - 1];
+      expect(lastAssistant.role).toBe('assistant');
+      expect(lastAssistant.choicePrompt?.question).toBe('你想优先巩固哪一块？');
+    } finally {
+      await new Promise<void>((resolve) => mockLlmServer.close(() => resolve()));
+      // Reset to offline settings
+      store.updateSettings({
+        primary: {
+          provider: 'deepseek',
+          apiKey: '',
+          baseUrl: 'https://api.deepseek.com/v1',
+          model: 'deepseek-chat',
+        },
+      });
+    }
+
+    // 3. BatchJobManager sequential execution with per-item error isolation
+    store.saveReferenceFile(plugin.id, 'batch-1.md', Buffer.from('# 第一章\n核心原理一', 'utf8'));
+    store.saveReferenceFile(plugin.id, 'batch-2-bad.md', Buffer.from('# 第二章\n触发异常', 'utf8'));
+    store.saveReferenceFile(plugin.id, 'batch-3.md', Buffer.from('# 第三章\n核心原理三', 'utf8'));
+
+    const isoMgr = new BatchJobManager();
+    const visitedRefs: string[] = [];
+    const startedJob = isoMgr.startBatchExtract({
+      store,
+      pluginId: plugin.id,
+      refNames: ['batch-1.md', 'batch-2-bad.md', 'batch-3.md'],
+      focus: '逐章核心考点',
+      maxCardsPerRef: 1,
+      itemExtractor: async ({ refName }) => {
+        visitedRefs.push(refName);
+        if (refName === 'batch-2-bad.md') {
+          throw new Error('corrupted file');
+        }
+        const created = store.createCard(plugin.id, {
+          title: `提炼卡：${refName}`,
+          tag: '批量提炼',
+          summary: `来自 ${refName}`,
+          renderKind: 'markdown',
+          content: `内容来自 ${refName}`,
+          accent: 'paper',
+          bentoSpan: 'square',
+          estimatedMinutes: 5,
+        });
+        return { createdCardIds: [created.id] };
+      },
+    });
+    expect(startedJob.status).toBe('running');
+    expect(startedJob.totalItems).toBe(3);
+
+    const finishedJob = await isoMgr.waitForJob(startedJob.id);
+    expect(finishedJob).not.toBeNull();
+    expect(visitedRefs).toEqual(['batch-1.md', 'batch-2-bad.md', 'batch-3.md']);
+    expect(finishedJob!.status).toBe('completed');
+    expect(finishedJob!.completedItems).toBe(3);
+    expect(finishedJob!.createdCardIds).toHaveLength(2);
+    expect(finishedJob!.error).toContain('batch-2-bad.md');
+
+    // 4. Mid-run cancelJob via HTTP /api/jobs/:id/cancel stops cleanly between items & preserves earlier created cards
+    batchJobManager.clear();
+    try {
+      let releaseFirstItem!: () => void;
+      const firstItemDone = new Promise<void>((resolve) => {
+        releaseFirstItem = resolve;
+      });
+      let gateSecondItem!: () => void;
+      const waitGate = new Promise<void>((resolve) => {
+        gateSecondItem = resolve;
+      });
+
+      const cancelVisited: string[] = [];
+      const cancelableJob = batchJobManager.startBatchExtract({
+        store,
+        pluginId: plugin.id,
+        refNames: ['batch-1.md', 'batch-2-bad.md', 'batch-3.md'],
+        itemExtractor: async ({ refName }) => {
+          cancelVisited.push(refName);
+          const created = store.createCard(plugin.id, {
+            title: `可取消卡：${refName}`,
+            tag: '批量提炼',
+            summary: `来自 ${refName}`,
+            renderKind: 'markdown',
+            content: `内容来自 ${refName}`,
+            accent: 'mint',
+            bentoSpan: 'square',
+            estimatedMinutes: 5,
+          });
+          if (refName === 'batch-1.md') {
+            releaseFirstItem();
+            await waitGate;
+          }
+          return { createdCardIds: [created.id] };
+        },
+      });
+
+      await firstItemDone;
+
+      // GET /api/jobs?pluginId=... lists the running job
+      const listJobsRes = await app.request(`/api/jobs?pluginId=${encodeURIComponent(plugin.id)}`);
+      expect(listJobsRes.status).toBe(200);
+      const listJobsJson = (await listJobsRes.json()) as {
+        jobs: Array<{ id: string; status: string }>;
+      };
+      expect(listJobsJson.jobs.some((j) => j.id === cancelableJob.id && j.status === 'running')).toBe(true);
+
+      // Cancel via POST /api/jobs/:id/cancel while item 1 is finishing
+      const cancelRes = await app.request(`/api/jobs/${cancelableJob.id}/cancel`, {
+        method: 'POST',
+      });
+      expect(cancelRes.status).toBe(200);
+      const cancelJson = (await cancelRes.json()) as {
+        ok: boolean;
+        job: { id: string; status: string };
+      };
+      expect(cancelJson.ok).toBe(true);
+      expect(cancelJson.job.status).toBe('cancelled');
+
+      // 404 on unknown job cancel
+      const cancel404 = await app.request('/api/jobs/job-missing/cancel', { method: 'POST' });
+      expect(cancel404.status).toBe(404);
+
+      // Unblock item 1 so background runner exits cleanly without starting item 2 or 3
+      gateSecondItem();
+      const cancelledFinal = await batchJobManager.waitForJob(cancelableJob.id);
+      expect(cancelledFinal!.status).toBe('cancelled');
+      expect(cancelVisited).toEqual(['batch-1.md']);
+      expect(cancelledFinal!.createdCardIds).toHaveLength(1);
+      expect(store.getCard(plugin.id, cancelledFinal!.createdCardIds[0])).not.toBeNull();
+
+      // 5. start_batch_card_extract tool starts job & emits jobs_updated patch
+      const jobPatches: Array<{ kind: string; pluginId?: string; payload?: unknown }> = [];
+      const batchTools = createHarnessTools(
+        {
+          store,
+          settings: store.getSettings(),
+          pluginId: plugin.id,
+          cardId: card.id,
+          batchJobManager: isoMgr,
+          emitTrace: () => {},
+          emitStatePatch: (p) => {
+            jobPatches.push({ kind: p.kind, pluginId: p.pluginId, payload: p.payload });
+          },
+        },
+        registry,
+      );
+      const batchToolRes = (await batchTools.start_batch_card_extract.execute!(
+        {
+          refNames: ['batch-1.md'],
+          focus: '核心原理',
+          maxCardsPerRef: 1,
+        },
+        { toolCallId: 'w3-batch-tool', messages: [] },
+      )) as { ok: boolean; jobId: string; totalItems: number; job: { status: string } };
+      expect(batchToolRes.ok).toBe(true);
+      expect(batchToolRes.totalItems).toBe(1);
+      expect(jobPatches.some((p) => p.kind === 'jobs_updated' && p.pluginId === plugin.id)).toBe(true);
+      const toolJobDone = await isoMgr.waitForJob(batchToolRes.jobId);
+      expect(toolJobDone?.status).toBe('completed');
+    } finally {
+      batchJobManager.clear();
+    }
   });
 });

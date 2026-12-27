@@ -818,6 +818,9 @@ The final piece is the Permission Gate: before an Agent modifies your workspace 
   'agent.tool.dispatch_widget_command': 'Control Interactive Card',
   'agent.tool.read_memory': 'Read Learner Memory',
   'agent.tool.update_memory': 'Update Learner Memory',
+  'agent.tool.ask_user_choices': 'Ask Clarifying Choices',
+  'agent.tool.start_batch_card_extract': 'Batch Extract Cards',
+  'agent.choice.answered': 'Answered',
   'agent.attachmentLabel': 'Annotated snapshot attached',
   'agent.attachmentRemoveAria': 'Remove attached image',
   'agent.attachmentDefaultPrompt':

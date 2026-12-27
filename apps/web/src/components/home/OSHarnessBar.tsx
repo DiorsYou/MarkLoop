@@ -64,6 +64,8 @@ const TOOL_LABEL_KEYS: Record<string, OsMessageKey> = {
   dispatch_widget_command: 'cmdBar.toolLabel.dispatch_widget_command',
   read_memory: 'cmdBar.toolLabel.read_memory',
   update_memory: 'cmdBar.toolLabel.update_memory',
+  ask_user_choices: 'cmdBar.toolLabel.ask_user_choices',
+  start_batch_card_extract: 'cmdBar.toolLabel.start_batch_card_extract',
 };
 
 function getPathLeaf(p: string): string {
@@ -96,6 +98,7 @@ export interface OSHarnessBarProps {
 export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {}) {
   const { t } = useOsI18n();
   const osCommandState = useOSStore((s) => s.osCommandState);
+  const osChoicePrompt = useOSStore((s) => s.osChoicePrompt);
   const homeSessions =
     useOSStore((s) => s.chatSessionsByScope[OS_HOME_CHAT_SCOPE]) ?? EMPTY_HOME_SESSIONS;
   const settings = useOSStore((s) => s.settings);
@@ -456,6 +459,48 @@ export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {})
     );
   };
 
+  const renderChoicePrompt = () => {
+    if (isRunning || !osChoicePrompt || osChoicePrompt.options.length === 0) {
+      return null;
+    }
+    return (
+      <div
+        data-testid="os-choice-prompt"
+        className="shrink-0 rounded-xl border-2 border-[var(--ink)] fill-sky px-3 py-2.5 space-y-2 shadow-[2px_2px_0_var(--shadow-ink)] min-w-0"
+      >
+        <div className="space-y-0.5 min-w-0">
+          <p className="text-xs font-black leading-snug break-words text-[var(--ink)]">
+            {osChoicePrompt.question}
+          </p>
+          <p className="text-[10.5px] font-bold text-[var(--ink-soft)]">
+            {t('choices.hint')}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-1.5 min-w-0">
+          {osChoicePrompt.options.map((opt, idx) => (
+            <button
+              key={`${opt.label}-${idx}`}
+              type="button"
+              data-testid="os-choice-option"
+              disabled={isRunning}
+              onClick={() => void handleExecute(opt.value || opt.label)}
+              className="ink-btn bg-[var(--bg-surface)] hover:bg-[var(--fill-cream)] w-full sm:w-auto min-w-0 max-w-full px-2.5 py-1.5 text-left flex-col items-start gap-0.5 whitespace-normal"
+            >
+              <span className="text-xs font-black leading-snug break-words">
+                {opt.label}
+              </span>
+              {opt.description && (
+                <span className="text-[10.5px] font-semibold leading-snug text-[var(--ink-soft)] break-words">
+                  {opt.description}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
   const historyPortal =
     historyOpen &&
     popoverCoords &&
@@ -568,6 +613,7 @@ export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {})
       isRunning ||
       Boolean(osCommandState.reply) ||
       Boolean(osCommandState.error) ||
+      Boolean(osChoicePrompt) ||
       osCommandState.aborted;
 
     return (
@@ -813,6 +859,8 @@ export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {})
                   )}
                 </div>
               ) : null}
+
+              {renderChoicePrompt()}
             </>
           )}
         </div>
@@ -1257,6 +1305,8 @@ export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {})
                 )}
               </div>
             )}
+
+            {renderChoicePrompt()}
           </motion.div>
         )}
       </AnimatePresence>

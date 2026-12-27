@@ -3,8 +3,10 @@ import type {
   AccentToken,
   AgentChatRequest,
   AppLocale,
+  BatchJobRecord,
   BentoSpan,
   CardRenderKind,
+  ChatChoicePrompt,
   ChatMessage,
   ChatSessionSummary,
   ContextBudgetSnapshot,
@@ -663,6 +665,44 @@ function upsertPendingProposal(
   return [proposal, ...list];
 }
 
+const dismissedBatchJobIds = new Set<string>();
+
+function upsertBatchJob(list: BatchJobRecord[], job: BatchJobRecord): BatchJobRecord[] {
+  const exists = list.some((item) => item.id === job.id);
+  if (exists) {
+    return list.map((item) => (item.id === job.id ? job : item));
+  }
+  return [job, ...list].slice(0, 20);
+}
+
+function extractChoicePrompt(raw: unknown): ChatChoicePrompt | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const question = typeof obj.question === 'string' ? obj.question.trim() : '';
+  if (!Array.isArray(obj.options)) return null;
+  const options = obj.options
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => {
+      const label = typeof item.label === 'string' ? item.label.trim() : '';
+      const description =
+        typeof item.description === 'string' && item.description.trim()
+          ? item.description.trim()
+          : undefined;
+      const value =
+        typeof item.value === 'string' && item.value.trim()
+          ? item.value.trim()
+          : undefined;
+      return {
+        label,
+        ...(description ? { description } : {}),
+        ...(value ? { value } : {}),
+      };
+    })
+    .filter((o) => o.label.length > 0);
+  if (!question || options.length === 0) return null;
+  return { question, options };
+}
+
 function extractCreatedTargetFromPatch(
   patch: Record<string, unknown>,
   locale: AppLocale,
@@ -808,6 +848,8 @@ export interface OSStoreState {
   queuedAgentMessage: QueuedAgentMessage | null;
   activeToolActivities: ToolActivityItem[];
   osCommandState: OSCommandState;
+  osChoicePrompt: ChatChoicePrompt | null;
+  batchJobs: BatchJobRecord[];
   skills: LearningSkillDefinition[];
   customTools: CustomToolDefinition[];
   pendingToolProposals: PendingToolProposal[];
@@ -920,6 +962,9 @@ export interface OSStoreState {
   setForgeOpen: (v: boolean) => void;
   saveSettings: (patch: Record<string, unknown>) => Promise<void>;
   refreshCustomTools: () => Promise<void>;
+  refreshBatchJobs: () => Promise<BatchJobRecord[]>;
+  cancelBatchJob: (jobId: string) => Promise<void>;
+  dismissFinishedBatchJobs: () => void;
   approveToolProposal: (
     proposalId: string,
     opts?: { runSample?: boolean; scriptCode?: string },
@@ -968,6 +1013,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   queuedAgentMessage: null,
   activeToolActivities: [],
   osCommandState: INITIAL_OS_COMMAND_STATE,
+  osChoicePrompt: null,
+  batchJobs: [],
   skills: getDefaultSkills(INITIAL_LOCALE),
   customTools: [],
   pendingToolProposals: [],
@@ -1482,6 +1529,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       activeOSController = null;
     }
     set((s) => ({
+      osChoicePrompt: null,
       osCommandState: {
         ...INITIAL_OS_COMMAND_STATE,
         messages: s.osCommandState.messages,
@@ -1508,6 +1556,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
 
     set((s) => ({
       error: null,
+      osChoicePrompt: null,
       osCommandState: {
         running: true,
         open: true,
@@ -1616,9 +1665,17 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
                   ? payload.reply
                   : '';
             const finalReply = accumulated || serverReply;
+            const doneChoice =
+              extractChoicePrompt(payload.choicePrompt) ??
+              extractChoicePrompt(
+                payload.message && typeof payload.message === 'object'
+                  ? (payload.message as Record<string, unknown>).choicePrompt
+                  : null,
+              );
 
             set((s) => ({
               contextBudget: serverBudget ?? s.contextBudget,
+              osChoicePrompt: doneChoice ?? s.osChoicePrompt,
               osCommandState: {
                 ...s.osCommandState,
                 running: false,
@@ -2108,17 +2165,30 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
                 : typeof payload.model === 'string'
                   ? payload.model
                   : undefined);
+            const doneChoice =
+              extractChoicePrompt(payload.choicePrompt) ??
+              extractChoicePrompt(
+                serverMsg ? (serverMsg as unknown as Record<string, unknown>).choicePrompt : null,
+              );
 
-            if (serverMsg || finalText) {
-              const assistantMsg: ChatMessage = serverMsg ?? {
-                id: `local-assistant-${Date.now()}`,
-                role: 'assistant',
-                content: finalText,
-                timestamp: new Date().toISOString(),
-                comparedCardTitle: comparedCard?.title,
-                modelUsed,
-                ...(isCrossCardScope ? { cardId, cardTitle: activeCard?.title } : {}),
-              };
+            if (serverMsg || finalText || doneChoice) {
+              const assistantMsg: ChatMessage = serverMsg
+                ? {
+                    ...serverMsg,
+                    ...(doneChoice && !serverMsg.choicePrompt
+                      ? { choicePrompt: doneChoice }
+                      : {}),
+                  }
+                : {
+                    id: `local-assistant-${Date.now()}`,
+                    role: 'assistant',
+                    content: finalText,
+                    timestamp: new Date().toISOString(),
+                    comparedCardTitle: comparedCard?.title,
+                    modelUsed,
+                    ...(isCrossCardScope ? { cardId, cardTitle: activeCard?.title } : {}),
+                    ...(doneChoice ? { choicePrompt: doneChoice } : {}),
+                  };
               set((s) => ({
                 streamingCardId: null,
                 streamingText: '',
@@ -3095,6 +3165,23 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       return false;
     }
 
+    if (kind === 'jobs_updated') {
+      const rawJob = (
+        patch.payload && typeof patch.payload === 'object'
+          ? patch.payload
+          : patch.job && typeof patch.job === 'object'
+            ? patch.job
+            : null
+      ) as BatchJobRecord | null;
+      if (rawJob && typeof rawJob.id === 'string') {
+        dismissedBatchJobIds.delete(rawJob.id);
+        set((s) => ({
+          batchJobs: upsertBatchJob(s.batchJobs, rawJob),
+        }));
+      }
+      return false;
+    }
+
     return true;
   },
 
@@ -3345,6 +3432,72 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     }
   },
 
+  refreshBatchJobs: async () => {
+    try {
+      const fetched = await api.fetchBatchJobs();
+      const prevMap = new Map(get().batchJobs.map((j) => [j.id, j]));
+      let cardsChanged = false;
+      for (const job of fetched) {
+        if (job.status === 'running') {
+          dismissedBatchJobIds.delete(job.id);
+        }
+        const prev = prevMap.get(job.id);
+        if (
+          prev &&
+          (job.completedItems > prev.completedItems ||
+            job.createdCardIds.length > prev.createdCardIds.length ||
+            (prev.status === 'running' &&
+              job.status !== 'running' &&
+              job.createdCardIds.length > 0))
+        ) {
+          cardsChanged = true;
+        }
+      }
+      const visible = fetched.filter(
+        (j) => j.status === 'running' || !dismissedBatchJobIds.has(j.id),
+      );
+      set({ batchJobs: visible });
+      if (cardsChanged) {
+        void get().refreshVault();
+      }
+      return visible;
+    } catch {
+      return get().batchJobs;
+    }
+  },
+
+  cancelBatchJob: async (jobId) => {
+    try {
+      const updated = await api.cancelBatchJob(jobId);
+      set((s) => ({
+        batchJobs: upsertBatchJob(s.batchJobs, updated),
+      }));
+      if (updated.createdCardIds.length > 0) {
+        void get().refreshVault();
+      }
+    } catch (err) {
+      set({
+        error:
+          err instanceof Error
+            ? err.message
+            : tOs(get().locale, 'batchJobs.errCancel'),
+      });
+    }
+  },
+
+  dismissFinishedBatchJobs: () => {
+    set((s) => {
+      for (const job of s.batchJobs) {
+        if (job.status !== 'running') {
+          dismissedBatchJobIds.add(job.id);
+        }
+      }
+      return {
+        batchJobs: s.batchJobs.filter((j) => j.status === 'running'),
+      };
+    });
+  },
+
   approveToolProposal: async (proposalId, opts) => {
     set({ error: null });
     try {
@@ -3582,7 +3735,10 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         [scopeId]: [],
       },
       ...(scopeId === OS_HOME_CHAT_SCOPE
-        ? { osCommandState: INITIAL_OS_COMMAND_STATE }
+        ? {
+            osChoicePrompt: null,
+            osCommandState: INITIAL_OS_COMMAND_STATE,
+          }
         : {}),
     }));
 
@@ -3643,6 +3799,11 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       const res = await api.resumeChatSession(scopeId, sessionId);
       const lastUser = [...res.messages].reverse().find((m) => m.role === 'user');
       const lastAssistant = [...res.messages].reverse().find((m) => m.role === 'assistant');
+      const tailMessage = res.messages[res.messages.length - 1];
+      const resumedChoice =
+        tailMessage?.role === 'assistant'
+          ? extractChoicePrompt(tailMessage.choicePrompt)
+          : null;
 
       set((s) => ({
         queuedAgentMessage:
@@ -3657,6 +3818,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         },
         ...(scopeId === OS_HOME_CHAT_SCOPE
           ? {
+              osChoicePrompt: resumedChoice,
               osCommandState: {
                 ...INITIAL_OS_COMMAND_STATE,
                 open: res.messages.length > 0,

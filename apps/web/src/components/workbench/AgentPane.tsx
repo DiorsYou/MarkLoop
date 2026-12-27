@@ -155,6 +155,8 @@ const TOOL_LABEL_KEY_MAP: Record<string, WorkbenchMessageKey> = {
   dispatch_widget_command: 'agent.tool.dispatch_widget_command',
   read_memory: 'agent.tool.read_memory',
   update_memory: 'agent.tool.update_memory',
+  ask_user_choices: 'agent.tool.ask_user_choices',
+  start_batch_card_extract: 'agent.tool.start_batch_card_extract',
 };
 
 function formatAttachmentTime(sec: number): string {
@@ -2071,6 +2073,12 @@ export function AgentPane({
             const isLastMessage = idx === messages.length - 1;
             const hasPrecedingUser =
               !isUser && messages.slice(0, idx).some((m) => m.role === 'user');
+            const nextUserMsg = !isUser
+              ? messages.slice(idx + 1).find((m) => m.role === 'user')
+              : undefined;
+            const hasSubsequentUser = Boolean(nextUserMsg);
+            const nextUserContent = nextUserMsg?.content.trim() ?? null;
+            const choiceDisabled = hasSubsequentUser || isStreamingHere;
             const showCrossCardPill =
               chatScopeMode === 'plugin' && isUser && Boolean(msg.cardTitle);
             const canJumpCard = Boolean(
@@ -2143,6 +2151,77 @@ export function AgentPane({
                       <SketchMarkdown content={msg.content} compact />
                     )}
                   </div>
+
+                  {/* Structured Clickable Clarification Choice Cards (Task 7: ask_user_choices) */}
+                  {!isUser &&
+                    msg.choicePrompt &&
+                    msg.choicePrompt.options.length > 0 && (
+                      <div
+                        data-testid="agent-choice-prompt"
+                        className="mt-1.5 w-full max-w-[95%] min-w-0 rounded-xl border-2 border-current fill-cream p-2 space-y-1.5 shadow-[2px_2px_0_var(--shadow-ink)]"
+                      >
+                        <div className="flex items-start justify-between gap-1.5 min-w-0">
+                          <span className="text-[11px] font-black leading-snug break-words min-w-0">
+                            {msg.choicePrompt.question}
+                          </span>
+                          {hasSubsequentUser && (
+                            <span className="px-1.5 py-0.5 rounded border border-current/50 fill-mint text-[9.5px] font-black shrink-0 inline-flex items-center gap-0.5">
+                              <Check className="w-2.5 h-2.5 shrink-0" />
+                              {t('agent.choice.answered')}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-col gap-1.5 min-w-0">
+                          {msg.choicePrompt.options.map((opt, optIdx) => {
+                            const submitValue = (opt.value || opt.label).trim();
+                            const isChosen =
+                              hasSubsequentUser &&
+                              nextUserContent !== null &&
+                              (nextUserContent === submitValue ||
+                                nextUserContent === opt.label.trim());
+                            return (
+                              <button
+                                key={`${msg.id}:choice:${optIdx}`}
+                                type="button"
+                                data-testid="agent-choice-option"
+                                disabled={choiceDisabled || !submitValue}
+                                onClick={() => {
+                                  if (!choiceDisabled && submitValue) {
+                                    handleSend(submitValue);
+                                  }
+                                }}
+                                className={`w-full min-w-0 text-left px-2.5 py-1.5 rounded-lg border-[1.5px] transition-all whitespace-normal break-words touch-manipulation ${
+                                  isChosen
+                                    ? 'border-current fill-mint font-black opacity-95'
+                                    : choiceDisabled
+                                      ? 'border-current/35 fill-paper opacity-60 cursor-not-allowed'
+                                      : 'border-current fill-paper hover:bg-[var(--fill-sky)] shadow-[1.5px_1.5px_0_var(--shadow-ink)] hover:-translate-y-[1px] active:translate-y-0 cursor-pointer'
+                                }`}
+                              >
+                                <div className="flex items-start gap-1.5 min-w-0">
+                                  <span className="px-1 py-[1px] rounded border border-current/50 fill-cream font-mono text-[9.5px] font-black shrink-0 mt-[1px]">
+                                    {optIdx + 1}
+                                  </span>
+                                  <div className="min-w-0 flex-1 space-y-0.5">
+                                    <div className="text-[11.5px] font-black leading-snug break-words">
+                                      {opt.label}
+                                    </div>
+                                    {opt.description && (
+                                      <div className="text-[10.5px] font-medium opacity-75 leading-snug break-words">
+                                        {opt.description}
+                                      </div>
+                                    )}
+                                  </div>
+                                  {isChosen && (
+                                    <Check className="w-3.5 h-3.5 shrink-0 mt-0.5 em-green" />
+                                  )}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
                   {/* Per-Message Action Bar (User: Edit & Rewind | Assistant: Copy / Save Card / Sticky / Regenerate / Rewind) */}
                   {!isStreamingHere && (

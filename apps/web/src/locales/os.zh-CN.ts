@@ -732,6 +732,26 @@ export const osZhCN = {
   'cmdBar.toolLabel.dispatch_widget_command': '控制互动卡片',
   'cmdBar.toolLabel.read_memory': '读取学习记忆',
   'cmdBar.toolLabel.update_memory': '更新学习记忆',
+  'cmdBar.toolLabel.ask_user_choices': '询问你的选择',
+  'cmdBar.toolLabel.start_batch_card_extract': '启动批量制卡',
+
+  // Background batch jobs pill & popover
+  'batchJobs.pillTitle': '查看后台批量任务进度',
+  'batchJobs.pillRunning': '批处理 {done}/{total}',
+  'batchJobs.pillDone': '任务 {count}',
+  'batchJobs.popoverTitle': '后台批量任务',
+  'batchJobs.clearFinished': '清理已完成',
+  'batchJobs.statusRunning': '运行中',
+  'batchJobs.statusCompleted': '已完成',
+  'batchJobs.statusCancelled': '已取消',
+  'batchJobs.statusFailed': '失败',
+  'batchJobs.currentItem': '正在处理：{item}',
+  'batchJobs.createdCards': '已生成 {count} 张卡片',
+  'batchJobs.cancelBtn': '取消任务',
+  'batchJobs.errCancel': '取消批量任务失败',
+
+  // Structured choice prompt helper copy
+  'choices.hint': '点击下方选项继续',
 
   // Settings: Long-Term Learner Memory (memory.md)
   'settings.memory.title': '长期学习记忆（memory.md）',
