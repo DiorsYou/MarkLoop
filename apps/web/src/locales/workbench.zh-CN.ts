@@ -150,7 +150,7 @@ export const workbenchZhCN = {
   'agent.voice.closeAria': '关闭口吻选择菜单',
   'agent.voice.default.label': '默认',
   'agent.voice.default.hint': '清晰专业、遵循当前知识库默认导师人设',
-  'agent.voice.neonCat.label': '圈圈',
+  'agent.voice.neonCat.label': '元气伴学',
   'agent.voice.neonCat.hint': '元气活力学伴，轻快比喻搭配正向鼓励',
   'agent.voice.blueWhale.label': '摸鱼鲸',
   'agent.voice.blueWhale.hint': '松弛冷幽默，用最省力的直白类比讲清难点',

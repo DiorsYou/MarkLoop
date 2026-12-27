@@ -130,6 +130,8 @@ const checks = {
   stickyPinToggleOk: Boolean(parsed && parsed.stickyPinToggleOk === true),
   hasDesktopPetBridge: Boolean(parsed && parsed.hasDesktopPetBridge === true),
   desktopPetIpcOk: Boolean(parsed && parsed.desktopPetIpcOk === true),
+  desktopPetFallbackSvgOk: Boolean(parsed && parsed.desktopPetFallbackSvgOk === true),
+  desktopPetCustomPngOk: Boolean(parsed && parsed.desktopPetCustomPngOk === true),
   closeBehaviorIpcOk: Boolean(parsed && parsed.closeBehaviorIpcOk === true),
 };
 

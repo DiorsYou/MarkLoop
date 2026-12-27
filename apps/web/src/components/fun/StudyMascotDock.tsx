@@ -18,7 +18,6 @@ import type { AccentToken } from '@learning-os/shared';
 import type { AmbientSoundMode } from '../../lib/ambientAudio';
 import { isDesktopApp } from '../../lib/desktop';
 import {
-  BUILTIN_MASCOTS,
   getMascotQuote,
   processCustomMascotFile,
   resolveActiveMascot,
@@ -26,6 +25,7 @@ import {
 import { getStudyStampDef, STUDY_STAMP_DEFS } from '../../lib/studyStamps';
 import { useOsI18n, type OsMessageKey } from '../../lib/i18n';
 import { useOSStore } from '../../store/useOSStore';
+import { PluginIcon } from '../icons/PluginIcons';
 
 function accentFill(accent: AccentToken): string {
   switch (accent) {
@@ -69,7 +69,6 @@ export function StudyMascotDock() {
   const recentUnlockedStampId = useOSStore((s) => s.recentUnlockedStampId);
 
   const setMascotEnabled = useOSStore((s) => s.setMascotEnabled);
-  const setMascotId = useOSStore((s) => s.setMascotId);
   const setCustomMascot = useOSStore((s) => s.setCustomMascot);
   const launchDesktopPet = useOSStore((s) => s.launchDesktopPet);
   const setAmbientMode = useOSStore((s) => s.setAmbientMode);
@@ -274,12 +273,18 @@ export function StudyMascotDock() {
             activeMascot.accent,
           )}`}
         >
-          <img
-            src={activeMascot.imageSrc}
-            alt={activeMascot.name}
-            className="h-full w-full rounded-[12px] object-contain select-none pointer-events-none"
-            draggable={false}
-          />
+          {activeMascot.imageSrc ? (
+            <img
+              src={activeMascot.imageSrc}
+              alt={activeMascot.name}
+              className="h-full w-full rounded-[12px] object-contain select-none pointer-events-none"
+              draggable={false}
+            />
+          ) : (
+            <span className="flex h-full w-full items-center justify-center rounded-[12px]">
+              <PluginIcon kind="spark" className="h-8 w-8" />
+            </span>
+          )}
           {ambientMode !== 'off' && (
             <span
               title={t('fun.ambient.playingIndicator')}
@@ -311,11 +316,17 @@ export function StudyMascotDock() {
             {/* Header */}
             <div className="flex items-center justify-between gap-2 border-b-2 border-[var(--ink)] fill-cream px-3 py-2 shrink-0">
               <div className="flex items-center gap-2 min-w-0">
-                <img
-                  src={activeMascot.imageSrc}
-                  alt={activeMascot.name}
-                  className="h-8 w-8 rounded-xl border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] object-contain p-0.5 shrink-0"
-                />
+                {activeMascot.imageSrc ? (
+                  <img
+                    src={activeMascot.imageSrc}
+                    alt={activeMascot.name}
+                    className="h-8 w-8 rounded-xl border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] object-contain p-0.5 shrink-0"
+                  />
+                ) : (
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] shrink-0">
+                    <PluginIcon kind="spark" className="h-6 w-6" />
+                  </span>
+                )}
                 <div className="min-w-0">
                   <p className="text-xs font-black leading-tight truncate">
                     {activeMascot.name}
@@ -366,7 +377,7 @@ export function StudyMascotDock() {
                 </button>
               )}
 
-              {/* Sleek 2-Slot Chooser: Built-in Quanquan + Custom Transparent PNG/WebP */}
+              {/* Custom Local Transparent Mascot Slot (Clean Empty Default) */}
               <div className="space-y-1.5 min-w-0">
                 <p className="text-[11px] font-black text-[var(--ink-soft)]">
                   {t('fun.mascot.chooseTitle')}
@@ -380,103 +391,70 @@ export function StudyMascotDock() {
                   className="hidden"
                 />
 
-                <div className="grid grid-cols-2 gap-2">
-                  {/* Slot 1: Iconic Original Built-in Quanquan */}
-                  {BUILTIN_MASCOTS.map((m) => {
-                    const selected = !customMascot && mascotId === m.id;
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => setMascotId(m.id)}
-                        title={m.tagline[locale]}
-                        className={`flex flex-col items-center gap-1.5 rounded-xl border-2 p-2 transition-all min-w-0 ${
-                          selected
-                            ? `border-[var(--ink)] ${accentFill(m.accent)} shadow-[2px_2px_0_var(--shadow-ink)]`
-                            : 'border-[var(--ink)]/35 bg-[var(--bg-paper)] hover:border-[var(--ink)]'
-                        }`}
-                      >
-                        <img
-                          src={m.imageSrc}
-                          alt={m.name[locale]}
-                          className="h-16 w-16 rounded-xl object-contain p-0.5 bg-[var(--bg-surface)]/80 border border-[var(--ink)]/25"
-                        />
-                        <div className="w-full text-center min-w-0">
-                          <span className="block truncate text-xs font-black leading-tight">
-                            {m.name[locale]}
-                          </span>
-                          <span className="block truncate text-[10px] font-bold text-[var(--ink-soft)] mt-0.5">
-                            {t('fun.mascot.builtinTag')}
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  })}
-
-                  {/* Slot 2: Custom Transparent PNG/WebP Upload */}
-                  <button
-                    type="button"
-                    disabled={uploading}
-                    onClick={() => fileInputRef.current?.click()}
-                    className={`flex flex-col items-center justify-center gap-1.5 rounded-xl border-2 p-2 transition-all min-w-0 ${
-                      customMascot
-                        ? 'border-[var(--ink)] fill-cream shadow-[2px_2px_0_var(--shadow-ink)]'
-                        : 'border-dashed border-[var(--ink)]/60 bg-[var(--bg-paper)] hover:border-[var(--ink)] hover:bg-[var(--fill-cream)]'
-                    }`}
-                  >
-                    {customMascot ? (
+                {customMascot ? (
+                  <div className="rounded-xl border-2 border-[var(--ink)] fill-cream p-2.5 space-y-2 shadow-[2px_2px_0_var(--shadow-ink)] min-w-0">
+                    <div className="flex items-center gap-2.5 min-w-0">
                       <img
                         src={customMascot.imageSrc}
                         alt={customMascot.name}
-                        className="h-16 w-16 rounded-xl object-contain p-0.5 bg-[var(--bg-surface)]/80 border border-[var(--ink)]/25"
+                        className="h-14 w-14 rounded-xl object-contain p-0.5 bg-[var(--bg-surface)]/85 border-[1.5px] border-[var(--ink)] shrink-0"
                       />
-                    ) : (
-                      <span className="inline-flex h-16 w-16 items-center justify-center rounded-xl border-2 border-dashed border-[var(--ink)]/45 bg-[var(--bg-surface)]/75">
-                        <Upload className="w-5 h-5 text-[var(--ink-soft)]" />
-                      </span>
-                    )}
-                    <div className="w-full text-center min-w-0">
-                      <span className="block truncate text-xs font-black leading-tight">
-                        {customMascot
-                          ? customMascot.name
-                          : t('fun.mascot.customUploadBtn')}
-                      </span>
-                      <span className="block truncate text-[10px] font-bold text-[var(--ink-soft)] mt-0.5">
-                        {customMascot
-                          ? t('fun.mascot.customReplaceBtn')
-                          : t('fun.mascot.customUploadHint')}
-                      </span>
+                      <div className="flex-1 min-w-0 space-y-1.5">
+                        <input
+                          type="text"
+                          value={customNameDraft}
+                          onChange={(e) => setCustomNameDraft(e.target.value)}
+                          onBlur={handleCommitCustomName}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') e.currentTarget.blur();
+                          }}
+                          maxLength={24}
+                          placeholder={t('fun.mascot.customNamePlaceholder')}
+                          className="ink-input w-full min-w-0 px-2 py-1 text-xs"
+                        />
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={uploading}
+                            onClick={() => fileInputRef.current?.click()}
+                            className="ink-btn bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px]"
+                          >
+                            <Upload className="w-3 h-3" />
+                            <span>{t('fun.mascot.customReplaceBtn')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCustomMascot(null);
+                              setUploadError(null);
+                            }}
+                            className="ink-btn fill-coral px-2 py-0.5 text-[10.5px]"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>{t('fun.mascot.customClearBtn')}</span>
+                          </button>
+                        </div>
+                      </div>
                     </div>
-                  </button>
-                </div>
-
-                {/* Custom Name & Reset Row (shown when a custom avatar is uploaded) */}
-                {customMascot && (
-                  <div className="pt-1 flex items-center gap-1.5 min-w-0">
-                    <input
-                      type="text"
-                      value={customNameDraft}
-                      onChange={(e) => setCustomNameDraft(e.target.value)}
-                      onBlur={handleCommitCustomName}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') e.currentTarget.blur();
-                      }}
-                      maxLength={24}
-                      placeholder={t('fun.mascot.customNamePlaceholder')}
-                      className="ink-input flex-1 min-w-0 px-2.5 py-1 text-xs"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCustomMascot(null);
-                        setUploadError(null);
-                      }}
-                      className="ink-btn fill-coral px-2 py-1 text-[11px] shrink-0"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>{t('fun.mascot.customClearBtn')}</span>
-                    </button>
                   </div>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="mascot-empty-upload-slot"
+                    disabled={uploading}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="w-full rounded-xl border-2 border-dashed border-[var(--ink)]/65 bg-[var(--bg-paper)] hover:border-[var(--ink)] hover:bg-[var(--fill-cream)] p-3 flex flex-col items-center justify-center gap-1.5 text-center transition-colors min-w-0"
+                  >
+                    <span className="inline-flex h-11 w-11 items-center justify-center rounded-xl border-2 border-dashed border-[var(--ink)]/50 bg-[var(--bg-surface)]">
+                      <Upload className="w-4 h-4 text-[var(--ink-soft)]" />
+                    </span>
+                    <span className="text-xs font-black leading-tight">
+                      {t('fun.mascot.emptySlotTitle')}
+                    </span>
+                    <span className="text-[10.5px] font-bold leading-snug text-[var(--ink-soft)]">
+                      {t('fun.mascot.emptySlotDesc')}
+                    </span>
+                  </button>
                 )}
 
                 {uploadError && (

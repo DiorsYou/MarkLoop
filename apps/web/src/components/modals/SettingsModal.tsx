@@ -29,6 +29,7 @@ import {
   Tablet,
   Trash2,
   Unlock,
+  Upload,
   Wifi,
   Wrench,
   X,
@@ -46,7 +47,7 @@ import type {
 } from '@learning-os/shared';
 import * as api from '../../lib/api';
 import { isDesktopApp } from '../../lib/desktop';
-import { resolveActiveMascot } from '../../lib/mascots';
+import { processCustomMascotFile, resolveActiveMascot } from '../../lib/mascots';
 import { STUDY_STAMP_DEFS } from '../../lib/studyStamps';
 import { useOsI18n, type OsMessageKey } from '../../lib/i18n';
 import { useOSStore } from '../../store/useOSStore';
@@ -213,6 +214,7 @@ export function SettingsModal() {
   const setSettingsOpen = useOSStore((s) => s.setSettingsOpen);
   const setSettingsTab = useOSStore((s) => s.setSettingsTab);
   const setMascotEnabled = useOSStore((s) => s.setMascotEnabled);
+  const setCustomMascot = useOSStore((s) => s.setCustomMascot);
   const launchDesktopPet = useOSStore((s) => s.launchDesktopPet);
   const dismissDesktopPet = useOSStore((s) => s.dismissDesktopPet);
   const setStampsOpen = useOSStore((s) => s.setStampsOpen);
@@ -282,6 +284,8 @@ export function SettingsModal() {
   const [memorySaving, setMemorySaving] = useState(false);
   const [memoryError, setMemoryError] = useState<string | null>(null);
   const [memoryNotice, setMemoryNotice] = useState<string | null>(null);
+  const [mascotUploadError, setMascotUploadError] = useState<string | null>(null);
+  const settingsMascotInputRef = useRef<HTMLInputElement | null>(null);
   const hideFreshTokenTimerRef = useRef<number | null>(null);
   const [remoteNotice, setRemoteNotice] = useState<string | null>(null);
   const [serverUrlDraft, setServerUrlDraft] = useState(() => api.getStoredServerBaseUrl());
@@ -1471,88 +1475,163 @@ export function SettingsModal() {
                         customMascot,
                         locale,
                       );
+                      const handleSettingsMascotFile = async (
+                        e: React.ChangeEvent<HTMLInputElement>,
+                      ) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        setMascotUploadError(null);
+                        try {
+                          const dataUrl = await processCustomMascotFile(file);
+                          const nextName =
+                            file.name.replace(/\.[^.]+$/, '').slice(0, 18) ||
+                            t('fun.mascot.customBadge');
+                          setCustomMascot({ name: nextName, imageSrc: dataUrl });
+                        } catch (err) {
+                          const code = err instanceof Error ? err.message : '';
+                          if (code === 'INVALID_IMAGE_TYPE') {
+                            setMascotUploadError(t('fun.mascot.customInvalidType'));
+                          } else if (code === 'IMAGE_TOO_LARGE') {
+                            setMascotUploadError(t('fun.mascot.customTooLarge'));
+                          } else {
+                            setMascotUploadError(t('fun.mascot.customFailed'));
+                          }
+                        }
+                      };
                       return (
                         <div
                           data-no-ai-context="true"
-                          className="rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 min-w-0"
+                          className="rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] px-2.5 py-2 space-y-2 min-w-0"
                         >
-                          <div className="flex items-center gap-2 min-w-0 flex-1">
-                            <img
-                              src={activeMascotPreview.imageSrc}
-                              alt={activeMascotPreview.name}
-                              className="h-9 w-9 rounded-xl border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] object-contain p-0.5 shrink-0"
-                            />
-                            <div className="min-w-0">
-                              <p className="text-[11.5px] font-black leading-tight truncate">
-                                {t('fun.settings.title')} · {activeMascotPreview.name}
-                              </p>
-                              <p className="text-[10.5px] font-bold text-[var(--ink-soft)] leading-snug mt-0.5 break-words">
-                                {t('fun.settings.desc')}
-                              </p>
+                          <input
+                            ref={settingsMascotInputRef}
+                            type="file"
+                            accept="image/png,image/webp,image/*"
+                            onChange={(e) => void handleSettingsMascotFile(e)}
+                            className="hidden"
+                          />
+                          <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                            <div className="flex items-center gap-2 min-w-0 flex-1">
+                              {activeMascotPreview.imageSrc ? (
+                                <img
+                                  src={activeMascotPreview.imageSrc}
+                                  alt={activeMascotPreview.name}
+                                  className="h-9 w-9 rounded-xl border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] object-contain p-0.5 shrink-0"
+                                />
+                              ) : (
+                                <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl border-2 border-dashed border-[var(--ink)]/55 bg-[var(--bg-surface)] shrink-0">
+                                  <Upload className="w-4 h-4 text-[var(--ink-muted)]" />
+                                </span>
+                              )}
+                              <div className="min-w-0">
+                                <p className="text-[11.5px] font-black leading-tight truncate">
+                                  {t('fun.settings.title')}
+                                  {activeMascotPreview.isCustom
+                                    ? ` · ${activeMascotPreview.name}`
+                                    : ''}
+                                </p>
+                                <p className="text-[10.5px] font-bold text-[var(--ink-soft)] leading-snug mt-0.5 break-words">
+                                  {activeMascotPreview.isCustom
+                                    ? t('fun.settings.desc')
+                                    : t('fun.mascot.emptySlotDesc')}
+                                </p>
+                              </div>
                             </div>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                            {isDesktopApp() && (
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                               <button
                                 type="button"
-                                data-testid="settings-desktop-pet-toggle"
-                                onClick={() => {
-                                  if (desktopPetOpen && mascotEnabled) {
-                                    void dismissDesktopPet();
-                                  } else {
-                                    void launchDesktopPet();
-                                  }
-                                }}
-                                className={`ink-btn px-2.5 py-1 text-[11px] ${
-                                  desktopPetOpen && mascotEnabled
-                                    ? 'fill-sky'
-                                    : 'bg-[var(--bg-surface)]'
-                                }`}
+                                data-testid="settings-mascot-upload"
+                                onClick={() => settingsMascotInputRef.current?.click()}
+                                className="ink-btn bg-[var(--bg-surface)] px-2.5 py-1 text-[11px]"
                               >
-                                <Monitor className="w-3.5 h-3.5" />
+                                <Upload className="w-3.5 h-3.5" />
                                 <span>
-                                  {desktopPetOpen && mascotEnabled
-                                    ? t('fun.settings.desktopPetOn')
-                                    : t('fun.settings.desktopPetOff')}
+                                  {activeMascotPreview.isCustom
+                                    ? t('fun.mascot.customReplaceBtn')
+                                    : t('fun.settings.uploadMascotBtn')}
                                 </span>
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              data-testid="settings-mascot-toggle"
-                              onClick={() => setMascotEnabled(!mascotEnabled)}
-                              className={`ink-btn px-2.5 py-1 text-[11px] ${
-                                mascotEnabled ? 'fill-mint' : 'bg-[var(--bg-surface)]'
-                              }`}
-                            >
-                              {mascotEnabled ? (
-                                <>
-                                  <Eye className="w-3.5 h-3.5" />
-                                  <span>{t('fun.settings.showBtn')}</span>
-                                </>
-                              ) : (
-                                <>
-                                  <EyeOff className="w-3.5 h-3.5" />
-                                  <span>{t('fun.settings.hiddenBtn')}</span>
-                                </>
+                              {customMascot && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCustomMascot(null);
+                                    setMascotUploadError(null);
+                                  }}
+                                  className="ink-btn fill-coral px-2 py-1 text-[11px]"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>{t('fun.mascot.customClearBtn')}</span>
+                                </button>
                               )}
-                            </button>
-                            <button
-                              type="button"
-                              data-testid="settings-open-stamps-btn"
-                              onClick={() => {
-                                setSettingsOpen(false);
-                                setStampsOpen(true);
-                              }}
-                              className="ink-btn fill-cream px-2.5 py-1 text-[11px]"
-                            >
-                              <Award className="w-3.5 h-3.5" />
-                              <span>
-                                {t('fun.settings.openStampsBtn')} (
-                                {studyStampStats.unlockedStamps.length}/{STUDY_STAMP_DEFS.length})
-                              </span>
-                            </button>
+                              {isDesktopApp() && (
+                                <button
+                                  type="button"
+                                  data-testid="settings-desktop-pet-toggle"
+                                  onClick={() => {
+                                    if (desktopPetOpen && mascotEnabled) {
+                                      void dismissDesktopPet();
+                                    } else {
+                                      void launchDesktopPet();
+                                    }
+                                  }}
+                                  className={`ink-btn px-2.5 py-1 text-[11px] ${
+                                    desktopPetOpen && mascotEnabled
+                                      ? 'fill-sky'
+                                      : 'bg-[var(--bg-surface)]'
+                                  }`}
+                                >
+                                  <Monitor className="w-3.5 h-3.5" />
+                                  <span>
+                                    {desktopPetOpen && mascotEnabled
+                                      ? t('fun.settings.desktopPetOn')
+                                      : t('fun.settings.desktopPetOff')}
+                                  </span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                data-testid="settings-mascot-toggle"
+                                onClick={() => setMascotEnabled(!mascotEnabled)}
+                                className={`ink-btn px-2.5 py-1 text-[11px] ${
+                                  mascotEnabled ? 'fill-mint' : 'bg-[var(--bg-surface)]'
+                                }`}
+                              >
+                                {mascotEnabled ? (
+                                  <>
+                                    <Eye className="w-3.5 h-3.5" />
+                                    <span>{t('fun.settings.showBtn')}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <EyeOff className="w-3.5 h-3.5" />
+                                    <span>{t('fun.settings.hiddenBtn')}</span>
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="settings-open-stamps-btn"
+                                onClick={() => {
+                                  setSettingsOpen(false);
+                                  setStampsOpen(true);
+                                }}
+                                className="ink-btn fill-cream px-2.5 py-1 text-[11px]"
+                              >
+                                <Award className="w-3.5 h-3.5" />
+                                <span>
+                                  {t('fun.settings.openStampsBtn')} (
+                                  {studyStampStats.unlockedStamps.length}/{STUDY_STAMP_DEFS.length})
+                                </span>
+                              </button>
+                            </div>
                           </div>
+                          {mascotUploadError && (
+                            <p className="text-[11px] font-black text-[var(--em-red)] break-words">
+                              {mascotUploadError}
+                            </p>
+                          )}
                         </div>
                       );
                     })()}

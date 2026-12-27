@@ -36,49 +36,45 @@ export interface ActiveMascotInfo {
 export const CUSTOM_MASCOT_STORAGE_KEY = 'markloop:custom-mascot';
 export const MAX_CUSTOM_MASCOT_DATAURL_BYTES = 180_000;
 
-export const BUILTIN_MASCOTS: MascotProfile[] = [
-  {
-    id: 'neon-cat',
-    imageSrc: './mascots/neon-cat.webp',
-    accent: 'lilac',
-    name: { 'zh-CN': '圈圈', en: 'Quanquan' },
-    tagline: {
-      'zh-CN': '圈圈划划原创伴学小精灵',
-      en: 'MarkLoop original study buddy',
+export const DEFAULT_EMPTY_MASCOT: MascotProfile = {
+  id: 'neon-cat',
+  imageSrc: '',
+  accent: 'cream',
+  name: { 'zh-CN': '桌宠挂件', en: 'Desktop Pet' },
+  tagline: {
+    'zh-CN': '上传本地透明 PNG / WebP 自定义桌宠',
+    en: 'Upload a local transparent PNG / WebP to customize',
+  },
+  quotes: {
+    'zh-CN': {
+      idle: '今天圈哪一段？打开笔记随时开工～',
+      thinking: '翻笔记查资料中，稍等一下下……',
+      celebrate: '漂亮！这一步拿捏得稳稳的，盖章奖励！',
+      encourage: '卡壳说明正在进步，换个角度再啃一遍！',
+      focus_done: '叮！专注时间到，起来伸个懒腰喝口水吧～',
+      error: '线路打了个喷嚏，检查下设置再试一次！',
     },
-    quotes: {
-      'zh-CN': {
-        idle: '今天圈哪一段？荧光笔已经拧开盖啦～',
-        thinking: '翻笔记查资料中，稍等一下下……',
-        celebrate: '漂亮！这一步拿捏得稳稳的，盖章奖励！',
-        encourage: '卡壳说明正在长脑子，换个比喻再啃一遍！',
-        focus_done: '叮！专注时间到，快伸个懒腰喝口水吧～',
-        error: '哎呀线路打了个喷嚏，检查下设置再试一次！',
-      },
-      en: {
-        idle: 'What are we circling today? Highlighter is uncapped!',
-        thinking: 'Flipping through your cards at warp speed...',
-        celebrate: 'Nailed it! That concept is officially locked in!',
-        encourage: 'Getting stuck means your brain is leveling up—let us try another angle!',
-        focus_done: 'Ding! Focus block complete—stretch and grab some water!',
-        error: 'Oops, the wire sneezed. Check settings and try again!',
-      },
+    en: {
+      idle: 'What are we circling today? Open a card and dive in!',
+      thinking: 'Flipping through your notes at warp speed...',
+      celebrate: 'Nailed it! That concept is officially locked in!',
+      encourage: 'Getting stuck means your brain is leveling up—try another angle!',
+      focus_done: 'Ding! Focus block complete—stretch and grab some water!',
+      error: 'Oops, connection hiccup. Check settings and try again!',
     },
   },
-];
+};
 
+/** Zero bundled character binaries — users optionally upload their own local transparent PNG/WebP. */
+export const BUILTIN_MASCOTS: MascotProfile[] = [];
 export const MASCOTS = BUILTIN_MASCOTS;
 
-const MASCOT_MAP = new Map<string, MascotProfile>(
-  BUILTIN_MASCOTS.map((m) => [m.id, m]),
-);
-
 export function isValidMascotId(value: unknown): value is MascotId {
-  return typeof value === 'string' && MASCOT_MAP.has(value);
+  return value === 'neon-cat';
 }
 
-export function getBuiltinMascot(id?: string): MascotProfile {
-  return (id ? MASCOT_MAP.get(id) : undefined) ?? BUILTIN_MASCOTS[0];
+export function getBuiltinMascot(_id?: string): MascotProfile {
+  return DEFAULT_EMPTY_MASCOT;
 }
 
 export const getMascotById = getBuiltinMascot;
@@ -99,7 +95,7 @@ export function loadCustomMascot(): CustomMascot | null {
     ) {
       return null;
     }
-    return { name: name || 'Custom Pal', imageSrc };
+    return { name: name || 'Desktop Pet', imageSrc };
   } catch {
     return null;
   }
@@ -117,7 +113,7 @@ export function saveCustomMascot(custom: CustomMascot): boolean {
     localStorage.setItem(
       CUSTOM_MASCOT_STORAGE_KEY,
       JSON.stringify({
-        name: custom.name.trim().slice(0, 24) || 'Custom Pal',
+        name: custom.name.trim().slice(0, 24) || 'Desktop Pet',
         imageSrc: custom.imageSrc,
       }),
     );
@@ -137,38 +133,39 @@ export function clearCustomMascot(): void {
 }
 
 export function resolveActiveMascot(
-  mascotId: MascotId | string,
+  _mascotId: MascotId | string,
   customMascot: CustomMascot | null,
   locale: AppLocale,
 ): ActiveMascotInfo {
-  const builtin = getBuiltinMascot(mascotId);
   if (customMascot && customMascot.imageSrc) {
     return {
       id: 'custom',
-      name: customMascot.name || builtin.name[locale],
-      tagline: builtin.tagline[locale],
+      name: customMascot.name || DEFAULT_EMPTY_MASCOT.name[locale],
+      tagline: DEFAULT_EMPTY_MASCOT.tagline[locale],
       imageSrc: customMascot.imageSrc,
-      accent: builtin.accent,
+      accent: 'lilac',
       isCustom: true,
     };
   }
   return {
-    id: builtin.id,
-    name: builtin.name[locale],
-    tagline: builtin.tagline[locale],
-    imageSrc: builtin.imageSrc,
-    accent: builtin.accent,
+    id: DEFAULT_EMPTY_MASCOT.id,
+    name: DEFAULT_EMPTY_MASCOT.name[locale],
+    tagline: DEFAULT_EMPTY_MASCOT.tagline[locale],
+    imageSrc: '',
+    accent: DEFAULT_EMPTY_MASCOT.accent,
     isCustom: false,
   };
 }
 
 export function getMascotQuote(
-  mascotId: MascotId | string,
+  _mascotId: MascotId | string,
   mood: MascotMood,
   locale: AppLocale,
 ): string {
-  const builtin = getBuiltinMascot(mascotId);
-  return builtin.quotes[locale]?.[mood] ?? builtin.quotes['zh-CN'][mood];
+  return (
+    DEFAULT_EMPTY_MASCOT.quotes[locale]?.[mood] ??
+    DEFAULT_EMPTY_MASCOT.quotes['zh-CN'][mood]
+  );
 }
 
 function encodeTransparentCanvas(

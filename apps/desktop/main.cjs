@@ -1724,9 +1724,13 @@ const PET_WIN_WIDTH = 240;
 const PET_WIN_HEIGHT = 240;
 const VALID_PET_MOODS = new Set(['idle', 'thinking', 'celebrate', 'encourage', 'focus_done', 'error']);
 
-const BUILTIN_PET_DEFAULTS = [
-  { id: 'neon-cat', nameZh: '圈圈', nameEn: 'Quanquan', imageSrc: './mascots/neon-cat.webp', accent: 'lilac' },
-];
+const DEFAULT_PET_PROFILE = {
+  id: 'default',
+  nameZh: '桌宠',
+  nameEn: 'Desktop Pet',
+  imageSrc: '',
+  accent: 'lilac',
+};
 
 function isDesktopPetOpen() {
   return Boolean(petWindow && !petWindow.isDestroyed());
@@ -1864,43 +1868,37 @@ function normalizeDesktopPetPayload(raw) {
       ? src.id.trim().slice(0, 40)
       : currentPetState && currentPetState.id
         ? currentPetState.id
-        : 'neon-cat';
+        : DEFAULT_PET_PROFILE.id;
 
-  const builtinMatch = BUILTIN_PET_DEFAULTS.find((b) => b.id === id) || BUILTIN_PET_DEFAULTS[0];
   const name =
     typeof src.name === 'string' && src.name.trim()
       ? src.name.trim().slice(0, 40)
       : isEn
-        ? builtinMatch.nameEn
-        : builtinMatch.nameZh;
+        ? DEFAULT_PET_PROFILE.nameEn
+        : DEFAULT_PET_PROFILE.nameZh;
 
-  let imageDataUri = resolveStickyMascotDataUri(src.imageSrc);
-  if (!imageDataUri && currentPetState && currentPetState.id === id && currentPetState.imageDataUri) {
+  const hasExplicitImageSrc = Object.prototype.hasOwnProperty.call(src, 'imageSrc');
+  let imageDataUri = resolveStickyMascotDataUri(src.imageSrc) || '';
+  if (!hasExplicitImageSrc && !imageDataUri && currentPetState && currentPetState.id === id && currentPetState.imageDataUri) {
     imageDataUri = currentPetState.imageDataUri;
-  }
-  if (!imageDataUri) {
-    imageDataUri =
-      resolveStickyMascotDataUri(builtinMatch.imageSrc) ||
-      resolveStickyMascotDataUri('./mascots/neon-cat.webp') ||
-      '';
   }
 
   const accent =
     typeof src.accent === 'string' && STICKY_ACCENTS[src.accent]
       ? src.accent
-      : builtinMatch.accent;
+      : DEFAULT_PET_PROFILE.accent;
 
   const mood =
     typeof src.mood === 'string' && VALID_PET_MOODS.has(src.mood) ? src.mood : 'idle';
 
   const fallbackQuotes = isEn
     ? [
-        'Poke! Ready to highlight the next key idea?',
+        'Poke! Upload a local transparent PNG/WebP in Settings to customize me!',
         'One small card at a time — you got this!',
         'Double-click me anytime to jump back to MarkLoop!',
       ]
     : [
-        '戳我干嘛～今天准备先圈哪一段重点呀？',
+        '戳我干嘛～在设置里上传本地透明 PNG/WebP 就能换上你的专属立绘哦！',
         '一张一张来，我已经把荧光笔准备好啦！',
         '双击我就能随时唤回圈圈划划主窗口哦～',
       ];
@@ -1923,7 +1921,7 @@ function normalizeDesktopPetPayload(raw) {
       ? src.focusTimerText.trim().slice(0, 32)
       : '';
 
-  const rawAvailable = Array.isArray(src.availableMascots)
+  const availableMascots = Array.isArray(src.availableMascots)
     ? src.availableMascots
         .filter((m) => m && typeof m === 'object' && typeof m.id === 'string' && m.id.trim())
         .map((m) => ({
@@ -1935,14 +1933,6 @@ function normalizeDesktopPetPayload(raw) {
         }))
         .slice(0, 16)
     : [];
-
-  const availableMascots =
-    rawAvailable.length > 0
-      ? rawAvailable
-      : BUILTIN_PET_DEFAULTS.map((b) => ({
-          id: b.id,
-          name: isEn ? b.nameEn : b.nameZh,
-        }));
 
   return {
     id,
@@ -2081,18 +2071,29 @@ function buildDesktopPetHtml(initialState) {
   .pet-root.dragging .pet-stage {
     cursor: grabbing;
   }
-  .pet-avatar {
+  .pet-avatar,
+  .pet-fallback {
     width: 128px;
     height: 128px;
-    object-fit: contain;
-    display: block;
+    display: flex;
+    align-items: center;
+    justify-content: center;
     pointer-events: none;
     filter: drop-shadow(0 4px 6px rgba(30, 29, 27, 0.28));
     animation: petFloat 3.2s ease-in-out infinite;
     transform-origin: center bottom;
     will-change: transform;
   }
-  .pet-stage.poked .pet-avatar {
+  .pet-avatar {
+    object-fit: contain;
+    display: block;
+  }
+  .pet-avatar.hidden,
+  .pet-fallback.hidden {
+    display: none;
+  }
+  .pet-stage.poked .pet-avatar,
+  .pet-stage.poked .pet-fallback {
     animation: petPoke 460ms cubic-bezier(0.22, 1, 0.36, 1) 1;
   }
   .mood-spark {
@@ -2217,7 +2218,22 @@ function buildDesktopPetHtml(initialState) {
     <div class="pet-interactive">
       <div id="petStage" class="pet-stage">
         <span id="moodSpark" class="mood-spark" aria-hidden="true"></span>
-        <img id="petAvatar" class="pet-avatar" draggable="false" src="${initialState.imageDataUri}" alt="${escapeHtml(initialState.name)}" />
+        <img id="petAvatar" class="pet-avatar${initialState.imageDataUri ? '' : ' hidden'}" draggable="false"${initialState.imageDataUri ? ` src="${initialState.imageDataUri}"` : ''} alt="${escapeHtml(initialState.name)}" />
+        <div id="petFallbackSvg" class="pet-fallback${initialState.imageDataUri ? ' hidden' : ''}" aria-hidden="true">
+          <svg width="108" height="108" viewBox="0 0 112 112" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <rect x="14" y="16" width="84" height="84" rx="28" fill="#1E1D1B" opacity="0.92" />
+            <rect x="10" y="12" width="84" height="84" rx="28" fill="#FFFDF7" stroke="#1E1D1B" stroke-width="3.5" />
+            <rect x="17" y="19" width="70" height="70" rx="22" stroke="#1E1D1B" stroke-width="1.5" stroke-dasharray="4 4" opacity="0.32" />
+            <path d="M52 24 C55 39 63 47 78 50 C63 53 55 61 52 76 C49 61 41 53 26 50 C41 47 49 39 52 24 Z" fill="#FDF0C4" stroke="#1E1D1B" stroke-width="3" stroke-linejoin="round" />
+            <circle cx="46" cy="49" r="2.6" fill="#1E1D1B" />
+            <circle cx="58" cy="49" r="2.6" fill="#1E1D1B" />
+            <path d="M49 55 Q52 58 55 55" stroke="#1E1D1B" stroke-width="2.2" stroke-linecap="round" fill="none" />
+            <circle cx="41.5" cy="53" r="2.6" fill="#F8C7BC" />
+            <circle cx="62.5" cy="53" r="2.6" fill="#F8C7BC" />
+            <path d="M77 25 L79 31 L85 33 L79 35 L77 41 L75 35 L69 33 L75 31 Z" fill="#E8DDFD" stroke="#1E1D1B" stroke-width="2" stroke-linejoin="round" />
+            <path d="M29 68 L30.5 72 L34.5 73.5 L30.5 75 L29 79 L27.5 75 L23.5 73.5 L27.5 72 Z" fill="#D4F3E4" stroke="#1E1D1B" stroke-width="1.8" stroke-linejoin="round" />
+          </svg>
+        </div>
       </div>
       <div class="foot-strip">
         <span id="timerPill" class="timer-pill"></span>
@@ -2237,6 +2253,7 @@ function buildDesktopPetHtml(initialState) {
       var bubbleTextEl = document.getElementById('bubbleText');
       var stageEl = document.getElementById('petStage');
       var avatarEl = document.getElementById('petAvatar');
+      var fallbackEl = document.getElementById('petFallbackSvg');
       var sparkEl = document.getElementById('moodSpark');
       var timerPillEl = document.getElementById('timerPill');
       var btnMain = document.getElementById('btnMain');
@@ -2305,15 +2322,25 @@ function buildDesktopPetHtml(initialState) {
         document.documentElement.lang = isEn ? 'en' : 'zh-CN';
         document.title = state.name || 'MarkLoop Pet';
 
-        if (state.imageDataUri && avatarEl.getAttribute('src') !== state.imageDataUri) {
-          avatarEl.setAttribute('src', state.imageDataUri);
+        if (state.imageDataUri) {
+          if (avatarEl.getAttribute('src') !== state.imageDataUri) {
+            avatarEl.setAttribute('src', state.imageDataUri);
+          }
+          avatarEl.classList.remove('hidden');
+          if (fallbackEl) fallbackEl.classList.add('hidden');
+        } else {
+          if (avatarEl.hasAttribute('src')) {
+            avatarEl.removeAttribute('src');
+          }
+          avatarEl.classList.add('hidden');
+          if (fallbackEl) fallbackEl.classList.remove('hidden');
         }
-        avatarEl.setAttribute('alt', state.name || 'Mascot');
+        avatarEl.setAttribute('alt', state.name || 'Desktop Pet');
         stageEl.setAttribute(
           'title',
           isEn
-            ? (state.name || 'Buddy') + ' · Click to poke · Drag to move · Double-click for MarkLoop'
-            : (state.name || '小搭档') + ' · 点我戳一戳 · 拖拽移动 · 双击唤回主窗'
+            ? (state.name || 'Desktop Pet') + ' · Click to poke · Drag to move · Double-click for MarkLoop'
+            : (state.name || '桌宠') + ' · 点我戳一戳 · 拖拽移动 · 双击唤回主窗'
         );
 
         btnMain.textContent = isEn ? 'Main' : '主窗';
@@ -2480,14 +2507,12 @@ function buildDesktopPetHtml(initialState) {
 }
 
 function switchToNextDesktopPetMascot() {
-  const locale = (currentPetState && currentPetState.locale) || readLocaleFromDisk();
-  const isEn = locale === 'en';
   const list =
     currentPetState &&
     Array.isArray(currentPetState.availableMascots) &&
     currentPetState.availableMascots.length > 0
       ? currentPetState.availableMascots
-      : BUILTIN_PET_DEFAULTS.map((b) => ({ id: b.id, name: isEn ? b.nameEn : b.nameZh }));
+      : [];
   if (list.length <= 1) return { ok: false };
   const currentId = currentPetState ? currentPetState.id : list[0].id;
   const idx = list.findIndex((m) => m.id === currentId);
@@ -2495,23 +2520,6 @@ function switchToNextDesktopPetMascot() {
   if (!next || !next.id) return { ok: false };
 
   emitDesktopPetEvent({ type: 'switch_mascot', mascotId: next.id });
-
-  // Optimistically update built-in mascot right away so switching feels instantaneous even if main window is hidden
-  const builtin = BUILTIN_PET_DEFAULTS.find((b) => b.id === next.id);
-  if (builtin) {
-    openOrUpdateDesktopPetWindow(
-      {
-        ...(currentPetState || {}),
-        id: builtin.id,
-        name: next.name || (isEn ? builtin.nameEn : builtin.nameZh),
-        imageSrc: builtin.imageSrc,
-        accent: builtin.accent,
-        locale,
-        bubbleText: '',
-      },
-      { createIfClosed: false },
-    );
-  }
   return { ok: true, mascotId: next.id };
 }
 
@@ -2524,8 +2532,8 @@ function showDesktopPetContextMenu() {
     Array.isArray(currentPetState.availableMascots) &&
     currentPetState.availableMascots.length > 0
       ? currentPetState.availableMascots
-      : BUILTIN_PET_DEFAULTS.map((b) => ({ id: b.id, name: isEn ? b.nameEn : b.nameZh }));
-  const activeId = currentPetState ? currentPetState.id : 'neon-cat';
+      : [];
+  const activeId = currentPetState ? currentPetState.id : DEFAULT_PET_PROFILE.id;
 
   const template = [
     {
@@ -2545,21 +2553,6 @@ function showDesktopPetContextMenu() {
               checked: m.id === activeId,
               click: () => {
                 emitDesktopPetEvent({ type: 'switch_mascot', mascotId: m.id });
-                const builtin = BUILTIN_PET_DEFAULTS.find((b) => b.id === m.id);
-                if (builtin) {
-                  openOrUpdateDesktopPetWindow(
-                    {
-                      ...(currentPetState || {}),
-                      id: builtin.id,
-                      name: m.name,
-                      imageSrc: builtin.imageSrc,
-                      accent: builtin.accent,
-                      locale,
-                      bubbleText: '',
-                    },
-                    { createIfClosed: false },
-                  );
-                }
               },
             })),
           },
@@ -3144,23 +3137,22 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
   }
 
   let desktopPetIpcOk = false;
+  let desktopPetFallbackSvgOk = false;
+  let desktopPetCustomPngOk = false;
   if (hasDesktopPetBridge) {
     try {
+      // 1. Open with empty default slot (imageSrc: '') -> must render inline SVG sparkle fallback with 0 broken <img>
       const openRes = await win.webContents.executeJavaScript(
         `window.learningOSDesktop.openDesktopPet({
-          id: 'neon-cat',
-          name: '圈圈',
-          imageSrc: './mascots/neon-cat.webp',
+          id: 'default',
+          name: '桌宠',
+          imageSrc: '',
           accent: 'lilac',
           locale: 'zh-CN',
-          quotes: ['喵～测试冒泡'],
-          bubbleText: '圈圈桌宠就位！',
+          quotes: ['上传本地透明 PNG/WebP 即可自定义桌宠！'],
+          bubbleText: '桌宠就位！',
           mood: 'celebrate',
-          focusTimerText: '24:59',
-          availableMascots: [
-            { id: 'neon-cat', name: '圈圈' },
-            { id: 'custom', name: '自定义桌宠' }
-          ]
+          focusTimerText: '24:59'
         })`,
         true,
       );
@@ -3168,7 +3160,6 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
         `window.learningOSDesktop.isDesktopPetOpen()`,
         true,
       );
-      let petDomOk = false;
       if (petWindow && !petWindow.isDestroyed()) {
         petWindow.webContents.on('console-message', (details, legacyLevel, legacyMessage) => {
           const isObj = details && typeof details === 'object' && 'level' in details;
@@ -3187,14 +3178,16 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
             });
           });
         }
-        const petProbe = await petWindow.webContents
+        const fallbackProbe = await petWindow.webContents
           .executeJavaScript(
             `(() => {
               const img = document.getElementById('petAvatar');
-              const src = img ? img.getAttribute('src') || '' : '';
+              const fallback = document.getElementById('petFallbackSvg');
+              const svg = fallback ? fallback.querySelector('svg') : null;
               return {
                 hasBridge: Boolean(window.petBridge && typeof window.petBridge.setPosition === 'function' && typeof window.petBridge.openContextMenu === 'function'),
-                hasInlineWebp: src.startsWith('data:image/webp;base64,'),
+                imgHiddenWithoutSrc: Boolean(img && img.classList.contains('hidden') && !img.hasAttribute('src')),
+                fallbackSvgVisible: Boolean(fallback && !fallback.classList.contains('hidden') && svg),
                 hasBubble: Boolean(document.getElementById('speechBubble')),
                 hasHoverBar: Boolean(document.getElementById('hoverBar')),
               };
@@ -3202,19 +3195,22 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
             true,
           )
           .catch(() => null);
-        petDomOk = Boolean(
-          petProbe &&
-            petProbe.hasBridge &&
-            petProbe.hasInlineWebp &&
-            petProbe.hasBubble &&
-            petProbe.hasHoverBar &&
+        desktopPetFallbackSvgOk = Boolean(
+          fallbackProbe &&
+            fallbackProbe.hasBridge &&
+            fallbackProbe.imgHiddenWithoutSrc &&
+            fallbackProbe.fallbackSvgVisible &&
+            fallbackProbe.hasBubble &&
+            fallbackProbe.hasHoverBar &&
             petWindow.isAlwaysOnTop(),
         );
       }
+
+      // 2. Update with a synthetic transparent PNG data URI -> must switch cleanly to <img> and hide SVG fallback
       const updateRes = await win.webContents.executeJavaScript(
         `window.learningOSDesktop.updateDesktopPet({
           id: 'custom',
-          name: 'Quanquan',
+          name: 'Desktop Pet',
           imageSrc: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
           accent: 'lilac',
           locale: 'en',
@@ -3223,6 +3219,28 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
         })`,
         true,
       );
+      if (petWindow && !petWindow.isDestroyed()) {
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        const customProbe = await petWindow.webContents
+          .executeJavaScript(
+            `(() => {
+              const img = document.getElementById('petAvatar');
+              const fallback = document.getElementById('petFallbackSvg');
+              const src = img ? img.getAttribute('src') || '' : '';
+              return {
+                imgVisibleWithPng: Boolean(img && !img.classList.contains('hidden') && src.startsWith('data:image/png;base64,')),
+                fallbackHidden: Boolean(fallback && fallback.classList.contains('hidden')),
+              };
+            })()`,
+            true,
+          )
+          .catch(() => null);
+        desktopPetCustomPngOk = Boolean(
+          customProbe && customProbe.imgVisibleWithPng && customProbe.fallbackHidden,
+        );
+      }
+
+      // 3. Close cleanly -> isDesktopPetOpen === false
       const closeRes = await win.webContents.executeJavaScript(
         `window.learningOSDesktop.closeDesktopPet()`,
         true,
@@ -3236,10 +3254,11 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
           openRes.ok === true &&
           openRes.open === true &&
           isOpenAfterOpen === true &&
-          petDomOk &&
+          desktopPetFallbackSvgOk &&
           updateRes &&
           updateRes.ok === true &&
           updateRes.open === true &&
+          desktopPetCustomPngOk &&
           closeRes &&
           closeRes.ok === true &&
           closeRes.open === false &&
@@ -3330,6 +3349,8 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
     floatStickyIpcOk,
     stickyPinToggleOk,
     desktopPetIpcOk,
+    desktopPetFallbackSvgOk,
+    desktopPetCustomPngOk,
     closeBehaviorIpcOk,
     rootTextLen: probe ? probe.rootTextLen : 0,
     consoleErrorCount: smokeConsoleErrors.length,

@@ -3689,7 +3689,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       mood: s.mascotMood.mood,
       ...(bubbleText ? { bubbleText } : {}),
       ...(focusTimerText ? { focusTimerText } : {}),
-      availableMascots,
+      ...(availableMascots.length > 0 ? { availableMascots } : {}),
     };
   },
 
