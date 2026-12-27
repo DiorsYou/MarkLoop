@@ -105,21 +105,23 @@ flowchart LR
 
 ```text
 MarkLoop/
-├── packages/shared/       # 前后端共享 TypeScript 类型定义（知识库、卡片、多会话历史、选项卡片、后台批处理、学习记忆、双向事件、圈画、同步、桌面桥接）
-├── apps/server/           # Hono + Node.js 本地服务、VaultStore、增量同步、本地媒体流与 AI 助教调度
+├── packages/shared/       # 前后端共享 TS 类型（卡片、会话、圈画、记忆、批处理、同步）
+├── apps/server/           # Hono + Node.js 本地服务、VaultStore、增量同步与 AI 调度
 │   └── src/
-│       ├── vault/         # 本地文件存储、多会话历史、圈画标注、memory.md、同步元数据、SQLite FTS5 检索、FSRS 复习、历史版本、vault/tools
-│       ├── llm/           # 多模型 BYOK 路由与实时可用模型探测
-│       └── harness/       # 上下文引擎、html-validator.ts、batch-jobs.ts、12 个内置命令 + /lab 规范、MCP 客户端、自定义工具、文档提取、跨库索引
-├── apps/web/              # React 19 + Vite + Tailwind CSS + Zustand 前端、离线 PDF 精读、PWA 与 IndexedDB 同步
+│       ├── vault/         # 本地存储、会话、圈画、memory.md、FTS5、FSRS、历史与工具
+│       ├── llm/           # 6 家 BYOK 模型路由与可用模型探测
+│       └── harness/       # 上下文引擎、HTML 校验、批处理、命令、MCP 与工具集
+├── apps/web/              # React 19 + Vite + Tailwind + Zustand 前端、PDF 与 PWA
 │   ├── public/            # Web App Manifest、Service Worker 与应用图标
-│   └── src/locales/       # 解耦的强类型多语言词典（os 与 workbench 分域维护）
-├── apps/desktop/          # Electron 独立桌面外壳（主进程内嵌服务、系统托盘、右键菜单、原生弹窗、桌面悬浮便签）
-├── apps/mobile/           # Capacitor Android 壳工程配置与图标生成脚本（复用 apps/web/dist）
-├── .github/workflows/     # Windows 与 Android 安装包打包配置
-├── examples/tools/        # 自定义 Python 工具示例（stdin JSON -> stdout JSON 协议）
-└── docs/images/           # 中英文说明文档界面截图
+│   └── src/locales/       # 强类型语言词典（os 与 workbench；自用可在此新增语言）
+├── apps/desktop/          # Electron 桌面外壳（托盘、右键菜单、弹窗、悬浮便签）
+├── apps/mobile/           # Capacitor Android 壳配置与图标脚本（复用 apps/web/dist）
+├── .github/workflows/     # Windows 与 Android 打包配置
+├── examples/tools/        # 自定义 Python 工具协议示例
+└── docs/images/           # 中英文说明文档截图
 ```
+
+> 如需自用扩展其他界面语言，复制 `apps/web/src/locales/os.en.ts` 与 `apps/web/src/locales/workbench.en.ts` 翻译，并在 `packages/shared/src/index.ts` 扩展 `AppLocale`、在 `apps/web/src/lib/i18n.ts`（及 `i18nCore.ts`、`workbenchI18n.ts`）中注册，运行 `npm run typecheck` 即可校验完整键覆盖。
 
 ## 环境要求
 
@@ -180,26 +182,6 @@ node apps/desktop/scripts/install-local.mjs --dir D:\MarkLoop --portable
 # 错题复盘
 结合当前卡片和我的划重点，总结 3 个容易忽略的边界条件，并出 2 道简短自测题。
 ```
-
-## 添加你自己的界面语言
-
-圈圈划划默认内置简体中文与英文，所有界面文案都集中在 `apps/web/src/locales/` 下的强类型词典文件（`os.<lang>.ts` 与 `workbench.<lang>.ts`）里。如果你想在自己的分支里适配其他语言（如日语、韩语、法语、西班牙语、德语），或直接贡献翻译，只需 4 步：
-
-1. **复制并翻译两份英文词典**：
-   - `apps/web/src/locales/os.en.ts` → `apps/web/src/locales/os.<lang>.ts`（类型 `OsMessages`）
-   - `apps/web/src/locales/workbench.en.ts` → `apps/web/src/locales/workbench.<lang>.ts`（类型 `WorkbenchMessages`）
-   - 翻译时保留 `{count}`、`{title}` 等花括号占位符。
-2. **在 `packages/shared/src/index.ts` 中扩展 `AppLocale`**（例如 `'zh-CN' | 'en' | 'ja'`）。
-3. **注册新词典与语言切换入口**：
-   - `apps/web/src/lib/i18nCore.ts`（`normalizeLocale`、`hasStoredLocale`、`getStoredLocale`、`tOs`）
-   - `apps/web/src/lib/i18n.ts`（`createScopedI18n<OsMessages>({ ... })`）
-   - `apps/web/src/components/workbench/workbenchI18n.ts`（`createScopedI18n<WorkbenchMessages>({ ... })`）
-   - 在 `apps/web/src/App.tsx` 与 `apps/web/src/components/modals/SettingsModal.tsx` 中添加对应的语言切换项。
-4. **运行类型检查确保 100% 键完整覆盖**：
-   ```bash
-   npm run typecheck
-   ```
-   TypeScript 会自动校验是否漏翻或拼错任何词条。非常欢迎提交新语言 PR！
 
 ## 关于这个项目
 

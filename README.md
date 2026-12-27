@@ -105,21 +105,23 @@ flowchart LR
 
 ```text
 MarkLoop/
-├── packages/shared/       # Shared TypeScript contracts (workspaces, cards, chat sessions, choices, batch jobs, memory, widget bus, ink, sync, desktop bridge)
-├── apps/server/           # Hono + Node.js local server, VaultStore, delta sync, local media streaming, and agent loop
+├── packages/shared/       # Shared TS contracts (cards, sessions, ink, memory, jobs, sync)
+├── apps/server/           # Hono + Node.js server, VaultStore, delta sync & agent loop
 │   └── src/
-│       ├── vault/         # File-based storage, chat-sessions, annotations, memory.md, sync-meta, SQLite FTS5, FSRS, revisions, vault/tools
-│       ├── llm/           # Multi-provider BYOK router and live model discovery
-│       └── harness/       # Context engine, html-validator.ts, batch-jobs.ts, 12 built-in skills + /lab spec, MCP client, custom tools, extractors, library index
-├── apps/web/              # React 19 + Vite + Tailwind CSS + Zustand frontend, offline PDF reader, PWA & IndexedDB sync
-│   ├── public/            # Web App Manifest, Service Worker, and app icons
-│   └── src/locales/       # Decoupled typed i18n dictionaries (os & workbench)
-├── apps/desktop/          # Electron desktop shell (in-process server, system tray, context menu, dialogs, floating stickies)
-├── apps/mobile/           # Capacitor Android shell config & launcher icon generator wrapping apps/web/dist
-├── .github/workflows/     # Windows & Android release packaging workflows
-├── examples/tools/        # Standalone example scripts showing the custom Python tool contract
-└── docs/images/           # Bilingual documentation screenshots (EN & zh-CN)
+│       ├── vault/         # Storage, chat-sessions, annotations, memory.md, FTS5, FSRS, tools
+│       ├── llm/           # 6-provider BYOK router & live model discovery
+│       └── harness/       # Context engine, html-validator, batch-jobs, skills, MCP, tools
+├── apps/web/              # React 19 + Vite + Tailwind + Zustand UI, PDF reader & PWA sync
+│   ├── public/            # Web App Manifest, Service Worker & app icons
+│   └── src/locales/       # Typed UI dictionaries (os & workbench; add your own language here)
+├── apps/desktop/          # Electron shell (tray, context menu, dialogs, floating stickies)
+├── apps/mobile/           # Capacitor Android config & icon generator (wraps apps/web/dist)
+├── .github/workflows/     # Windows & Android release workflows
+├── examples/tools/        # Example custom Python tool contract script
+└── docs/images/           # Bilingual documentation screenshots
 ```
+
+> To localize MarkLoop into another language for your own use, copy `apps/web/src/locales/os.en.ts` and `apps/web/src/locales/workbench.en.ts`, extend `AppLocale` in `packages/shared/src/index.ts`, register them in `apps/web/src/lib/i18n.ts` (`i18nCore.ts` & `workbenchI18n.ts`), and run `npm run typecheck` to verify full key coverage.
 
 ## Prerequisites
 
@@ -180,26 +182,6 @@ Drop any Markdown file into `<vault>/skills/<name>.md` to register a `/<name>` c
 # Mistake Review
 Summarize the 3 most common edge-case pitfalls from the current card and my highlights, then ask 2 short check questions.
 ```
-
-## Add Your Own UI Language
-
-MarkLoop ships with Simplified Chinese and English out of the box, and every UI string lives in strongly typed dictionaries under `apps/web/src/locales/` (`os.<lang>.ts` and `workbench.<lang>.ts`)—making it straightforward to localize a fork or contribute a new language (e.g. Japanese, Korean, French, Spanish, German):
-
-1. **Copy and translate the two English dictionaries**:
-   - `apps/web/src/locales/os.en.ts` → `apps/web/src/locales/os.<lang>.ts` (typed as `OsMessages`)
-   - `apps/web/src/locales/workbench.en.ts` → `apps/web/src/locales/workbench.<lang>.ts` (typed as `WorkbenchMessages`)
-   - Keep `{placeholder}` tokens (such as `{count}` or `{title}`) intact.
-2. **Add your locale code to `AppLocale`** in `packages/shared/src/index.ts` (for example, `'zh-CN' | 'en' | 'ja'`).
-3. **Register the dictionaries and locale helpers**:
-   - `apps/web/src/lib/i18nCore.ts` (`normalizeLocale`, `hasStoredLocale`, `getStoredLocale`, `tOs`)
-   - `apps/web/src/lib/i18n.ts` (`createScopedI18n<OsMessages>({ ... })`)
-   - `apps/web/src/components/workbench/workbenchI18n.ts` (`createScopedI18n<WorkbenchMessages>({ ... })`)
-   - Add a language option to the switcher controls in `apps/web/src/App.tsx` and `apps/web/src/components/modals/SettingsModal.tsx`.
-4. **Verify 100% key coverage with TypeScript**:
-   ```bash
-   npm run typecheck
-   ```
-   TypeScript will flag any missing or misspelled key automatically. Pull requests adding new UI languages are warmly welcome!
 
 ## About This Project
 
