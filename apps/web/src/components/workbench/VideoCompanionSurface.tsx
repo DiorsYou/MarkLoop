@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type {
   AppLocale,
@@ -35,7 +35,13 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { getReferenceRawUrl, transcribeMedia } from '../../lib/api';
+import * as api from '../../lib/api';
+import {
+  REMOTE_TOKEN_STORAGE_KEY,
+  getReferenceRawUrl,
+  getStoredServerBaseUrl,
+  transcribeMedia,
+} from '../../lib/api';
 import {
   isDesktopApp,
   listDesktopCaptureSources,
@@ -62,6 +68,127 @@ const DIFF_SETTLE_THRESHOLD = 0.028;
 const DIFF_POLL_MS = 2000;
 const AUTO_CAPTURE_COOLDOWN_MS = 12_000;
 const AUDIO_SLICE_MS = 45_000;
+
+function buildFallbackVideoFrameUrl(
+  pluginId: string,
+  cardId: string,
+  note: VideoHighlightNote
+): string | null {
+  if (note.frameAssetId) {
+    const base = getStoredServerBaseUrl();
+    const path = `/api/plugins/${encodeURIComponent(pluginId)}/cards/${encodeURIComponent(cardId)}/frames/${encodeURIComponent(note.frameAssetId)}`;
+    const full = base ? `${base}${path}` : path;
+    if (typeof window !== 'undefined') {
+      try {
+        const token = window.localStorage.getItem(REMOTE_TOKEN_STORAGE_KEY)?.trim();
+        if (token) {
+          return `${full}?token=${encodeURIComponent(token)}`;
+        }
+      } catch {
+        // Ignore storage read errors
+      }
+    }
+    return full;
+  }
+  return note.frameDataUrl ?? null;
+}
+
+async function resolveVideoFrameUrlSafe(
+  pluginId: string,
+  cardId: string,
+  note: VideoHighlightNote
+): Promise<string | null> {
+  const resolver = (
+    api as {
+      resolveVideoFrameUrl?: (
+        pId: string,
+        cId: string,
+        n: VideoHighlightNote
+      ) => Promise<string | null>;
+    }
+  ).resolveVideoFrameUrl;
+  if (resolver) {
+    try {
+      const resolved = await resolver(pluginId, cardId, note);
+      if (resolved) return resolved;
+    } catch {
+      // Fall through to legacy/direct URL fallback
+    }
+  }
+  return buildFallbackVideoFrameUrl(pluginId, cardId, note);
+}
+
+interface VideoFrameThumbProps {
+  pluginId: string;
+  cardId: string;
+  note: VideoHighlightNote;
+  alt: string;
+  title: string;
+  circleHint: string;
+  onOpenEditor: (resolvedUrl: string) => void;
+}
+
+const VideoFrameThumb = memo(function VideoFrameThumb({
+  pluginId,
+  cardId,
+  note,
+  alt,
+  title,
+  circleHint,
+  onOpenEditor,
+}: VideoFrameThumbProps) {
+  const [resolvedUrl, setResolvedUrl] = useState<string | null>(
+    () => note.frameDataUrl ?? null
+  );
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setFailed(false);
+    if (!note.frameAssetId && !note.frameDataUrl) {
+      setResolvedUrl(null);
+      return;
+    }
+    if (note.frameDataUrl && !note.frameAssetId) {
+      setResolvedUrl(note.frameDataUrl);
+      return;
+    }
+    void resolveVideoFrameUrlSafe(pluginId, cardId, note).then((url) => {
+      if (!cancelled) {
+        setResolvedUrl(url);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pluginId, cardId, note]);
+
+  if (failed || !resolvedUrl) return null;
+
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpenEditor(resolvedUrl);
+      }}
+      title={title}
+      className="mt-1.5 w-full aspect-video rounded-lg border-[1.5px] border-current overflow-hidden bg-black relative group/thumb block cursor-pointer"
+    >
+      <img
+        src={resolvedUrl}
+        alt={alt}
+        loading="lazy"
+        onError={() => setFailed(true)}
+        className="w-full h-full object-cover block"
+      />
+      <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded border border-current fill-cream text-[9.5px] font-black inline-flex items-center gap-0.5 opacity-90 group-hover/thumb:opacity-100 shadow-[1px_1px_0_var(--shadow-ink)]">
+        <Pencil className="w-2.5 h-2.5" />
+        {circleHint}
+      </span>
+    </button>
+  );
+});
 
 function formatSeconds(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
@@ -321,10 +448,41 @@ export function VideoCompanionSurface({
     return [...list].sort((a, b) => a.timestampSec - b.timestampSec);
   }, [card.videoMeta?.notes]);
 
-  const boundRefRawUrl = useMemo(() => {
+  const [boundRefRawUrl, setBoundRefRawUrl] = useState<string | null>(() => {
     const refName = card.videoMeta?.sourceRefName;
     if (!refName) return null;
-    return getReferenceRawUrl(pluginId, refName);
+    const hasAsyncResolver = Boolean(
+      (api as { resolveReferenceMediaUrl?: unknown }).resolveReferenceMediaUrl
+    );
+    return hasAsyncResolver ? null : getReferenceRawUrl(pluginId, refName);
+  });
+
+  useEffect(() => {
+    const refName = card.videoMeta?.sourceRefName;
+    if (!refName) {
+      setBoundRefRawUrl(null);
+      return;
+    }
+    let cancelled = false;
+    const resolver = (
+      api as {
+        resolveReferenceMediaUrl?: (pId: string, rName: string) => Promise<string>;
+      }
+    ).resolveReferenceMediaUrl;
+    if (resolver) {
+      void resolver(pluginId, refName)
+        .then((url) => {
+          if (!cancelled) setBoundRefRawUrl(url || null);
+        })
+        .catch(() => {
+          if (!cancelled) setBoundRefRawUrl(getReferenceRawUrl(pluginId, refName));
+        });
+    } else {
+      setBoundRefRawUrl(getReferenceRawUrl(pluginId, refName));
+    }
+    return () => {
+      cancelled = true;
+    };
   }, [pluginId, card.videoMeta?.sourceRefName]);
 
   const effectiveVideoSrc =
@@ -1090,13 +1248,19 @@ export function VideoCompanionSurface({
     setCaptureFeedback(t('video.deletedFrameFeedback'));
   };
 
-  const handleOpenSavedFrameEditor = (note: VideoHighlightNote) => {
-    if (!note.frameDataUrl) return;
+  const handleOpenSavedFrameEditor = async (
+    note: VideoHighlightNote,
+    resolvedSnapshotUrl?: string
+  ) => {
+    const snapshotUrl =
+      resolvedSnapshotUrl ??
+      (await resolveVideoFrameUrlSafe(pluginId, card.id, note));
+    if (!snapshotUrl) return;
     setFrameStrokes([]);
     setFrameNoteTitle(note.title || '');
     setSaveFrameAsNote(false);
     setFrameEditor({
-      snapshotUrl: note.frameDataUrl,
+      snapshotUrl,
       timeSec: note.timestampSec,
       timeLabel: note.timeLabel || formatSeconds(note.timestampSec),
     });
@@ -1130,7 +1294,7 @@ export function VideoCompanionSurface({
           <button
             type="button"
             onClick={() => setSourceMode('local')}
-            className={`px-2.5 py-1 rounded-lg text-xs font-black inline-flex items-center gap-1 transition-all cursor-pointer ${
+            className={`px-2.5 py-1 rounded-lg text-xs font-black inline-flex items-center gap-1 transition-colors cursor-pointer ${
               sourceMode === 'local'
                 ? 'fill-cream border-[1.5px] border-current shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                 : 'opacity-75 hover:opacity-100'
@@ -1142,7 +1306,7 @@ export function VideoCompanionSurface({
           <button
             type="button"
             onClick={() => setSourceMode('capture')}
-            className={`px-2.5 py-1 rounded-lg text-xs font-black inline-flex items-center gap-1 transition-all cursor-pointer ${
+            className={`px-2.5 py-1 rounded-lg text-xs font-black inline-flex items-center gap-1 transition-colors cursor-pointer ${
               sourceMode === 'capture'
                 ? 'fill-mint border-[1.5px] border-current shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                 : 'opacity-75 hover:opacity-100'
@@ -1259,7 +1423,7 @@ export function VideoCompanionSurface({
                   key={src.id}
                   type="button"
                   onClick={() => void startDisplayMediaCapture(src.name, src.id)}
-                  className="rounded-xl border-2 border-current fill-paper hover:bg-[var(--fill-cream)] p-1.5 text-left flex flex-col gap-1 transition-all cursor-pointer"
+                  className="rounded-xl border-2 border-current fill-paper hover:bg-[var(--fill-cream)] p-1.5 text-left flex flex-col gap-1 transition-colors cursor-pointer"
                 >
                   <div className="aspect-video w-full rounded-lg border border-current/40 overflow-hidden bg-black/85">
                     {src.thumbnailDataUrl ? (
@@ -1682,7 +1846,7 @@ export function VideoCompanionSurface({
                         handleSeekToNote(note);
                       }
                     }}
-                    className={`rounded-xl border-2 border-current p-2 transition-all cursor-pointer text-left ${
+                    className={`rounded-xl border-2 border-current p-2 transition-colors cursor-pointer text-left ${
                       isActive
                         ? 'fill-cream shadow-[2px_2px_0_var(--shadow-ink)]'
                         : 'fill-paper hover:bg-[var(--bg-muted)]'
@@ -1738,28 +1902,18 @@ export function VideoCompanionSurface({
                     <p className="text-[11px] font-medium leading-relaxed opacity-85">
                       {note.summary}
                     </p>
-                    {note.frameDataUrl && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleOpenSavedFrameEditor(note);
-                        }}
+                    {(note.frameAssetId || note.frameDataUrl) && (
+                      <VideoFrameThumb
+                        pluginId={pluginId}
+                        cardId={card.id}
+                        note={note}
+                        alt={t('video.capturedFrameAlt', {
+                          time: note.timeLabel || formatSeconds(note.timestampSec),
+                        })}
                         title={t('video.thumbOpenEditorTitle')}
-                        className="mt-1.5 w-full aspect-video rounded-lg border-[1.5px] border-current overflow-hidden bg-black relative group/thumb block cursor-pointer"
-                      >
-                        <img
-                          src={note.frameDataUrl}
-                          alt={t('video.capturedFrameAlt', {
-                            time: note.timeLabel || formatSeconds(note.timestampSec),
-                          })}
-                          className="w-full h-full object-cover block"
-                        />
-                        <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded border border-current fill-cream text-[9.5px] font-black inline-flex items-center gap-0.5 opacity-90 group-hover/thumb:opacity-100 shadow-[1px_1px_0_var(--shadow-ink)]">
-                          <Pencil className="w-2.5 h-2.5" />
-                          {t('video.thumbCircleHint')}
-                        </span>
-                      </button>
+                        circleHint={t('video.thumbCircleHint')}
+                        onOpenEditor={(url) => void handleOpenSavedFrameEditor(note, url)}
+                      />
                     )}
                   </div>
                 );

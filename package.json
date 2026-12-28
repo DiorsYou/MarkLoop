@@ -1,6 +1,6 @@
 {
   "name": "learning-os",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "description": "圈圈划划 (MarkLoop) — Local-first personal learning workspace and AI study assistant",
   "workspaces": [
@@ -13,6 +13,7 @@
     "build": "npm run build -w @learning-os/shared && npm run build -w @learning-os/server && npm run build -w @learning-os/web",
     "typecheck": "npm run typecheck -w @learning-os/shared && npm run typecheck -w @learning-os/server && npm run typecheck -w @learning-os/web",
     "test": "npm run test -w @learning-os/server",
+    "version:sync": "node scripts/sync-version.mjs",
     "desktop:prepare": "npm run build && npm --prefix apps/desktop run prepare-bundle",
     "desktop": "npm run desktop:prepare && npm --prefix apps/desktop run start",
     "desktop:pack": "npm run desktop:prepare && npm --prefix apps/desktop run pack:dir",

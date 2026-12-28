@@ -8,10 +8,13 @@ import {
   ExternalLink,
   FileText,
   FolderOpen,
+  Globe,
   HardDrive,
+  Paperclip,
   Play,
   RefreshCw,
   Sparkles,
+  Trash2,
   Unlink,
   Wand2,
 } from 'lucide-react';
@@ -84,14 +87,17 @@ export interface ReferenceLibraryPanelProps {
   references: ReferenceFileItem[];
   linkedRefs: LinkedReferenceItem[];
   desktopMode: boolean;
+  canMountLocalDir?: boolean;
   refNotice: string | null;
   expanded: boolean;
   onToggleExpanded: () => void;
   togglingRefName: string | null;
+  deletingRefName?: string | null;
   unlinkingId: string | null;
   reindexing: boolean;
   streamingActive: boolean;
   onToggleSource: (ref: ReferenceFileItem) => void;
+  onDeleteSource?: (ref: ReferenceFileItem) => void;
   onUnlink: (link: LinkedReferenceItem) => void;
   onRevealPath: (localPath: string) => void;
   onReindex: () => void;
@@ -99,20 +105,25 @@ export interface ReferenceLibraryPanelProps {
   onAskAgentDigest: () => void;
   onOpenVideoCompanion?: (ref: ReferenceFileItem) => void;
   onOpenPdfReader?: (ref: ReferenceFileItem) => void;
+  onTriggerUpload?: () => void;
+  onOpenUrlImport?: () => void;
 }
 
 export function ReferenceLibraryPanel({
   references,
   linkedRefs,
   desktopMode,
+  canMountLocalDir = desktopMode,
   refNotice,
   expanded,
   onToggleExpanded,
   togglingRefName,
+  deletingRefName = null,
   unlinkingId,
   reindexing,
   streamingActive,
   onToggleSource,
+  onDeleteSource,
   onUnlink,
   onRevealPath,
   onReindex,
@@ -120,8 +131,11 @@ export function ReferenceLibraryPanel({
   onAskAgentDigest,
   onOpenVideoCompanion,
   onOpenPdfReader,
+  onTriggerUpload,
+  onOpenUrlImport,
 }: ReferenceLibraryPanelProps) {
   const { locale, t } = useWorkbenchI18n();
+  const showLocalReveal = desktopMode && canMountLocalDir;
 
   const enabledRefCount = useMemo(
     () => references.filter((r) => r.enabled !== false).length,
@@ -243,8 +257,8 @@ export function ReferenceLibraryPanel({
       {/* Expanded Unified View: Optional Folder Chips + ONE Deduplicated Source Scrollbox + Footer */}
       {expanded && (
         <div className="space-y-1.5 pt-1 border-t border-dashed border-current/25">
-          {/* Compact Folder Mount Chips ONLY for directory links */}
-          {folderLinks.length > 0 && (
+          {/* Compact Folder Mount Chips ONLY for directory links when local mount is supported */}
+          {canMountLocalDir && folderLinks.length > 0 && (
             <div className="flex flex-wrap items-center gap-1">
               {folderLinks.map((folder) => (
                 <div
@@ -259,7 +273,7 @@ export function ReferenceLibraryPanel({
                   <span className="px-1 rounded border border-current/50 fill-mint text-[8.5px] font-black leading-tight shrink-0">
                     {t('wall.refFolderBadge')}
                   </span>
-                  {desktopMode && (
+                  {showLocalReveal && (
                     <button
                       type="button"
                       onClick={() => onRevealPath(folder.localPath)}
@@ -301,7 +315,7 @@ export function ReferenceLibraryPanel({
                   <div
                     key={ref.id}
                     title={ref.sourceUrl || revealTarget || refName}
-                    className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border transition-all text-[10.5px] ${
+                    className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border transition-colors text-[10.5px] ${
                       isEnabled
                         ? 'border-current/60 fill-paper font-black'
                         : 'border-dashed border-current/35 bg-[var(--bg-muted)] opacity-55 font-bold'
@@ -373,7 +387,7 @@ export function ReferenceLibraryPanel({
                         </span>
                       )}
 
-                      {desktopMode && revealTarget && (
+                      {showLocalReveal && revealTarget && (
                         <button
                           type="button"
                           onClick={() => onRevealPath(revealTarget)}
@@ -384,7 +398,7 @@ export function ReferenceLibraryPanel({
                           <ExternalLink className="w-2.5 h-2.5" />
                         </button>
                       )}
-                      {matchedLink && (
+                      {matchedLink && canMountLocalDir ? (
                         <button
                           type="button"
                           disabled={unlinkingId === matchedLink.id}
@@ -395,14 +409,26 @@ export function ReferenceLibraryPanel({
                         >
                           <Unlink className="w-2.5 h-2.5" />
                         </button>
-                      )}
+                      ) : onDeleteSource ? (
+                        <button
+                          type="button"
+                          disabled={deletingRefName === refName}
+                          onClick={() => onDeleteSource(ref)}
+                          title={t('wall.refDeleteTitle')}
+                          aria-label={t('wall.refDeleteAria')}
+                          className="p-0.5 rounded border border-current/45 fill-paper hover:bg-[var(--fill-coral)] cursor-pointer disabled:opacity-45"
+                        >
+                          <Trash2 className="w-2.5 h-2.5" />
+                        </button>
+                      ) : null}
                     </div>
                   </div>
                 );
               })}
 
               {/* Fallback rows if a file link is not yet represented in references */}
-              {orphanFileLinks.map((link) => (
+              {canMountLocalDir &&
+                orphanFileLinks.map((link) => (
                 <div
                   key={link.id}
                   title={link.localPath}
@@ -416,7 +442,7 @@ export function ReferenceLibraryPanel({
                     <span className="px-1 py-[1px] rounded border border-current/45 fill-mint text-[9px] font-black leading-none">
                       {t('wall.localBadge')}
                     </span>
-                    {desktopMode && (
+                    {showLocalReveal && (
                       <button
                         type="button"
                         onClick={() => onRevealPath(link.localPath)}
@@ -446,6 +472,26 @@ export function ReferenceLibraryPanel({
           {/* Single Clean Footer Action Row */}
           {references.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              {!canMountLocalDir && onTriggerUpload && (
+                <button
+                  type="button"
+                  onClick={onTriggerUpload}
+                  className="ink-btn fill-sky py-1 px-2 text-[10.5px] font-black inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <Paperclip className="w-3 h-3 shrink-0" />
+                  {t('wall.refQuickUpload')}
+                </button>
+              )}
+              {!canMountLocalDir && onOpenUrlImport && (
+                <button
+                  type="button"
+                  onClick={onOpenUrlImport}
+                  className="ink-btn fill-paper py-1 px-2 text-[10.5px] font-black inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <Globe className="w-3 h-3 shrink-0" />
+                  {t('wall.refQuickUrl')}
+                </button>
+              )}
               <button
                 type="button"
                 disabled={reindexing}

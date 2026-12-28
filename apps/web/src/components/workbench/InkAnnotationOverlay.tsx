@@ -769,7 +769,7 @@ export function InkDockControl({
         {/* Magnetic Snap Preview Strip While Dragging */}
         {dockDrag && (
           <div
-            className={`pointer-events-none absolute flex items-center justify-center border-2 border-dashed border-current rounded-xl transition-all ${
+            className={`pointer-events-none absolute flex items-center justify-center border-2 border-dashed border-current rounded-xl transition-opacity ${
               dockDrag.previewSide === 'left'
                 ? 'left-1 top-6 bottom-6 w-11'
                 : dockDrag.previewSide === 'right'
@@ -905,7 +905,7 @@ export function InkDockControl({
               }}
               title={t('ink.tool.cursor')}
               aria-label={t('ink.tool.cursor')}
-              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-all touch-none cursor-pointer shrink-0 ${
+              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-colors touch-none cursor-pointer shrink-0 ${
                 !isDrawMode
                   ? 'border-current fill-mint shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                   : 'border-transparent hover:border-current/40'
@@ -920,7 +920,7 @@ export function InkDockControl({
               onClick={() => handleSelectTool('pencil')}
               title={t('ink.tool.pencil')}
               aria-label={t('ink.tool.pencil')}
-              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-all touch-none cursor-pointer shrink-0 ${
+              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-colors touch-none cursor-pointer shrink-0 ${
                 isDrawMode && activeTool === 'pencil'
                   ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                   : 'border-transparent hover:border-current/40'
@@ -935,7 +935,7 @@ export function InkDockControl({
               onClick={() => handleSelectTool('pen')}
               title={t('ink.tool.pen')}
               aria-label={t('ink.tool.pen')}
-              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-all touch-none cursor-pointer shrink-0 ${
+              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-colors touch-none cursor-pointer shrink-0 ${
                 isDrawMode && activeTool === 'pen'
                   ? 'border-current fill-sky shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                   : 'border-transparent hover:border-current/40'
@@ -950,7 +950,7 @@ export function InkDockControl({
               onClick={() => handleSelectTool('highlighter')}
               title={t('ink.tool.highlighter')}
               aria-label={t('ink.tool.highlighter')}
-              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-all touch-none cursor-pointer shrink-0 ${
+              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-colors touch-none cursor-pointer shrink-0 ${
                 isDrawMode && activeTool === 'highlighter'
                   ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                   : 'border-transparent hover:border-current/40'
@@ -967,7 +967,7 @@ export function InkDockControl({
               }
               title={t('ink.tool.shapes')}
               aria-label={t('ink.tool.shapes')}
-              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-all touch-none cursor-pointer shrink-0 ${
+              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-colors touch-none cursor-pointer shrink-0 ${
                 isShapeActive || openFlyout === 'shapes'
                   ? 'border-current fill-lilac shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                   : 'border-transparent hover:border-current/40'
@@ -999,7 +999,7 @@ export function InkDockControl({
               title={t('ink.tool.eraser')}
               aria-label={t('ink.tool.eraser')}
               aria-expanded={openFlyout === 'eraser'}
-              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-all touch-none cursor-pointer shrink-0 ${
+              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-colors touch-none cursor-pointer shrink-0 ${
                 isDrawMode && activeTool === 'eraser'
                   ? 'border-current fill-coral shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                   : 'border-transparent hover:border-current/40'
@@ -1016,7 +1016,7 @@ export function InkDockControl({
               }
               title={t('ink.colorWidthTitle')}
               aria-label={t('ink.colorWidthTitle')}
-              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] rounded-xl border-[1.5px] transition-all touch-none cursor-pointer shrink-0 inline-flex items-center justify-center ${
+              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] rounded-xl border-[1.5px] transition-colors touch-none cursor-pointer shrink-0 inline-flex items-center justify-center ${
                 openFlyout === 'style'
                   ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                   : 'border-transparent hover:border-current/40'
@@ -1243,7 +1243,7 @@ export function InkDockControl({
                   data-testid="eraser-mode-precision"
                   onClick={() => setEraserMode('precision')}
                   title={t('ink.eraser.modePrecisionHint')}
-                  className={`px-2 py-1 rounded-md text-[11px] font-black transition-all cursor-pointer truncate ${
+                  className={`px-2 py-1 rounded-md text-[11px] font-black transition-colors cursor-pointer truncate ${
                     eraserMode === 'precision'
                       ? 'border border-current fill-coral shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                       : 'border border-transparent opacity-75 hover:opacity-100'
@@ -1256,7 +1256,7 @@ export function InkDockControl({
                   data-testid="eraser-mode-stroke"
                   onClick={() => setEraserMode('stroke')}
                   title={t('ink.eraser.modeStrokeHint')}
-                  className={`px-2 py-1 rounded-md text-[11px] font-black transition-all cursor-pointer truncate ${
+                  className={`px-2 py-1 rounded-md text-[11px] font-black transition-colors cursor-pointer truncate ${
                     eraserMode === 'stroke'
                       ? 'border border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                       : 'border border-transparent opacity-75 hover:opacity-100'
@@ -1281,7 +1281,7 @@ export function InkDockControl({
                         type="button"
                         data-testid={`eraser-size-${preset.id}`}
                         onClick={() => setEraserSize(preset.id)}
-                        className={`min-h-[36px] px-1.5 py-1 rounded-lg border-[1.5px] inline-flex items-center justify-center gap-1.5 text-[11px] font-black transition-all cursor-pointer ${
+                        className={`min-h-[36px] px-1.5 py-1 rounded-lg border-[1.5px] inline-flex items-center justify-center gap-1.5 text-[11px] font-black transition-colors cursor-pointer ${
                           active
                             ? 'border-current fill-sky shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                             : 'border-current/35 fill-paper hover:bg-[var(--bg-muted)]'
@@ -1306,7 +1306,7 @@ export function InkDockControl({
                 data-testid="eraser-highlighter-only"
                 onClick={() => setEraserHighlighterOnly(!eraserHighlighterOnly)}
                 title={t('ink.eraser.highlighterOnlyHint')}
-                className={`w-full px-2 py-1.5 rounded-lg border-[1.5px] flex items-center justify-between gap-2 text-[11px] font-black transition-all cursor-pointer ${
+                className={`w-full px-2 py-1.5 rounded-lg border-[1.5px] flex items-center justify-between gap-2 text-[11px] font-black transition-colors cursor-pointer ${
                   eraserHighlighterOnly
                     ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                     : 'border-current/40 fill-paper hover:bg-[var(--bg-muted)]'
@@ -1444,6 +1444,9 @@ export function InkAnnotationOverlay({
   const strokesRef = useRef<InkStroke[]>(strokes);
   strokesRef.current = strokes;
   const draftStrokeRef = useRef<InkStroke | null>(null);
+  const isDrawModeRef = useRef(isDrawMode);
+  isDrawModeRef.current = isDrawMode;
+  const hasMeasuredSizeRef = useRef(false);
   const activePointerIdRef = useRef<number | null>(null);
   const eraserSessionSnapshotRef = useRef<InkStroke[] | null>(null);
   const eraserDidEraseRef = useRef<boolean>(false);
@@ -1459,19 +1462,39 @@ export function InkAnnotationOverlay({
     }
   }, [activeTool, isDrawMode]);
 
-  // Keep SVG coordinate dimensions & viewport height synced
+  // Sync SVG coordinate dimensions lazily whenever draw mode activates or ink strokes exist
+  useEffect(() => {
+    if (!isDrawMode && strokes.length === 0) return;
+    const rootEl = rootRef.current;
+    if (!rootEl) return;
+    const w = Math.max(1, rootEl.clientWidth);
+    const h = Math.max(1, rootEl.clientHeight);
+    setSurfaceSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+  }, [isDrawMode, strokes.length]);
+
+  // Keep SVG coordinate dimensions & viewport height synced via rAF-coalesced ResizeObserver
+  // (no redundant window.resize; skips idle overlays with zero strokes during fast resize)
   useEffect(() => {
     const rootEl = rootRef.current;
     if (!rootEl) return;
 
     const scrollParent = hideDock ? null : findScrollAncestor(rootEl);
+    let rafId: number | null = null;
 
     const measure = () => {
       const w = Math.max(1, rootEl.clientWidth);
       const h = Math.max(1, rootEl.clientHeight);
-      setSurfaceSize((prev) =>
-        prev.w === w && prev.h === h ? prev : { w, h }
-      );
+      const needsSurfaceSync =
+        !hasMeasuredSizeRef.current ||
+        isDrawModeRef.current ||
+        strokesRef.current.length > 0 ||
+        draftStrokeRef.current !== null;
+      hasMeasuredSizeRef.current = true;
+      if (needsSurfaceSync) {
+        setSurfaceSize((prev) =>
+          prev.w === w && prev.h === h ? prev : { w, h }
+        );
+      }
       if (!hideDock) {
         const visibleH = scrollParent
           ? Math.max(220, Math.min(h, scrollParent.clientHeight - 20))
@@ -1480,16 +1503,25 @@ export function InkAnnotationOverlay({
       }
     };
 
+    const scheduleMeasure = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        measure();
+      });
+    };
+
     measure();
-    const ro = new ResizeObserver(measure);
+    const ro = new ResizeObserver(scheduleMeasure);
     ro.observe(rootEl);
     if (scrollParent) {
       ro.observe(scrollParent);
     }
-    window.addEventListener('resize', measure);
     return () => {
       ro.disconnect();
-      window.removeEventListener('resize', measure);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
     };
   }, [hideDock]);
 

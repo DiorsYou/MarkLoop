@@ -1,36 +1,44 @@
 import { create } from 'zustand';
-import type {
-  AccentToken,
-  AgentChatRequest,
-  AppLocale,
-  BatchJobRecord,
-  BentoSpan,
-  CardRenderKind,
-  ChatChoicePrompt,
-  ChatMessage,
-  ChatSessionSummary,
-  ContextBudgetSnapshot,
-  CustomToolDefinition,
-  DesktopCloseBehavior,
-  DesktopPetPayload,
-  ExtractCardsRequest,
-  ExtractCardsResponse,
-  ForgePluginRequest,
-  HarnessTraceEvent,
-  InkRegionContext,
-  KnowledgeCard,
-  KnowledgePluginWithCards,
-  LearningSkillDefinition,
-  OSCommandRequest,
-  PendingToolProposal,
-  PluginChatSessionGroup,
-  PublicSettings,
-  StickyNote,
-  StudyPlanItem,
-  TutorVoiceSkin,
-  UIActionEvent,
-  UIPreferences,
-  WidgetCommandPayload,
+import {
+  scheduleFsrsReview,
+  type AccentToken,
+  type AgentChatRequest,
+  type AppLocale,
+  type BatchJobRecord,
+  type BentoSpan,
+  type CardOriginChat,
+  type CardRenderKind,
+  type ChatChoicePrompt,
+  type ChatMessage,
+  type ChatSessionSummary,
+  type ContextBudgetSnapshot,
+  type CustomToolDefinition,
+  type DesktopCloseBehavior,
+  type DesktopPetPayload,
+  type ExtractCardsRequest,
+  type ExtractCardsResponse,
+  type ForgePluginRequest,
+  type FSRSRating,
+  type HarnessTraceEvent,
+  type InkRegionContext,
+  type KnowledgeCard,
+  type KnowledgePluginWithCards,
+  type LearningSkillDefinition,
+  type OSCommandRequest,
+  type PeerSyncConfig,
+  type PendingToolProposal,
+  type PluginChatSessionGroup,
+  type PublicSettings,
+  type RuntimeCapabilities,
+  type RuntimeMode,
+  type StickyNote,
+  type StorageBreakdown,
+  type StudyPlanItem,
+  type SyncCatalogResponse,
+  type TutorVoiceSkin,
+  type UIActionEvent,
+  type UIPreferences,
+  type WidgetCommandPayload,
 } from '@learning-os/shared';
 import * as api from '../lib/api';
 import {
@@ -60,14 +68,19 @@ import {
 } from '../lib/studyStamps';
 import {
   closeDesktopPet,
-  isCapacitorNativeApp,
   isDesktopApp,
   openDesktopPet,
   setDesktopCloseBehavior,
+  setWindowBackgroundColor,
   updateDesktopPet,
 } from '../lib/desktop';
-import * as offlineDb from '../lib/offlineDb';
-import { runFullOrDeltaSync } from '../lib/syncClient';
+import * as localDb from '../storage/localDb';
+import {
+  getBuiltinSkills,
+  getRuntimeCapabilities,
+  getRuntimeMode,
+  setRuntimeMode,
+} from '../runtime';
 import {
   applyLocaleToDom,
   getStoredLocale,
@@ -198,11 +211,21 @@ function persistChatScopeModes(modes: Record<string, ChatScopeMode>): void {
   }
 }
 
+export interface PinnedChatScope {
+  scopeId: string;
+  sessionId?: string | null;
+  label?: string;
+}
+
 function resolveActiveChatScopeId(state: {
   activePluginId: string | null;
   activeCardId: string | null;
   chatScopeModeByPlugin: Record<string, ChatScopeMode>;
+  pinnedChatScope?: PinnedChatScope | null;
 }): string | null {
+  if (state.pinnedChatScope?.scopeId) {
+    return state.pinnedChatScope.scopeId;
+  }
   if (!state.activePluginId) return state.activeCardId;
   const mode = state.chatScopeModeByPlugin[state.activePluginId] ?? 'card';
   if (mode === 'plugin') return getPluginChatScopeId(state.activePluginId);
@@ -386,7 +409,61 @@ function normalizePreferences(
   };
 }
 
-function applyPreferencesToDom(prefs: UIPreferences): void {
+const PAPER_BG_HEX: Record<ThemeMode, Record<UIPreferences['paperTint'], string>> = {
+  'sketch-light': {
+    warm: '#FAF6EC',
+    ivory: '#FDFCF8',
+    sage: '#EEF5EC',
+    cool: '#EEF3FA',
+  },
+  'chalk-dark': {
+    warm: '#17181B',
+    ivory: '#1B1B1E',
+    sage: '#151C18',
+    cool: '#151A22',
+  },
+};
+
+function resolveWindowBackgroundHex(
+  theme: ThemeMode,
+  paperTint?: UIPreferences['paperTint'],
+): string {
+  const palette = PAPER_BG_HEX[theme] ?? PAPER_BG_HEX['sketch-light'];
+  const tint: UIPreferences['paperTint'] =
+    paperTint && VALID_PAPER_TINTS.has(paperTint) ? paperTint : 'warm';
+  return palette[tint] ?? palette.warm;
+}
+
+function readDomThemeMode(): ThemeMode {
+  if (typeof document === 'undefined') return 'sketch-light';
+  return document.documentElement.getAttribute('data-theme') === 'chalk-dark'
+    ? 'chalk-dark'
+    : 'sketch-light';
+}
+
+function readDomPaperTint(): UIPreferences['paperTint'] {
+  if (typeof document === 'undefined') return 'warm';
+  const raw = document.documentElement.getAttribute('data-paper-tint');
+  return raw && VALID_PAPER_TINTS.has(raw as UIPreferences['paperTint'])
+    ? (raw as UIPreferences['paperTint'])
+    : 'warm';
+}
+
+function syncChromeBackgroundColor(
+  theme: ThemeMode,
+  paperTint: UIPreferences['paperTint'],
+): void {
+  const hex = resolveWindowBackgroundHex(theme, paperTint);
+  if (typeof document !== 'undefined') {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', hex);
+    }
+  }
+  void setWindowBackgroundColor(hex);
+}
+
+function applyPreferencesToDom(prefs: UIPreferences, themeOverride?: ThemeMode): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
   root.style.setProperty('--user-font-scale', String(prefs.fontScale));
@@ -397,6 +474,7 @@ function applyPreferencesToDom(prefs: UIPreferences): void {
   } else {
     root.style.removeProperty('--user-hl-yellow');
   }
+  syncChromeBackgroundColor(themeOverride ?? readDomThemeMode(), prefs.paperTint);
   try {
     localStorage.setItem('markloop-preferences', JSON.stringify(prefs));
   } catch {
@@ -453,110 +531,7 @@ const INITIAL_OS_COMMAND_STATE: OSCommandState = {
 };
 
 function getDefaultSkills(locale: AppLocale): LearningSkillDefinition[] {
-  return [
-    {
-      id: 'builtin-card',
-      command: '/card',
-      name: tOs(locale, 'store.skill.card.name'),
-      description: tOs(locale, 'store.skill.card.desc'),
-      category: 'create',
-      promptTemplate: tOs(locale, 'store.skill.card.prompt'),
-    },
-    {
-      id: 'builtin-lab',
-      command: '/lab',
-      name: tOs(locale, 'store.skill.lab.name'),
-      description: tOs(locale, 'store.skill.lab.desc'),
-      category: 'create',
-      promptTemplate: tOs(locale, 'store.skill.lab.prompt'),
-    },
-    {
-      id: 'builtin-plan',
-      command: '/plan',
-      name: tOs(locale, 'store.skill.plan.name'),
-      description: tOs(locale, 'store.skill.plan.desc'),
-      category: 'create',
-      promptTemplate: tOs(locale, 'store.skill.plan.prompt'),
-    },
-    {
-      id: 'builtin-sticky',
-      command: '/sticky',
-      name: tOs(locale, 'store.skill.sticky.name'),
-      description: tOs(locale, 'store.skill.sticky.desc'),
-      category: 'create',
-      promptTemplate: tOs(locale, 'store.skill.sticky.prompt'),
-    },
-    {
-      id: 'builtin-quiz',
-      command: '/quiz',
-      name: tOs(locale, 'store.skill.quiz.name'),
-      description: tOs(locale, 'store.skill.quiz.desc'),
-      category: 'drill',
-      preferredMode: 'quiz',
-      promptTemplate: tOs(locale, 'store.skill.quiz.prompt'),
-    },
-    {
-      id: 'builtin-feynman',
-      command: '/feynman',
-      name: tOs(locale, 'store.skill.feynman.name'),
-      description: tOs(locale, 'store.skill.feynman.desc'),
-      category: 'drill',
-      preferredMode: 'socratic',
-      promptTemplate: tOs(locale, 'store.skill.feynman.prompt'),
-    },
-    {
-      id: 'builtin-compare',
-      command: '/compare',
-      name: tOs(locale, 'store.skill.compare.name'),
-      description: tOs(locale, 'store.skill.compare.desc'),
-      category: 'analyze',
-      promptTemplate: tOs(locale, 'store.skill.compare.prompt'),
-    },
-    {
-      id: 'builtin-deep',
-      command: '/deep',
-      name: tOs(locale, 'store.skill.deep.name'),
-      description: tOs(locale, 'store.skill.deep.desc'),
-      category: 'analyze',
-      preferredMode: 'reasoner',
-      promptTemplate: tOs(locale, 'store.skill.deep.prompt'),
-    },
-    {
-      id: 'builtin-review',
-      command: '/review',
-      name: tOs(locale, 'store.skill.review.name'),
-      description: tOs(locale, 'store.skill.review.desc'),
-      category: 'analyze',
-      promptTemplate: tOs(locale, 'store.skill.review.prompt'),
-    },
-    {
-      id: 'builtin-compact',
-      command: '/compact',
-      name: tOs(locale, 'store.skill.compact.name'),
-      description: tOs(locale, 'store.skill.compact.desc'),
-      category: 'session',
-      promptTemplate: '',
-      localAction: 'compact_chat',
-    },
-    {
-      id: 'builtin-resume',
-      command: '/resume',
-      name: tOs(locale, 'store.skill.resume.name'),
-      description: tOs(locale, 'store.skill.resume.desc'),
-      category: 'session',
-      promptTemplate: '',
-      localAction: 'resume_chat',
-    },
-    {
-      id: 'builtin-clear',
-      command: '/clear',
-      name: tOs(locale, 'store.skill.clear.name'),
-      description: tOs(locale, 'store.skill.clear.desc'),
-      category: 'session',
-      promptTemplate: '',
-      localAction: 'clear_chat',
-    },
-  ];
+  return getBuiltinSkills(locale);
 }
 
 const INITIAL_LOCALE: AppLocale = getStoredLocale();
@@ -571,6 +546,28 @@ let activeOSGeneration = 0;
 function extractToolCallId(trace: HarnessTraceEvent): string | undefined {
   const raw = trace.detail?.toolCallId;
   return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
+}
+
+function finalizeToolActivities(
+  activities: ToolActivityItem[],
+  outcome: 'ok' | 'error',
+  errorSuffix?: string,
+): ToolActivityItem[] {
+  let changed = false;
+  const next = activities.map((item) => {
+    if (item.status !== 'running') return item;
+    changed = true;
+    return {
+      ...item,
+      status: outcome,
+      phase: undefined,
+      summary:
+        outcome === 'error' && errorSuffix && !item.summary.endsWith(errorSuffix)
+          ? `${item.summary}${errorSuffix}`
+          : item.summary,
+    };
+  });
+  return changed ? next : activities;
 }
 
 function applyTraceToToolActivities(
@@ -593,7 +590,7 @@ function applyTraceToToolActivities(
       }
     }
     if (matchIdx === -1 && phase === 'running') {
-      for (let i = current.length - 1; i >= 0; i -= 1) {
+      for (let i = 0; i < current.length; i += 1) {
         if (
           current[i].status === 'running' &&
           current[i].phase === 'drafting' &&
@@ -654,7 +651,7 @@ function applyTraceToToolActivities(
 
     let matchIdx = -1;
     if (toolCallId) {
-      for (let i = current.length - 1; i >= 0; i -= 1) {
+      for (let i = 0; i < current.length; i += 1) {
         if (current[i].status === 'running' && current[i].toolCallId === toolCallId) {
           matchIdx = i;
           break;
@@ -662,7 +659,7 @@ function applyTraceToToolActivities(
       }
     }
     if (matchIdx === -1) {
-      for (let i = current.length - 1; i >= 0; i -= 1) {
+      for (let i = 0; i < current.length; i += 1) {
         if (current[i].status === 'running' && current[i].name === name) {
           matchIdx = i;
           break;
@@ -670,7 +667,7 @@ function applyTraceToToolActivities(
       }
     }
     if (matchIdx === -1) {
-      for (let i = current.length - 1; i >= 0; i -= 1) {
+      for (let i = 0; i < current.length; i += 1) {
         if (current[i].status === 'running') {
           matchIdx = i;
           break;
@@ -709,12 +706,46 @@ function applyTraceToToolActivities(
   }
   if (trace.type === 'tool_proposal') {
     const name = extractToolName(trace);
+    const toolCallId = extractToolCallId(trace);
+    let matchIdx = -1;
+    if (toolCallId) {
+      for (let i = 0; i < current.length; i += 1) {
+        if (current[i].status === 'running' && current[i].toolCallId === toolCallId) {
+          matchIdx = i;
+          break;
+        }
+      }
+    }
+    if (matchIdx === -1) {
+      for (let i = 0; i < current.length; i += 1) {
+        if (
+          current[i].status === 'running' &&
+          (current[i].name === name || current[i].name === 'propose_custom_tool')
+        ) {
+          matchIdx = i;
+          break;
+        }
+      }
+    }
+    if (matchIdx >= 0) {
+      return current.map((item, idx) =>
+        idx === matchIdx
+          ? {
+              ...item,
+              status: 'ok' as const,
+              phase: undefined,
+              summary: trace.summary,
+            }
+          : item,
+      );
+    }
     return [
       ...current,
       {
         id: trace.id,
         name,
-        status: 'running',
+        toolCallId,
+        status: 'ok',
         summary: trace.summary,
       },
     ];
@@ -925,13 +956,13 @@ function sortStickies(list: StickyNote[]): StickyNote[] {
   });
 }
 
-function applyThemeToDom(theme: ThemeMode): void {
+function applyThemeToDom(
+  theme: ThemeMode,
+  paperTintOverride?: UIPreferences['paperTint'],
+): void {
   if (typeof document === 'undefined') return;
   document.documentElement.setAttribute('data-theme', theme);
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) {
-    meta.setAttribute('content', theme === 'chalk-dark' ? '#17181B' : '#FAF6EC');
-  }
+  syncChromeBackgroundColor(theme, paperTintOverride ?? readDomPaperTint());
   try {
     localStorage.setItem('markloop-theme', theme);
   } catch {
@@ -945,12 +976,23 @@ export interface OSStoreState {
   level: 'home' | 'plugin';
   theme: ThemeMode;
   locale: AppLocale;
+  runtimeMode: RuntimeMode;
+  runtimeCapabilities: RuntimeCapabilities;
+  peerSyncConfig: PeerSyncConfig;
+  peerCatalog: SyncCatalogResponse | null;
+  peerCatalogLoading: boolean;
+  peerCatalogError: string | null;
+  storageBreakdown: StorageBreakdown | null;
+  storageBreakdownLoading: boolean;
   plugins: KnowledgePluginWithCards[];
+  trashedCardsByPlugin: Record<string, KnowledgeCard[]>;
+  lastTrashedCard: { pluginId: string; card: KnowledgeCard } | null;
   plans: StudyPlanItem[];
   stickies: StickyNote[];
   activePluginId: string | null;
   activeCardId: string | null;
   compareCardId: string | null;
+  pinnedChatScope: PinnedChatScope | null;
   chatsByCard: Record<string, ChatMessage[]>;
   chatSessionsByScope: Record<string, ChatSessionSummary[]>;
   chatScopeModeByPlugin: Record<string, ChatScopeMode>;
@@ -1000,7 +1042,34 @@ export interface OSStoreState {
 
   bootstrap: () => Promise<void>;
   refreshVault: () => Promise<void>;
+  switchRuntimeMode: (mode: RuntimeMode) => Promise<void>;
+  loadPeerCatalog: (
+    serverUrl?: string,
+    token?: string,
+  ) => Promise<SyncCatalogResponse | null>;
+  updatePeerSyncConfig: (patch: Partial<PeerSyncConfig>) => Promise<PeerSyncConfig>;
   syncNow: () => Promise<void>;
+  pruneLocalPlugin: (pluginId: string) => Promise<void>;
+  deletePlugin: (pluginId: string) => Promise<void>;
+  refreshStorageBreakdown: () => Promise<StorageBreakdown | null>;
+  clearLocalBlobs: (pluginId?: string) => Promise<void>;
+  clearLocalChats: () => Promise<void>;
+  clearLocalCache: () => Promise<void>;
+  deleteReferenceFile: (pluginId: string, name: string) => Promise<void>;
+  loadTrashedCards: (pluginId: string) => Promise<KnowledgeCard[]>;
+  trashCard: (pluginId: string, cardId: string) => Promise<void>;
+  restoreCard: (pluginId: string, cardId: string) => Promise<KnowledgeCard | null>;
+  permanentlyDeleteCard: (pluginId: string, cardId: string) => Promise<void>;
+  emptyTrash: (pluginId: string) => Promise<number>;
+  emptyPluginTrash: (pluginId: string) => Promise<number>;
+  clearLastTrashedCard: () => void;
+  pinChatScope: (scope: PinnedChatScope) => Promise<void>;
+  unpinChatScope: () => Promise<void>;
+  openCardOriginChat: (card: KnowledgeCard) => Promise<void>;
+  jumpToOriginChat: (
+    origin: CardOriginChat,
+    fallbackPluginId?: string,
+  ) => Promise<void>;
   refreshOutboxCount: () => Promise<void>;
   loadDemoWorkspace: () => Promise<void>;
   goHome: () => void;
@@ -1031,6 +1100,7 @@ export interface OSStoreState {
       estimatedMinutes?: number;
       videoMeta?: KnowledgeCard['videoMeta'];
       pdfMeta?: KnowledgeCard['pdfMeta'];
+      originChat?: CardOriginChat;
     },
   ) => Promise<KnowledgeCard | null>;
   updateCard: (
@@ -1136,12 +1206,23 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   level: 'home',
   theme: 'sketch-light',
   locale: INITIAL_LOCALE,
+  runtimeMode: getRuntimeMode(),
+  runtimeCapabilities: getRuntimeCapabilities(),
+  peerSyncConfig: { ...localDb.DEFAULT_PEER_SYNC_CONFIG },
+  peerCatalog: null,
+  peerCatalogLoading: false,
+  peerCatalogError: null,
+  storageBreakdown: null,
+  storageBreakdownLoading: false,
   plugins: [],
+  trashedCardsByPlugin: {},
+  lastTrashedCard: null,
   plans: [],
   stickies: [],
   activePluginId: null,
   activeCardId: null,
   compareCardId: null,
+  pinnedChatScope: null,
   chatsByCard: {},
   chatSessionsByScope: {},
   chatScopeModeByPlugin: readStoredChatScopeModes(),
@@ -1190,54 +1271,21 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   recentUnlockedStampId: null,
 
   bootstrap: async () => {
-    set({ loading: true, error: null });
+    const mode = getRuntimeMode();
+    const capabilities = getRuntimeCapabilities(mode);
     const bootLocale = getStoredLocale();
-    const [cachedPending, offlineSnap] = await Promise.all([
-      offlineDb.getOutboxCount().catch(() => 0),
-      offlineDb.loadOfflineSnapshot().catch(() => null),
+    const [cachedPending, peerSyncConfig] = await Promise.all([
+      localDb.getLocalOutboxCount().catch(() => 0),
+      api.getPeerSyncConfig().catch(() => ({ ...localDb.DEFAULT_PEER_SYNC_CONFIG })),
     ]);
 
-    // First-launch Capacitor native APK without a configured PC/remote server URL:
-    // skip doomed https://localhost/api/* calls and hydrate cleanly from cache or onboarding state
-    if (isCapacitorNativeApp() && !api.getStoredServerBaseUrl()) {
-      if (
-        offlineSnap &&
-        (offlineSnap.plugins.length > 0 ||
-          offlineSnap.plans.length > 0 ||
-          offlineSnap.stickies.length > 0)
-      ) {
-        set({
-          plugins: offlineSnap.plugins,
-          plans: offlineSnap.plans,
-          stickies: sortStickies(offlineSnap.stickies),
-          chatsByCard: offlineSnap.chatsByCard,
-          syncState: {
-            status: 'offline',
-            lastSyncedAt: offlineSnap.lastSyncedAt,
-            pendingCount: cachedPending,
-            serverRev: offlineSnap.serverRev,
-            offlineCached: true,
-            lastError: null,
-          },
-          loading: false,
-          error: null,
-        });
-      } else {
-        set({
-          loading: false,
-          error: null,
-          syncState: {
-            status: 'offline',
-            lastSyncedAt: null,
-            pendingCount: cachedPending,
-            serverRev: 0,
-            offlineCached: false,
-            lastError: null,
-          },
-        });
-      }
-      return;
-    }
+    set({
+      loading: true,
+      error: null,
+      runtimeMode: mode,
+      runtimeCapabilities: capabilities,
+      peerSyncConfig,
+    });
 
     try {
       const [plugins, plans, stickies, settings, fetchedSkills, customToolsData, fetchedPrefs] =
@@ -1247,12 +1295,13 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           api.fetchStickies(),
           api.fetchSettings(),
           api.fetchSkills(bootLocale).catch(() => getDefaultSkills(bootLocale)),
-          api.listCustomTools().catch(() => ({ tools: [], proposals: [] })),
+          capabilities.canRunPythonTools
+            ? api.listCustomTools().catch(() => ({ tools: [], proposals: [] }))
+            : Promise.resolve({ tools: [], proposals: [] }),
           api.fetchPreferences().catch(() => ({ ...DEFAULT_UI_PREFERENCES, locale: bootLocale })),
         ]);
       const theme: ThemeMode =
         settings?.theme === 'chalk-dark' ? 'chalk-dark' : 'sketch-light';
-      applyThemeToDom(theme);
 
       const urlLang =
         typeof window !== 'undefined'
@@ -1275,7 +1324,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         ...fetchedPrefs,
         locale: resolvedLocale,
       });
-      applyPreferencesToDom(preferences);
+      applyThemeToDom(theme, preferences.paperTint);
+      applyPreferencesToDom(preferences, theme);
       if (isDesktopApp()) {
         void setDesktopCloseBehavior(preferences.closeBehavior);
       }
@@ -1288,9 +1338,13 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       }
 
       const sortedStickies = sortStickies(stickies);
-      const prevRev = offlineSnap?.serverRev ?? 0;
+      const prevRev = peerSyncConfig.serverRev ?? 0;
 
+      // Lazy RAM loading: NEVER bulk-hydrate all chatsByCard on boot!
       set({
+        runtimeMode: mode,
+        runtimeCapabilities: capabilities,
+        peerSyncConfig,
         plugins,
         plans,
         stickies: sortedStickies,
@@ -1303,7 +1357,9 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         theme,
         syncState: {
           status: 'idle',
-          lastSyncedAt: offlineSnap?.lastSyncedAt ?? new Date().toISOString(),
+          lastSyncedAt:
+            peerSyncConfig.lastSyncedAt ??
+            (mode === 'server' ? new Date().toISOString() : null),
           pendingCount: cachedPending,
           serverRev: prevRev,
           offlineCached: true,
@@ -1313,19 +1369,21 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         error: null,
       });
 
-      // Mirror online vault snapshot into IndexedDB in background & flush any queued offline edits
-      void offlineDb.saveOfflineSnapshot({
-        plugins,
-        plans,
-        stickies: sortedStickies,
-        chatsByCard: get().chatsByCard,
-        serverRev: prevRev,
-        lastSyncedAt: new Date().toISOString(),
-      });
-      if (cachedPending > 0 || !isDesktopApp()) {
-        void get().syncNow();
+      if (mode === 'server') {
+        // Mirror lean workspace stores into normalized IndexedDB v2 in background
+        // (never touches device-local BYOK localSettings, references, or blobs, and never bulk-dumps chats)
+        void Promise.all([
+          localDb.replaceAllPluginsWithCards(plugins),
+          localDb.replaceAllPlans(plans),
+          localDb.replaceAllStickies(sortedStickies),
+        ]).catch(() => undefined);
+
+        if (cachedPending > 0 || !isDesktopApp()) {
+          void get().syncNow();
+        }
       }
-      // Hydrate Home OS Command Bar sessions & latest active history in background
+
+      // Lazily hydrate Home OS Command Bar sessions & active thread in background
       void get().loadChatSessions(OS_HOME_CHAT_SCOPE);
       void api
         .fetchChatHistory(OS_HOME_CHAT_SCOPE)
@@ -1346,22 +1404,27 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         })
         .catch(() => undefined);
     } catch (err) {
+      // Server temporarily unreachable: hydrate lean workspace from normalized IndexedDB v2 (no bulk chats)
+      const [localPlugins, localPlans, localStickies] = await Promise.all([
+        localDb.listPluginsWithCards().catch(() => []),
+        localDb.listPlans().catch(() => []),
+        localDb.listStickies().catch(() => []),
+      ]);
+
       if (
-        offlineSnap &&
-        (offlineSnap.plugins.length > 0 ||
-          offlineSnap.plans.length > 0 ||
-          offlineSnap.stickies.length > 0)
+        localPlugins.length > 0 ||
+        localPlans.length > 0 ||
+        localStickies.length > 0
       ) {
         set({
-          plugins: offlineSnap.plugins,
-          plans: offlineSnap.plans,
-          stickies: sortStickies(offlineSnap.stickies),
-          chatsByCard: offlineSnap.chatsByCard,
+          plugins: localPlugins,
+          plans: localPlans,
+          stickies: sortStickies(localStickies),
           syncState: {
             status: 'offline',
-            lastSyncedAt: offlineSnap.lastSyncedAt,
+            lastSyncedAt: peerSyncConfig.lastSyncedAt,
             pendingCount: cachedPending,
-            serverRev: offlineSnap.serverRev,
+            serverRev: peerSyncConfig.serverRev,
             offlineCached: true,
             lastError: null,
           },
@@ -1387,8 +1450,102 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     }
   },
 
-  syncNow: async () => {
+  switchRuntimeMode: async (mode) => {
+    if (get().streamingCardId !== null) {
+      get().abortAgentStream('stop');
+    }
+    if (get().osCommandState.running) {
+      get().abortOSCommand('stop');
+    }
+
+    const nextMode = setRuntimeMode(mode);
+    const nextCapabilities = getRuntimeCapabilities(nextMode);
+    set({
+      runtimeMode: nextMode,
+      runtimeCapabilities: nextCapabilities,
+      level: 'home',
+      activePluginId: null,
+      activeCardId: null,
+      compareCardId: null,
+      pinnedChatScope: null,
+      chatsByCard: {},
+      chatSessionsByScope: {},
+      pluginChatGroupsByPlugin: {},
+      trashedCardsByPlugin: {},
+      lastTrashedCard: null,
+      peerCatalog: null,
+      peerCatalogError: null,
+      osCommandState: INITIAL_OS_COMMAND_STATE,
+      osChoicePrompt: null,
+      error: null,
+    });
+    await get().bootstrap();
+  },
+
+  loadPeerCatalog: async (serverUrlOverride, tokenOverride) => {
+    const rawUrl = (serverUrlOverride ?? get().peerSyncConfig.serverUrl).trim();
+    if (!rawUrl) {
+      set({
+        peerCatalog: null,
+        peerCatalogLoading: false,
+        peerCatalogError: 'Please enter a PC server URL first.',
+      });
+      return null;
+    }
+    set({ peerCatalogLoading: true, peerCatalogError: null });
+    try {
+      const catalog = await api.fetchPeerCatalog(rawUrl, tokenOverride);
+      set({
+        peerCatalog: catalog,
+        peerCatalogLoading: false,
+        peerCatalogError: null,
+      });
+      return catalog;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({
+        peerCatalogLoading: false,
+        peerCatalogError: msg,
+      });
+      return null;
+    }
+  },
+
+  updatePeerSyncConfig: async (patch) => {
+    const saved = await api.savePeerSyncConfig(patch);
     set((s) => ({
+      peerSyncConfig: saved,
+      syncState: {
+        ...s.syncState,
+        serverRev: saved.serverRev,
+        lastSyncedAt: saved.lastSyncedAt,
+      },
+    }));
+    return saved;
+  },
+
+  syncNow: async () => {
+    const mode = get().runtimeMode;
+    const storedConfig = await api
+      .getPeerSyncConfig()
+      .catch(() => get().peerSyncConfig);
+
+    if (mode === 'standalone' && !storedConfig.serverUrl.trim()) {
+      const pendingCount = await localDb.getLocalOutboxCount().catch(() => 0);
+      set((s) => ({
+        peerSyncConfig: storedConfig,
+        syncState: {
+          ...s.syncState,
+          status: 'idle',
+          pendingCount,
+          lastError: null,
+        },
+      }));
+      return;
+    }
+
+    set((s) => ({
+      peerSyncConfig: storedConfig,
       syncState: {
         ...s.syncState,
         status: 'syncing',
@@ -1397,15 +1554,12 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     }));
 
     try {
-      const res = await runFullOrDeltaSync(() => {
-        const cur = get();
-        return {
-          plugins: cur.plugins,
-          plans: cur.plans,
-          stickies: cur.stickies,
-          chatsByCard: cur.chatsByCard,
-          serverRev: cur.syncState.serverRev,
-        };
+      const effectiveUrl =
+        storedConfig.serverUrl || (mode === 'server' ? api.getStoredServerBaseUrl() : '');
+      const res = await api.runPeerSync({
+        ...storedConfig,
+        serverUrl: effectiveUrl,
+        allowSameOrigin: mode === 'server',
       });
 
       set((s) => {
@@ -1420,8 +1574,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           plugins: res.plugins,
           plans: res.plans,
           stickies: sortStickies(res.stickies),
-          chatsByCard: res.chatsByCard,
           activeCardId: nextCardId,
+          peerSyncConfig: res.syncConfig,
           syncState: {
             status: 'idle',
             lastSyncedAt: res.lastSyncedAt,
@@ -1432,8 +1586,46 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           },
         };
       });
+
+      // Lazily refresh ONLY the currently active chat scope (never bulk-load all chats into RAM)
+      const after = get();
+      const activeScopeId = resolveActiveChatScopeId(after);
+      const scopesToRefresh: string[] = [];
+      if (activeScopeId && after.streamingCardId !== activeScopeId) {
+        scopesToRefresh.push(activeScopeId);
+      }
+      if (
+        OS_HOME_CHAT_SCOPE in after.chatsByCard &&
+        !after.osCommandState.running &&
+        !scopesToRefresh.includes(OS_HOME_CHAT_SCOPE)
+      ) {
+        scopesToRefresh.push(OS_HOME_CHAT_SCOPE);
+      }
+      for (const scopeId of scopesToRefresh) {
+        void api
+          .fetchChatHistory(scopeId)
+          .then((history) => {
+            set((s) => ({
+              chatsByCard: {
+                ...s.chatsByCard,
+                [scopeId]: history,
+              },
+              ...(scopeId === OS_HOME_CHAT_SCOPE && !s.osCommandState.running
+                ? {
+                    osCommandState: {
+                      ...s.osCommandState,
+                      messages: history,
+                    },
+                  }
+                : {}),
+            }));
+          })
+          .catch(() => undefined);
+      }
     } catch (err) {
-      const pendingCount = await offlineDb.getOutboxCount().catch(() => get().syncState.pendingCount);
+      const pendingCount = await localDb
+        .getLocalOutboxCount()
+        .catch(() => get().syncState.pendingCount);
       const isOffline = api.isLikelyNetworkError(err);
       set((s) => ({
         syncState: {
@@ -1446,13 +1638,571 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     }
   },
 
+  pruneLocalPlugin: async (pluginId) => {
+    const targetPlugin = get().plugins.find((p) => p.id === pluginId);
+    const cardIds = new Set((targetPlugin?.cards ?? []).map((c) => c.id));
+    const pluginScopeId = getPluginChatScopeId(pluginId);
+
+    const outcome = await api.pruneLocalPlugin(pluginId);
+
+    set((s) => {
+      const nextChats = { ...s.chatsByCard };
+      const nextSessions = { ...s.chatSessionsByScope };
+      const nextInk = { ...s.cardInkAwareness };
+      const nextGroups = { ...s.pluginChatGroupsByPlugin };
+      const nextTrash = { ...s.trashedCardsByPlugin };
+
+      delete nextChats[pluginScopeId];
+      delete nextSessions[pluginScopeId];
+      delete nextGroups[pluginId];
+      delete nextTrash[pluginId];
+      for (const cid of cardIds) {
+        delete nextChats[cid];
+        delete nextSessions[cid];
+        delete nextInk[cid];
+      }
+
+      const wasActive = s.activePluginId === pluginId;
+      const clearPinned =
+        s.pinnedChatScope !== null &&
+        (s.pinnedChatScope.scopeId === pluginScopeId ||
+          cardIds.has(s.pinnedChatScope.scopeId));
+      return {
+        plugins: s.plugins.filter((p) => p.id !== pluginId),
+        level: wasActive ? 'home' : s.level,
+        activePluginId: wasActive ? null : s.activePluginId,
+        activeCardId: wasActive ? null : s.activeCardId,
+        pinnedChatScope: clearPinned ? null : s.pinnedChatScope,
+        lastTrashedCard:
+          s.lastTrashedCard?.pluginId === pluginId ? null : s.lastTrashedCard,
+        compareCardId:
+          wasActive || (s.compareCardId && cardIds.has(s.compareCardId))
+            ? null
+            : s.compareCardId,
+        chatsByCard: nextChats,
+        chatSessionsByScope: nextSessions,
+        cardInkAwareness: nextInk,
+        pluginChatGroupsByPlugin: nextGroups,
+        trashedCardsByPlugin: nextTrash,
+        peerSyncConfig: outcome.syncConfig,
+        syncState: {
+          ...s.syncState,
+          pendingCount: outcome.pendingCount,
+        },
+      };
+    });
+
+    void get().refreshStorageBreakdown();
+  },
+
+  deletePlugin: async (pluginId) => {
+    const targetPlugin = get().plugins.find((p) => p.id === pluginId);
+    const cardIds = new Set((targetPlugin?.cards ?? []).map((c) => c.id));
+    const pluginScopeId = getPluginChatScopeId(pluginId);
+
+    set({ error: null });
+    try {
+      await api.deletePlugin(pluginId);
+      const updatedSyncConfig = await api
+        .getPeerSyncConfig()
+        .catch(() => get().peerSyncConfig);
+      const pendingCount = await localDb
+        .getLocalOutboxCount()
+        .catch(() => get().syncState.pendingCount);
+
+      set((s) => {
+        const nextChats = { ...s.chatsByCard };
+        const nextSessions = { ...s.chatSessionsByScope };
+        const nextInk = { ...s.cardInkAwareness };
+        const nextGroups = { ...s.pluginChatGroupsByPlugin };
+        const nextTrash = { ...s.trashedCardsByPlugin };
+
+        delete nextChats[pluginScopeId];
+        delete nextSessions[pluginScopeId];
+        delete nextGroups[pluginId];
+        delete nextTrash[pluginId];
+        for (const cid of cardIds) {
+          delete nextChats[cid];
+          delete nextSessions[cid];
+          delete nextInk[cid];
+        }
+
+        const wasActive = s.activePluginId === pluginId;
+        return {
+          plugins: s.plugins.filter((p) => p.id !== pluginId),
+          level: wasActive ? 'home' : s.level,
+          activePluginId: wasActive ? null : s.activePluginId,
+          activeCardId: wasActive ? null : s.activeCardId,
+          compareCardId:
+            wasActive || (s.compareCardId && cardIds.has(s.compareCardId))
+              ? null
+              : s.compareCardId,
+          chatsByCard: nextChats,
+          chatSessionsByScope: nextSessions,
+          cardInkAwareness: nextInk,
+          pluginChatGroupsByPlugin: nextGroups,
+          trashedCardsByPlugin: nextTrash,
+          peerSyncConfig: updatedSyncConfig,
+          syncState: {
+            ...s.syncState,
+            pendingCount,
+          },
+        };
+      });
+
+      if (get().runtimeMode === 'standalone') {
+        void get().refreshStorageBreakdown();
+      }
+    } catch (err) {
+      set({
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  refreshStorageBreakdown: async () => {
+    set({ storageBreakdownLoading: true });
+    try {
+      const breakdown = await api.getStorageBreakdown();
+      set({
+        storageBreakdown: breakdown,
+        storageBreakdownLoading: false,
+      });
+      return breakdown;
+    } catch {
+      set({ storageBreakdownLoading: false });
+      return get().storageBreakdown;
+    }
+  },
+
+  clearLocalBlobs: async (pluginId) => {
+    await api.clearLocalBlobs(pluginId);
+    set((s) => ({ referencesRevision: s.referencesRevision + 1 }));
+    await get().refreshStorageBreakdown();
+  },
+
+  clearLocalChats: async () => {
+    await api.clearLocalChats();
+    set((s) => ({
+      chatsByCard: {},
+      chatSessionsByScope: {},
+      pluginChatGroupsByPlugin: {},
+      osCommandState: s.osCommandState.running
+        ? s.osCommandState
+        : {
+            ...s.osCommandState,
+            messages: [],
+          },
+    }));
+    await get().refreshStorageBreakdown();
+  },
+
+  clearLocalCache: async () => {
+    await api.clearLocalCache();
+    await get().refreshStorageBreakdown();
+  },
+
+  deleteReferenceFile: async (pluginId, name) => {
+    set({ error: null });
+    try {
+      await api.deletePluginReference(pluginId, name);
+      set((s) => ({ referencesRevision: s.referencesRevision + 1 }));
+      if (get().runtimeMode === 'standalone') {
+        void get().refreshStorageBreakdown();
+      }
+    } catch (err) {
+      set({
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  loadTrashedCards: async (pluginId) => {
+    try {
+      const cards = await api.listTrashedCards(pluginId);
+      set((s) => ({
+        trashedCardsByPlugin: {
+          ...s.trashedCardsByPlugin,
+          [pluginId]: cards,
+        },
+      }));
+      return cards;
+    } catch {
+      return get().trashedCardsByPlugin[pluginId] ?? [];
+    }
+  },
+
+  trashCard: async (pluginId, cardId) => {
+    const prevState = get();
+    const targetPlugin = prevState.plugins.find((p) => p.id === pluginId);
+    const targetCard = targetPlugin?.cards.find((c) => c.id === cardId);
+    const removedIdx = targetPlugin
+      ? targetPlugin.cards.findIndex((c) => c.id === cardId)
+      : -1;
+    const remainingCards = targetPlugin
+      ? targetPlugin.cards.filter((c) => c.id !== cardId)
+      : [];
+    const nextActiveCardId =
+      prevState.activePluginId === pluginId && prevState.activeCardId === cardId
+        ? (remainingCards[Math.min(Math.max(removedIdx, 0), remainingCards.length - 1)]
+            ?.id ?? null)
+        : prevState.activeCardId;
+
+    const nowIso = new Date().toISOString();
+    const optimisticTrashed = targetCard
+      ? { ...targetCard, deletedAt: nowIso, updatedAt: nowIso }
+      : null;
+
+    set((s) => ({
+      error: null,
+      plugins: s.plugins.map((p) =>
+        p.id === pluginId ? { ...p, cards: p.cards.filter((c) => c.id !== cardId) } : p,
+      ),
+      trashedCardsByPlugin: optimisticTrashed
+        ? {
+            ...s.trashedCardsByPlugin,
+            [pluginId]: [
+              optimisticTrashed,
+              ...(s.trashedCardsByPlugin[pluginId] ?? []).filter((c) => c.id !== cardId),
+            ],
+          }
+        : s.trashedCardsByPlugin,
+      lastTrashedCard: optimisticTrashed
+        ? { pluginId, card: optimisticTrashed }
+        : s.lastTrashedCard,
+      activeCardId: nextActiveCardId,
+      compareCardId: s.compareCardId === cardId ? null : s.compareCardId,
+    }));
+
+    try {
+      const trashed = await api.trashCard(pluginId, cardId);
+      set((s) => ({
+        trashedCardsByPlugin: {
+          ...s.trashedCardsByPlugin,
+          [pluginId]: [
+            trashed,
+            ...(s.trashedCardsByPlugin[pluginId] ?? []).filter((c) => c.id !== cardId),
+          ],
+        },
+        lastTrashedCard: { pluginId, card: trashed },
+      }));
+      if (get().runtimeMode === 'standalone') {
+        void get().refreshOutboxCount();
+      }
+      if (
+        nextActiveCardId &&
+        nextActiveCardId !== prevState.activeCardId &&
+        !get().chatsByCard[nextActiveCardId]
+      ) {
+        try {
+          const history = await api.fetchChatHistory(nextActiveCardId);
+          set((s) => ({
+            chatsByCard: {
+              ...s.chatsByCard,
+              [nextActiveCardId]: history,
+            },
+          }));
+        } catch {
+          // Keep empty history on transient error
+        }
+      }
+    } catch (err) {
+      set({
+        error: err instanceof Error ? err.message : tOs(get().locale, 'store.errDeleteCard'),
+      });
+      await get().refreshVault();
+      void get().loadTrashedCards(pluginId);
+    }
+  },
+
+  restoreCard: async (pluginId, cardId) => {
+    set({ error: null });
+    try {
+      const restored = await api.restoreCard(pluginId, cardId);
+      set((s) => ({
+        plugins: s.plugins.map((p) => {
+          if (p.id !== pluginId) return p;
+          const nextCards = [
+            ...p.cards.filter((c) => c.id !== restored.id),
+            restored,
+          ].sort((a, b) => a.order - b.order);
+          return { ...p, cards: nextCards };
+        }),
+        trashedCardsByPlugin: {
+          ...s.trashedCardsByPlugin,
+          [pluginId]: (s.trashedCardsByPlugin[pluginId] ?? []).filter(
+            (c) => c.id !== cardId,
+          ),
+        },
+        lastTrashedCard:
+          s.lastTrashedCard?.card.id === cardId ? null : s.lastTrashedCard,
+      }));
+      if (get().runtimeMode === 'standalone') {
+        void get().refreshOutboxCount();
+      }
+      return restored;
+    } catch (err) {
+      set({
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return null;
+    }
+  },
+
+  permanentlyDeleteCard: async (pluginId, cardId) => {
+    set((s) => {
+      const nextChats = { ...s.chatsByCard };
+      delete nextChats[cardId];
+      const nextSessions = { ...s.chatSessionsByScope };
+      delete nextSessions[cardId];
+      const nextInkAwareness = { ...s.cardInkAwareness };
+      delete nextInkAwareness[cardId];
+      return {
+        error: null,
+        plugins: s.plugins.map((p) =>
+          p.id === pluginId ? { ...p, cards: p.cards.filter((c) => c.id !== cardId) } : p,
+        ),
+        trashedCardsByPlugin: {
+          ...s.trashedCardsByPlugin,
+          [pluginId]: (s.trashedCardsByPlugin[pluginId] ?? []).filter(
+            (c) => c.id !== cardId,
+          ),
+        },
+        lastTrashedCard:
+          s.lastTrashedCard?.card.id === cardId ? null : s.lastTrashedCard,
+        chatsByCard: nextChats,
+        chatSessionsByScope: nextSessions,
+        cardInkAwareness: nextInkAwareness,
+      };
+    });
+
+    try {
+      await api.permanentlyDeleteCard(pluginId, cardId);
+      if (get().runtimeMode === 'standalone') {
+        void get().refreshOutboxCount();
+        void get().refreshStorageBreakdown();
+      }
+    } catch (err) {
+      set({
+        error: err instanceof Error ? err.message : tOs(get().locale, 'store.errDeleteCard'),
+      });
+      void get().loadTrashedCards(pluginId);
+    }
+  },
+
+  emptyTrash: async (pluginId) => {
+    const existingTrashed = get().trashedCardsByPlugin[pluginId] ?? [];
+    set({ error: null });
+    try {
+      const res = await api.emptyTrash(pluginId);
+      set((s) => {
+        const nextChats = { ...s.chatsByCard };
+        const nextSessions = { ...s.chatSessionsByScope };
+        const nextInk = { ...s.cardInkAwareness };
+        for (const c of existingTrashed) {
+          delete nextChats[c.id];
+          delete nextSessions[c.id];
+          delete nextInk[c.id];
+        }
+        return {
+          trashedCardsByPlugin: {
+            ...s.trashedCardsByPlugin,
+            [pluginId]: [],
+          },
+          lastTrashedCard:
+            s.lastTrashedCard?.pluginId === pluginId ? null : s.lastTrashedCard,
+          chatsByCard: nextChats,
+          chatSessionsByScope: nextSessions,
+          cardInkAwareness: nextInk,
+        };
+      });
+      if (get().runtimeMode === 'standalone') {
+        void get().refreshOutboxCount();
+        void get().refreshStorageBreakdown();
+      }
+      return res.purged;
+    } catch (err) {
+      set({
+        error: err instanceof Error ? err.message : tOs(get().locale, 'store.errDeleteCard'),
+      });
+      return 0;
+    }
+  },
+
+  emptyPluginTrash: async (pluginId) => {
+    return get().emptyTrash(pluginId);
+  },
+
+  clearLastTrashedCard: () => set({ lastTrashedCard: null }),
+
+  pinChatScope: async (scope) => {
+    const cleanScopeId = scope?.scopeId?.trim();
+    if (!cleanScopeId) return;
+    const normalized: PinnedChatScope = {
+      scopeId: cleanScopeId,
+      sessionId: scope.sessionId ?? null,
+      label: scope.label?.trim() || undefined,
+    };
+    set({ pinnedChatScope: normalized });
+
+    void get().loadChatSessions(cleanScopeId);
+    if (normalized.sessionId) {
+      try {
+        const res = await api.resumeChatSession(cleanScopeId, normalized.sessionId);
+        set((s) => ({
+          chatsByCard: {
+            ...s.chatsByCard,
+            [cleanScopeId]: res.messages,
+          },
+          chatSessionsByScope: {
+            ...s.chatSessionsByScope,
+            [cleanScopeId]: res.sessions,
+          },
+        }));
+        return;
+      } catch {
+        // Fall through to loading active history for scope
+      }
+    }
+
+    if (get().streamingCardId !== cleanScopeId) {
+      try {
+        const history = await api.fetchChatHistory(cleanScopeId);
+        set((s) => ({
+          chatsByCard: {
+            ...s.chatsByCard,
+            [cleanScopeId]: history,
+          },
+        }));
+      } catch {
+        // Keep cached chat history on transient fetch failure
+      }
+    }
+  },
+
+  unpinChatScope: async () => {
+    set({ pinnedChatScope: null });
+    const after = get();
+    const nextScopeId = resolveActiveChatScopeId(after);
+    if (nextScopeId) {
+      void get().loadChatSessions(nextScopeId);
+      if (after.streamingCardId !== nextScopeId) {
+        try {
+          const history = await api.fetchChatHistory(nextScopeId);
+          set((s) => ({
+            chatsByCard: {
+              ...s.chatsByCard,
+              [nextScopeId]: history,
+            },
+          }));
+        } catch {
+          // Keep cached history
+        }
+      }
+    }
+  },
+
+  openCardOriginChat: async (card) => {
+    const origin = card?.originChat;
+    if (!origin || !origin.scopeId?.trim()) return;
+    const scopeId = origin.scopeId.trim();
+
+    if (scopeId === OS_HOME_CHAT_SCOPE) {
+      await get().jumpToOriginChat(origin, card.pluginId);
+      return;
+    }
+
+    // Keep the user on the current card while pinning the originating chat side-by-side!
+    await get().pinChatScope({
+      scopeId,
+      sessionId: origin.sessionId ?? null,
+      label: origin.label,
+    });
+  },
+
+  jumpToOriginChat: async (origin, fallbackPluginId) => {
+    if (!origin || typeof origin.scopeId !== 'string' || !origin.scopeId.trim()) return;
+    const scopeId = origin.scopeId.trim();
+
+    if (scopeId === OS_HOME_CHAT_SCOPE) {
+      get().goHome();
+      if (origin.sessionId) {
+        await get().resumeSession(OS_HOME_CHAT_SCOPE, origin.sessionId);
+      } else {
+        try {
+          const history = await api.fetchChatHistory(OS_HOME_CHAT_SCOPE);
+          const lastUser = [...history].reverse().find((m) => m.role === 'user');
+          const lastAssistant = [...history].reverse().find((m) => m.role === 'assistant');
+          set((s) => ({
+            chatsByCard: {
+              ...s.chatsByCard,
+              [OS_HOME_CHAT_SCOPE]: history,
+            },
+            osCommandState: {
+              ...s.osCommandState,
+              open: true,
+              prompt: lastUser?.content ?? s.osCommandState.prompt,
+              reply: lastAssistant?.content ?? s.osCommandState.reply,
+              messages: history,
+            },
+          }));
+        } catch {
+          set((s) => ({
+            osCommandState: { ...s.osCommandState, open: true },
+          }));
+        }
+      }
+      return;
+    }
+
+    if (scopeId.startsWith('plugin-')) {
+      const targetPluginId = scopeId.slice('plugin-'.length) || fallbackPluginId;
+      if (!targetPluginId) return;
+      if (origin.sessionId) {
+        await get().jumpToChatSession(
+          targetPluginId,
+          scopeId,
+          origin.sessionId,
+          'plugin',
+        );
+      } else {
+        await get().setPluginChatScopeMode(targetPluginId, 'plugin');
+        await get().openPlugin(targetPluginId);
+      }
+      return;
+    }
+
+    // Card-scoped origin chat
+    const ownerPluginId =
+      resolveOwnerPluginIdForScope(get(), scopeId) ??
+      fallbackPluginId ??
+      get().activePluginId;
+    if (!ownerPluginId) return;
+
+    if (origin.sessionId) {
+      await get().jumpToChatSession(
+        ownerPluginId,
+        scopeId,
+        origin.sessionId,
+        'card',
+        scopeId,
+      );
+    } else {
+      await get().setPluginChatScopeMode(ownerPluginId, 'card');
+      await get().openPlugin(ownerPluginId, scopeId);
+    }
+  },
+
   refreshOutboxCount: async () => {
-    const pendingCount = await offlineDb.getOutboxCount().catch(() => 0);
+    const pendingCount = await localDb.getLocalOutboxCount().catch(() => 0);
     set((s) => ({
       syncState: {
         ...s.syncState,
         pendingCount,
-        ...(pendingCount > 0 && typeof navigator !== 'undefined' && navigator.onLine === false
+        ...(pendingCount > 0 &&
+        s.runtimeMode === 'server' &&
+        typeof navigator !== 'undefined' &&
+        navigator.onLine === false
           ? { status: 'offline' as const }
           : {}),
       },
@@ -1506,27 +2256,30 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     set({
       level: 'home',
       compareCardId: null,
+      pinnedChatScope: null,
       pendingAgentAttachment: null,
     });
   },
 
   openPlugin: async (pluginId, cardId) => {
-    const plugin = get().plugins.find((p) => p.id === pluginId);
+    const prevState = get();
+    const plugin = prevState.plugins.find((p) => p.id === pluginId);
     const targetCardId =
       cardId && plugin?.cards.some((c) => c.id === cardId)
         ? cardId
         : (plugin?.cards[0]?.id ?? cardId ?? null);
+    const switchingPlugin =
+      prevState.activePluginId !== null && prevState.activePluginId !== pluginId;
 
     set({
       level: 'plugin',
       activePluginId: pluginId,
       activeCardId: targetCardId,
       compareCardId: null,
+      ...(switchingPlugin ? { pinnedChatScope: null } : {}),
     });
 
-    const mode = get().chatScopeModeByPlugin[pluginId] ?? 'card';
-    const activeScopeId =
-      mode === 'plugin' ? getPluginChatScopeId(pluginId) : targetCardId;
+    const activeScopeId = resolveActiveChatScopeId(get());
 
     void get().loadPluginChatSessions(pluginId);
 
@@ -1547,12 +2300,62 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   },
 
   selectCard: async (cardId) => {
+    const prevState = get();
+    const previousActiveScopeId = resolveActiveChatScopeId(prevState);
+    const activePlugin = prevState.plugins.find((p) => p.id === prevState.activePluginId);
+    const targetCard = activePlugin?.cards.find((c) => c.id === cardId);
+
+    // Auto-pin originating chat when clicking into a card just created by the active chat
+    let autoPinned: PinnedChatScope | null = prevState.pinnedChatScope;
+    if (
+      !autoPinned &&
+      previousActiveScopeId &&
+      previousActiveScopeId !== cardId &&
+      targetCard?.originChat?.scopeId === previousActiveScopeId
+    ) {
+      const prevCard = activePlugin?.cards.find((c) => c.id === prevState.activeCardId);
+      autoPinned = {
+        scopeId: previousActiveScopeId,
+        sessionId: targetCard.originChat.sessionId ?? null,
+        label:
+          targetCard.originChat.label ||
+          (previousActiveScopeId.startsWith('plugin-')
+            ? activePlugin?.shortName || activePlugin?.name
+            : prevCard?.title),
+      };
+    }
+
     set((state) => ({
       activeCardId: cardId,
       compareCardId: state.compareCardId === cardId ? null : state.compareCardId,
+      ...(autoPinned !== state.pinnedChatScope ? { pinnedChatScope: autoPinned } : {}),
     }));
 
     const stateAfter = get();
+    const activeScopeId = resolveActiveChatScopeId(stateAfter);
+    if (!activeScopeId) return;
+
+    if (stateAfter.pinnedChatScope) {
+      if (
+        !(activeScopeId in stateAfter.chatsByCard) &&
+        stateAfter.streamingCardId !== activeScopeId
+      ) {
+        void get().loadChatSessions(activeScopeId);
+        try {
+          const history = await api.fetchChatHistory(activeScopeId);
+          set((state) => ({
+            chatsByCard: {
+              ...state.chatsByCard,
+              [activeScopeId]: history,
+            },
+          }));
+        } catch {
+          // Keep existing local history if fetch fails
+        }
+      }
+      return;
+    }
+
     const pluginId = stateAfter.activePluginId;
     const mode = pluginId ? (stateAfter.chatScopeModeByPlugin[pluginId] ?? 'card') : 'card';
 
@@ -1727,6 +2530,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     let accumulated = '';
     let accumulatedReasoning = '';
     let shouldRefreshVault = false;
+    let osStreamErrored = false;
 
     get().triggerMascotEvent('thinking');
 
@@ -1835,6 +2639,10 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
                 running: false,
                 startedAt: null,
                 reply: finalReply || s.osCommandState.reply,
+                toolActivities: finalizeToolActivities(
+                  s.osCommandState.toolActivities,
+                  'ok',
+                ),
               },
             }));
             get().recordStudyActivity('harness');
@@ -1842,12 +2650,18 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           },
           onError: (err) => {
             if (myGen !== activeOSGeneration) return;
+            osStreamErrored = true;
             set((s) => ({
               osCommandState: {
                 ...s.osCommandState,
                 running: false,
                 startedAt: null,
                 error: err.message,
+                toolActivities: finalizeToolActivities(
+                  s.osCommandState.toolActivities,
+                  'error',
+                  tOs(s.locale, 'store.stoppedSuffix'),
+                ),
               },
             }));
             get().triggerMascotEvent('error');
@@ -1863,6 +2677,11 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           ...s.osCommandState,
           running: false,
           startedAt: null,
+          toolActivities: finalizeToolActivities(
+            s.osCommandState.toolActivities,
+            osStreamErrored ? 'error' : 'ok',
+            osStreamErrored ? tOs(s.locale, 'store.stoppedSuffix') : undefined,
+          ),
         },
       }));
 
@@ -1899,6 +2718,11 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           running: false,
           startedAt: null,
           error: err instanceof Error ? err.message : tOs(get().locale, 'store.errOSCommand'),
+          toolActivities: finalizeToolActivities(
+            s.osCommandState.toolActivities,
+            'error',
+            tOs(s.locale, 'store.stoppedSuffix'),
+          ),
         },
       }));
     } finally {
@@ -1938,14 +2762,10 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           const nextActivities =
             mode === 'steer'
               ? []
-              : s.activeToolActivities.map((item) =>
-                  item.status === 'running'
-                    ? {
-                        ...item,
-                        status: 'error' as const,
-                        summary: `${item.summary}${tOs(locale, 'store.stoppedSuffix')}`,
-                      }
-                    : item,
+              : finalizeToolActivities(
+                  s.activeToolActivities,
+                  'error',
+                  tOs(locale, 'store.stoppedSuffix'),
                 );
           return {
             streamingCardId: null,
@@ -1990,14 +2810,10 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           const nextActivities =
             mode === 'steer'
               ? []
-              : s.activeToolActivities.map((item) =>
-                  item.status === 'running'
-                    ? {
-                        ...item,
-                        status: 'error' as const,
-                        summary: `${item.summary}${tOs(locale, 'store.stoppedSuffix')}`,
-                      }
-                    : item,
+              : finalizeToolActivities(
+                  s.activeToolActivities,
+                  'error',
+                  tOs(locale, 'store.stoppedSuffix'),
                 );
 
           return {
@@ -2145,10 +2961,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     const cardId = state.activeCardId;
     if (!pluginId || !cardId) return;
 
-    const scopeMode = state.chatScopeModeByPlugin[pluginId] ?? 'card';
     const activeScopeId =
-      opts.chatScopeId?.trim() ||
-      (scopeMode === 'plugin' ? getPluginChatScopeId(pluginId) : cardId);
+      opts.chatScopeId?.trim() || resolveActiveChatScopeId(state) || cardId;
     const isCrossCardScope = activeScopeId !== cardId;
 
     const effectiveCompareId = opts.compareCardId ?? state.compareCardId ?? undefined;
@@ -2171,6 +2985,26 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     activeStreamController = controller;
     activeStreamGeneration += 1;
     const myGen = activeStreamGeneration;
+
+    // Lazy chat hydration: ensure persisted thread is loaded before appending optimistic user message
+    if (!(activeScopeId in state.chatsByCard)) {
+      try {
+        const existingHistory = await api.fetchChatHistory(activeScopeId);
+        if (myGen !== activeStreamGeneration || controller.signal.aborted) {
+          return;
+        }
+        if (existingHistory.length > 0) {
+          set((s) => ({
+            chatsByCard: {
+              ...s.chatsByCard,
+              [activeScopeId]: existingHistory,
+            },
+          }));
+        }
+      } catch {
+        // Continue with empty history on transient fetch failure
+      }
+    }
 
     set((s) => ({
       error: null,
@@ -2354,6 +3188,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
                 streamingText: '',
                 streamingReasoning: '',
                 streamingStartedAt: null,
+                activeToolActivities: finalizeToolActivities(s.activeToolActivities, 'ok'),
                 contextBudget: serverBudget ?? s.contextBudget,
                 chatsByCard: {
                   ...s.chatsByCard,
@@ -2366,6 +3201,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
                 streamingText: '',
                 streamingReasoning: '',
                 streamingStartedAt: null,
+                activeToolActivities: finalizeToolActivities(s.activeToolActivities, 'ok'),
                 contextBudget: serverBudget ?? s.contextBudget,
               }));
             }
@@ -2380,6 +3216,11 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
               streamingText: '',
               streamingReasoning: '',
               streamingStartedAt: null,
+              activeToolActivities: finalizeToolActivities(
+                s.activeToolActivities,
+                'error',
+                tOs(s.locale, 'store.stoppedSuffix'),
+              ),
               error: err.message,
               chatsByCard: {
                 ...s.chatsByCard,
@@ -2419,18 +3260,28 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           streamingText: '',
           streamingReasoning: '',
           streamingStartedAt: null,
+          activeToolActivities: finalizeToolActivities(
+            s.activeToolActivities,
+            streamErrored ? 'error' : 'ok',
+            streamErrored ? tOs(s.locale, 'store.stoppedSuffix') : undefined,
+          ),
           chatsByCard: {
             ...s.chatsByCard,
             [activeScopeId]: [...(s.chatsByCard[activeScopeId] ?? []), fallbackMsg],
           },
         }));
       } else if (!gotDone) {
-        set({
+        set((s) => ({
           streamingCardId: null,
           streamingText: '',
           streamingReasoning: '',
           streamingStartedAt: null,
-        });
+          activeToolActivities: finalizeToolActivities(
+            s.activeToolActivities,
+            streamErrored ? 'error' : 'ok',
+            streamErrored ? tOs(s.locale, 'store.stoppedSuffix') : undefined,
+          ),
+        }));
       }
 
       // Re-sync authoritative persisted chat history & vault state after stream completes
@@ -2484,13 +3335,18 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       if (myGen !== activeStreamGeneration || controller.signal.aborted) {
         return;
       }
-      set({
+      set((s) => ({
         streamingCardId: null,
         streamingText: '',
         streamingReasoning: '',
         streamingStartedAt: null,
+        activeToolActivities: finalizeToolActivities(
+          s.activeToolActivities,
+          'error',
+          tOs(s.locale, 'store.stoppedSuffix'),
+        ),
         error: err instanceof Error ? err.message : tOs(get().locale, 'store.errAgentStream'),
-      });
+      }));
     } finally {
       if (myGen === activeStreamGeneration && activeStreamController === controller) {
         activeStreamController = null;
@@ -2507,6 +3363,9 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         ),
         activeCardId: s.activePluginId === pluginId ? created.id : s.activeCardId,
       }));
+      if (get().runtimeMode === 'standalone') {
+        void get().refreshOutboxCount();
+      }
       return created;
     } catch (err) {
       set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errAddCard') });
@@ -2542,27 +3401,22 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
             : p,
         ),
       }));
+      if (get().runtimeMode === 'standalone') {
+        void get().refreshOutboxCount();
+      }
     } catch (err) {
-      if (api.isLikelyNetworkError(err)) {
+      if (get().runtimeMode === 'server' && api.isLikelyNetworkError(err)) {
         const localCard = get()
           .plugins.find((p) => p.id === pluginId)
           ?.cards.find((c) => c.id === cardId);
         if (localCard) {
-          const pendingCount = await offlineDb.enqueueOutboxItem({
+          await localDb.saveCard(localCard);
+          const pendingCount = await localDb.enqueueLocalOutbox({
             key: `card:${cardId}`,
             kind: 'card_upsert',
             pluginId,
             card: localCard,
             updatedAt: nowIso,
-          });
-          const cur = get();
-          void offlineDb.saveOfflineSnapshot({
-            plugins: cur.plugins,
-            plans: cur.plans,
-            stickies: cur.stickies,
-            chatsByCard: cur.chatsByCard,
-            serverRev: cur.syncState.serverRev,
-            lastSyncedAt: cur.syncState.lastSyncedAt,
           });
           set((s) => ({
             syncState: {
@@ -2624,13 +3478,15 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
             : p,
         ),
       }));
+      if (get().runtimeMode === 'standalone') {
+        void get().refreshOutboxCount();
+      }
       get().recordStudyActivity('review');
       get().triggerMascotEvent(rating >= 3 ? 'celebrate' : 'encourage');
     } catch (err) {
-      if (api.isLikelyNetworkError(err)) {
-        const nowIso = new Date().toISOString();
-        const intervalDays = rating === 1 ? 0.5 : rating === 2 ? 1 : rating === 3 ? 3 : 7;
-        const nextDue = new Date(Date.now() + intervalDays * 86_400_000).toISOString();
+      if (get().runtimeMode === 'server' && api.isLikelyNetworkError(err)) {
+        const nowDate = new Date();
+        const nowIso = nowDate.toISOString();
         let updatedLocal: KnowledgeCard | null = null;
         set((s) => ({
           plugins: s.plugins.map((p) =>
@@ -2641,14 +3497,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
                     if (c.id !== cardId) return c;
                     updatedLocal = {
                       ...c,
-                      fsrs: {
-                        ...c.fsrs,
-                        reps: (c.fsrs?.reps ?? 0) + 1,
-                        lapses: rating === 1 ? (c.fsrs?.lapses ?? 0) + 1 : (c.fsrs?.lapses ?? 0),
-                        scheduledDays: Math.max(1, Math.round(intervalDays)),
-                        due: nextDue,
-                        lastReview: nowIso,
-                      },
+                      fsrs: scheduleFsrsReview(c.fsrs, rating as FSRSRating, nowDate),
                       updatedAt: nowIso,
                     };
                     return updatedLocal;
@@ -2658,21 +3507,13 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           ),
         }));
         if (updatedLocal) {
-          const pendingCount = await offlineDb.enqueueOutboxItem({
+          await localDb.saveCard(updatedLocal);
+          const pendingCount = await localDb.enqueueLocalOutbox({
             key: `card:${cardId}`,
             kind: 'card_upsert',
             pluginId,
             card: updatedLocal,
             updatedAt: nowIso,
-          });
-          const cur = get();
-          void offlineDb.saveOfflineSnapshot({
-            plugins: cur.plugins,
-            plans: cur.plans,
-            stickies: cur.stickies,
-            chatsByCard: cur.chatsByCard,
-            serverRev: cur.syncState.serverRev,
-            lastSyncedAt: cur.syncState.lastSyncedAt,
           });
           set((s) => ({
             syncState: {
@@ -2690,61 +3531,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   },
 
   removeCard: async (pluginId, cardId) => {
-    const prevState = get();
-    const targetPlugin = prevState.plugins.find((p) => p.id === pluginId);
-    const removedIdx = targetPlugin ? targetPlugin.cards.findIndex((c) => c.id === cardId) : -1;
-    const remainingCards = targetPlugin
-      ? targetPlugin.cards.filter((c) => c.id !== cardId)
-      : [];
-    const nextActiveCardId =
-      prevState.activePluginId === pluginId && prevState.activeCardId === cardId
-        ? (remainingCards[Math.min(Math.max(removedIdx, 0), remainingCards.length - 1)]?.id ??
-          null)
-        : prevState.activeCardId;
-
-    set((s) => {
-      const nextChats = { ...s.chatsByCard };
-      delete nextChats[cardId];
-      const nextSessions = { ...s.chatSessionsByScope };
-      delete nextSessions[cardId];
-      const nextInkAwareness = { ...s.cardInkAwareness };
-      delete nextInkAwareness[cardId];
-      return {
-        error: null,
-        plugins: s.plugins.map((p) =>
-          p.id === pluginId ? { ...p, cards: p.cards.filter((c) => c.id !== cardId) } : p,
-        ),
-        activeCardId: nextActiveCardId,
-        compareCardId: s.compareCardId === cardId ? null : s.compareCardId,
-        chatsByCard: nextChats,
-        chatSessionsByScope: nextSessions,
-        cardInkAwareness: nextInkAwareness,
-      };
-    });
-
-    try {
-      await api.deleteCard(pluginId, cardId);
-      if (
-        nextActiveCardId &&
-        nextActiveCardId !== prevState.activeCardId &&
-        !get().chatsByCard[nextActiveCardId]
-      ) {
-        try {
-          const history = await api.fetchChatHistory(nextActiveCardId);
-          set((s) => ({
-            chatsByCard: {
-              ...s.chatsByCard,
-              [nextActiveCardId]: history,
-            },
-          }));
-        } catch {
-          // Keep empty history on transient error
-        }
-      }
-    } catch (err) {
-      set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errDeleteCard') });
-      await get().refreshVault();
-    }
+    await get().trashCard(pluginId, cardId);
   },
 
   addPlan: async (text, pluginId, cardId, estimatedMinutes = 10) => {
@@ -2758,8 +3545,11 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         estimatedMinutes,
       });
       set((s) => ({ plans: [created, ...s.plans] }));
+      if (get().runtimeMode === 'standalone') {
+        void get().refreshOutboxCount();
+      }
     } catch (err) {
-      if (api.isLikelyNetworkError(err)) {
+      if (get().runtimeMode === 'server' && api.isLikelyNetworkError(err)) {
         const nowIso = new Date().toISOString();
         const localPlan: StudyPlanItem = {
           id: `plan-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -2771,20 +3561,12 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           createdAt: nowIso,
         };
         set((s) => ({ plans: [localPlan, ...s.plans] }));
-        const pendingCount = await offlineDb.enqueueOutboxItem({
+        await localDb.savePlan(localPlan);
+        const pendingCount = await localDb.enqueueLocalOutbox({
           key: `plan:${localPlan.id}`,
           kind: 'plan_upsert',
           plan: localPlan,
           updatedAt: nowIso,
-        });
-        const cur = get();
-        void offlineDb.saveOfflineSnapshot({
-          plugins: cur.plugins,
-          plans: cur.plans,
-          stickies: cur.stickies,
-          chatsByCard: cur.chatsByCard,
-          serverRev: cur.syncState.serverRev,
-          lastSyncedAt: cur.syncState.lastSyncedAt,
         });
         set((s) => ({
           syncState: {
@@ -2815,27 +3597,22 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       set((s) => ({
         plans: s.plans.map((p) => (p.id === id ? updated : p)),
       }));
+      if (get().runtimeMode === 'standalone') {
+        void get().refreshOutboxCount();
+      }
       if (nextDone) {
         get().recordStudyActivity('plan');
         get().triggerMascotEvent('celebrate');
       }
     } catch (err) {
-      if (api.isLikelyNetworkError(err)) {
+      if (get().runtimeMode === 'server' && api.isLikelyNetworkError(err)) {
         const nowIso = new Date().toISOString();
-        const pendingCount = await offlineDb.enqueueOutboxItem({
+        await localDb.savePlan(optimisticPlan);
+        const pendingCount = await localDb.enqueueLocalOutbox({
           key: `plan:${id}`,
           kind: 'plan_upsert',
           plan: optimisticPlan,
           updatedAt: nowIso,
-        });
-        const cur = get();
-        void offlineDb.saveOfflineSnapshot({
-          plugins: cur.plugins,
-          plans: cur.plans,
-          stickies: cur.stickies,
-          chatsByCard: cur.chatsByCard,
-          serverRev: cur.syncState.serverRev,
-          lastSyncedAt: cur.syncState.lastSyncedAt,
         });
         set((s) => ({
           syncState: {
@@ -2856,23 +3633,18 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     set((s) => ({ plans: s.plans.filter((p) => p.id !== id) }));
     try {
       await api.deletePlan(id);
+      if (get().runtimeMode === 'standalone') {
+        void get().refreshOutboxCount();
+      }
     } catch (err) {
-      if (api.isLikelyNetworkError(err)) {
+      if (get().runtimeMode === 'server' && api.isLikelyNetworkError(err)) {
         const nowIso = new Date().toISOString();
-        const pendingCount = await offlineDb.enqueueOutboxItem({
+        await localDb.deletePlan(id);
+        const pendingCount = await localDb.enqueueLocalOutbox({
           key: `plan:${id}`,
           kind: 'plan_delete',
           id,
           deletedAt: nowIso,
-        });
-        const cur = get();
-        void offlineDb.saveOfflineSnapshot({
-          plugins: cur.plugins,
-          plans: cur.plans,
-          stickies: cur.stickies,
-          chatsByCard: cur.chatsByCard,
-          serverRev: cur.syncState.serverRev,
-          lastSyncedAt: cur.syncState.lastSyncedAt,
         });
         set((s) => ({
           syncState: {
@@ -2901,8 +3673,11 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         cardId,
       });
       set((s) => ({ stickies: sortStickies([created, ...s.stickies]) }));
+      if (get().runtimeMode === 'standalone') {
+        void get().refreshOutboxCount();
+      }
     } catch (err) {
-      if (api.isLikelyNetworkError(err)) {
+      if (get().runtimeMode === 'server' && api.isLikelyNetworkError(err)) {
         const nowIso = new Date().toISOString();
         const localSticky: StickyNote = {
           id: `sticky-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -2915,20 +3690,12 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           updatedAt: nowIso,
         };
         set((s) => ({ stickies: sortStickies([localSticky, ...s.stickies]) }));
-        const pendingCount = await offlineDb.enqueueOutboxItem({
+        await localDb.saveSticky(localSticky);
+        const pendingCount = await localDb.enqueueLocalOutbox({
           key: `sticky:${localSticky.id}`,
           kind: 'sticky_upsert',
           sticky: localSticky,
           updatedAt: nowIso,
-        });
-        const cur = get();
-        void offlineDb.saveOfflineSnapshot({
-          plugins: cur.plugins,
-          plans: cur.plans,
-          stickies: cur.stickies,
-          chatsByCard: cur.chatsByCard,
-          serverRev: cur.syncState.serverRev,
-          lastSyncedAt: cur.syncState.lastSyncedAt,
         });
         set((s) => ({
           syncState: {
@@ -2956,24 +3723,19 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       set((s) => ({
         stickies: sortStickies(s.stickies.map((st) => (st.id === id ? updated : st))),
       }));
+      if (get().runtimeMode === 'standalone') {
+        void get().refreshOutboxCount();
+      }
     } catch (err) {
-      if (api.isLikelyNetworkError(err)) {
+      if (get().runtimeMode === 'server' && api.isLikelyNetworkError(err)) {
         const localSticky = get().stickies.find((st) => st.id === id);
         if (localSticky) {
-          const pendingCount = await offlineDb.enqueueOutboxItem({
+          await localDb.saveSticky(localSticky);
+          const pendingCount = await localDb.enqueueLocalOutbox({
             key: `sticky:${id}`,
             kind: 'sticky_upsert',
             sticky: localSticky,
             updatedAt: nowIso,
-          });
-          const cur = get();
-          void offlineDb.saveOfflineSnapshot({
-            plugins: cur.plugins,
-            plans: cur.plans,
-            stickies: cur.stickies,
-            chatsByCard: cur.chatsByCard,
-            serverRev: cur.syncState.serverRev,
-            lastSyncedAt: cur.syncState.lastSyncedAt,
           });
           set((s) => ({
             syncState: {
@@ -2995,23 +3757,18 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     set((s) => ({ stickies: s.stickies.filter((st) => st.id !== id) }));
     try {
       await api.deleteSticky(id);
+      if (get().runtimeMode === 'standalone') {
+        void get().refreshOutboxCount();
+      }
     } catch (err) {
-      if (api.isLikelyNetworkError(err)) {
+      if (get().runtimeMode === 'server' && api.isLikelyNetworkError(err)) {
         const nowIso = new Date().toISOString();
-        const pendingCount = await offlineDb.enqueueOutboxItem({
+        await localDb.deleteSticky(id);
+        const pendingCount = await localDb.enqueueLocalOutbox({
           key: `sticky:${id}`,
           kind: 'sticky_delete',
           id,
           deletedAt: nowIso,
-        });
-        const cur = get();
-        void offlineDb.saveOfflineSnapshot({
-          plugins: cur.plugins,
-          plans: cur.plans,
-          stickies: cur.stickies,
-          chatsByCard: cur.chatsByCard,
-          serverRev: cur.syncState.serverRev,
-          lastSyncedAt: cur.syncState.lastSyncedAt,
         });
         set((s) => ({
           syncState: {
@@ -3037,6 +3794,9 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         locale: req.locale ?? locale,
       });
       await get().refreshVault();
+      if (get().runtimeMode === 'standalone') {
+        void get().refreshOutboxCount();
+      }
       set({ forgeOpen: false });
       if (res.plugin?.id) {
         await get().openPlugin(res.plugin.id);
@@ -3090,6 +3850,9 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       if (newCards[0]?.id && get().activePluginId === pluginId) {
         await get().selectCard(newCards[0].id);
       }
+      if (get().runtimeMode === 'standalone') {
+        void get().refreshOutboxCount();
+      }
 
       return res;
     } catch (err) {
@@ -3130,7 +3893,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
 
   toggleTheme: async () => {
     const next: ThemeMode = get().theme === 'sketch-light' ? 'chalk-dark' : 'sketch-light';
-    applyThemeToDom(next);
+    applyThemeToDom(next, get().preferences.paperTint);
     set({ theme: next });
     try {
       const updated = await api.saveSettings({ theme: next });
@@ -3160,7 +3923,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
 
   updatePreferences: async (patch) => {
     const optimistic = normalizePreferences(patch, get().preferences);
-    applyPreferencesToDom(optimistic);
+    applyPreferencesToDom(optimistic, get().theme);
     set({ preferences: optimistic });
     if (patch.closeBehavior !== undefined && isDesktopApp()) {
       void setDesktopCloseBehavior(optimistic.closeBehavior);
@@ -3168,7 +3931,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     try {
       const saved = await api.savePreferences(patch);
       const normalized = normalizePreferences(saved, optimistic);
-      applyPreferencesToDom(normalized);
+      applyPreferencesToDom(normalized, get().theme);
       set({ preferences: normalized });
       if (
         patch.closeBehavior !== undefined &&
@@ -3192,7 +3955,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   resetPreferences: async () => {
     const currentLocale = get().locale;
     const base = { ...DEFAULT_UI_PREFERENCES, locale: currentLocale };
-    applyPreferencesToDom(base);
+    applyPreferencesToDom(base, get().theme);
     set({ preferences: base });
     if (isDesktopApp()) {
       void setDesktopCloseBehavior(base.closeBehavior);
@@ -3200,7 +3963,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     try {
       const reset = await api.resetPreferences();
       const normalized = normalizePreferences({ ...reset, locale: currentLocale }, base);
-      applyPreferencesToDom(normalized);
+      applyPreferencesToDom(normalized, get().theme);
       set({ preferences: normalized });
       if (isDesktopApp()) {
         void setDesktopCloseBehavior(normalized.closeBehavior);
@@ -3223,7 +3986,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   syncCloseBehaviorFromDesktop: (behavior) => {
     if (!VALID_CLOSE_BEHAVIORS.has(behavior)) return;
     const next = normalizePreferences({ closeBehavior: behavior }, get().preferences);
-    applyPreferencesToDom(next);
+    applyPreferencesToDom(next, get().theme);
     set({ preferences: next });
   },
 
@@ -3396,7 +4159,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       }
       case 'set_theme': {
         const next: ThemeMode = action.theme === 'chalk-dark' ? 'chalk-dark' : 'sketch-light';
-        applyThemeToDom(next);
+        applyThemeToDom(next, get().preferences.paperTint);
         set({ theme: next });
         void api
           .saveSettings({ theme: next })
@@ -3428,7 +4191,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       }
       case 'apply_preferences': {
         const normalized = normalizePreferences(action.preferences, get().preferences);
-        applyPreferencesToDom(normalized);
+        applyPreferencesToDom(normalized, get().theme);
         if (action.preferences.closeBehavior && isDesktopApp()) {
           void setDesktopCloseBehavior(normalized.closeBehavior);
         }
@@ -3802,7 +4565,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       const updated = await api.saveSettings(patch);
       const nextTheme: ThemeMode =
         updated.theme === 'chalk-dark' ? 'chalk-dark' : 'sketch-light';
-      applyThemeToDom(nextTheme);
+      applyThemeToDom(nextTheme, get().preferences.paperTint);
       set((s) => {
         let nextBudget = s.contextBudget;
         if (
@@ -4054,7 +4817,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       [pluginId]: mode,
     };
     persistChatScopeModes(nextModes);
-    set({ chatScopeModeByPlugin: nextModes });
+    set({ chatScopeModeByPlugin: nextModes, pinnedChatScope: null });
 
     const stateAfter = get();
     const plugin = stateAfter.plugins.find((p) => p.id === pluginId);

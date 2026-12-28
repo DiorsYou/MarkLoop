@@ -7,16 +7,19 @@ import {
   Check,
   Code2,
   Copy,
+  Database,
   Eye,
   EyeOff,
   Gauge,
   Globe,
+  HardDrive,
   KeyRound,
   Languages,
   Loader2,
   Lock,
   Mic,
   Monitor,
+  Network,
   Palette,
   Plug,
   Plus,
@@ -28,6 +31,7 @@ import {
   Sparkles,
   Tablet,
   Trash2,
+  Unlink,
   Unlock,
   Upload,
   Wifi,
@@ -43,14 +47,394 @@ import type {
   NetworkInfoResponse,
   ProviderKind,
   PublicMcpServerConfig,
+  RuntimeMode,
   UIPreferences,
 } from '@learning-os/shared';
+import webPkg from '../../../package.json';
 import * as api from '../../lib/api';
 import { isDesktopApp } from '../../lib/desktop';
 import { processCustomMascotFile, resolveActiveMascot } from '../../lib/mascots';
 import { STUDY_STAMP_DEFS } from '../../lib/studyStamps';
 import { useOsI18n, type OsMessageKey } from '../../lib/i18n';
 import { useOSStore } from '../../store/useOSStore';
+
+const APP_PACKAGE_VERSION =
+  typeof webPkg?.version === 'string' && webPkg.version.trim()
+    ? webPkg.version.trim()
+    : '0.1.0';
+
+function formatBytesHuman(bytes: number): string {
+  const safe = Math.max(0, Number.isFinite(bytes) ? bytes : 0);
+  if (safe < 1024) return `${safe} B`;
+  if (safe < 1024 * 1024) return `${(safe / 1024).toFixed(safe < 10 * 1024 ? 1 : 0)} KB`;
+  if (safe < 1024 * 1024 * 1024) return `${(safe / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(safe / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+// -------------------- Pure-TS ISO/IEC 18004 QR Code SVG Generator (V1-V10, EC Level M, Byte Mode) --------------------
+// Used when switching QR codes across Wi-Fi LAN / Tailscale / Public URLs on the client without extra server requests.
+
+interface QrVersionSpec {
+  version: number;
+  size: number;
+  ecPerBlock: number;
+  g1Blocks: number;
+  g1Data: number;
+  g2Blocks: number;
+  g2Data: number;
+  align: number[];
+}
+
+const QR_LEVEL_M_SPECS: QrVersionSpec[] = [
+  { version: 1, size: 21, ecPerBlock: 10, g1Blocks: 1, g1Data: 16, g2Blocks: 0, g2Data: 0, align: [] },
+  { version: 2, size: 25, ecPerBlock: 16, g1Blocks: 1, g1Data: 28, g2Blocks: 0, g2Data: 0, align: [6, 18] },
+  { version: 3, size: 29, ecPerBlock: 26, g1Blocks: 1, g1Data: 44, g2Blocks: 0, g2Data: 0, align: [6, 22] },
+  { version: 4, size: 33, ecPerBlock: 18, g1Blocks: 2, g1Data: 32, g2Blocks: 0, g2Data: 0, align: [6, 26] },
+  { version: 5, size: 37, ecPerBlock: 24, g1Blocks: 2, g1Data: 43, g2Blocks: 0, g2Data: 0, align: [6, 30] },
+  { version: 6, size: 41, ecPerBlock: 16, g1Blocks: 4, g1Data: 27, g2Blocks: 0, g2Data: 0, align: [6, 34] },
+  { version: 7, size: 45, ecPerBlock: 18, g1Blocks: 4, g1Data: 31, g2Blocks: 0, g2Data: 0, align: [6, 22, 38] },
+  { version: 8, size: 49, ecPerBlock: 22, g1Blocks: 2, g1Data: 38, g2Blocks: 2, g2Data: 39, align: [6, 24, 42] },
+  { version: 9, size: 53, ecPerBlock: 22, g1Blocks: 3, g1Data: 36, g2Blocks: 2, g2Data: 37, align: [6, 26, 46] },
+  { version: 10, size: 57, ecPerBlock: 26, g1Blocks: 4, g1Data: 43, g2Blocks: 1, g2Data: 44, align: [6, 28, 50] },
+];
+
+const GF_EXP = new Uint8Array(512);
+const GF_LOG = new Uint8Array(256);
+(() => {
+  let x = 1;
+  for (let i = 0; i < 255; i++) {
+    GF_EXP[i] = x;
+    GF_LOG[x] = i;
+    x <<= 1;
+    if (x & 0x100) x ^= 0x11d;
+  }
+  for (let i = 255; i < 512; i++) {
+    GF_EXP[i] = GF_EXP[i - 255];
+  }
+})();
+
+function gfMul(a: number, b: number): number {
+  if (a === 0 || b === 0) return 0;
+  return GF_EXP[GF_LOG[a] + GF_LOG[b]];
+}
+
+function rsComputeRemainder(data: Uint8Array, ecLen: number): Uint8Array {
+  let gen = new Uint8Array([1]);
+  for (let i = 0; i < ecLen; i++) {
+    const next = new Uint8Array(gen.length + 1);
+    const factor = GF_EXP[i];
+    for (let j = 0; j < gen.length; j++) {
+      next[j] ^= gen[j];
+      next[j + 1] ^= gfMul(gen[j], factor);
+    }
+    gen = next;
+  }
+  const rem = new Uint8Array(ecLen);
+  for (let i = 0; i < data.length; i++) {
+    const factor = data[i] ^ rem[0];
+    for (let j = 0; j < ecLen - 1; j++) {
+      rem[j] = rem[j + 1] ^ gfMul(gen[j + 1], factor);
+    }
+    rem[ecLen - 1] = gfMul(gen[ecLen], factor);
+  }
+  return rem;
+}
+
+function computeQrFormatBits(mask: number): number {
+  // Error Correction Level M = 0b00
+  const data = (0 << 3) | (mask & 7);
+  let rem = data << 10;
+  for (let i = 14; i >= 10; i--) {
+    if ((rem >> i) & 1) rem ^= 0x537 << (i - 10);
+  }
+  return ((data << 10) | rem) ^ 0x5412;
+}
+
+function computeQrVersionBits(version: number): number {
+  let rem = version << 12;
+  for (let i = 17; i >= 12; i--) {
+    if ((rem >> i) & 1) rem ^= 0x1f25 << (i - 12);
+  }
+  return (version << 12) | rem;
+}
+
+function generateLocalQrSvg(text: string): string | null {
+  if (!text) return null;
+  const bytes = new TextEncoder().encode(text);
+  const spec = QR_LEVEL_M_SPECS.find((s) => {
+    const totalData = s.g1Blocks * s.g1Data + s.g2Blocks * s.g2Data;
+    const countBits = s.version <= 9 ? 8 : 16;
+    return 4 + countBits + bytes.length * 8 <= totalData * 8;
+  });
+  if (!spec) return null;
+
+  const totalDataCw = spec.g1Blocks * spec.g1Data + spec.g2Blocks * spec.g2Data;
+  const bits: number[] = [];
+  const pushBits = (val: number, len: number) => {
+    for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1);
+  };
+
+  pushBits(0b0100, 4); // Byte mode
+  pushBits(bytes.length, spec.version <= 9 ? 8 : 16);
+  for (const b of bytes) pushBits(b, 8);
+  const terminatorLen = Math.min(4, totalDataCw * 8 - bits.length);
+  for (let i = 0; i < terminatorLen; i++) bits.push(0);
+  while (bits.length % 8 !== 0) bits.push(0);
+
+  const dataCw = new Uint8Array(totalDataCw);
+  let cwIdx = 0;
+  for (let i = 0; i < bits.length; i += 8) {
+    let val = 0;
+    for (let b = 0; b < 8; b++) val = (val << 1) | bits[i + b];
+    dataCw[cwIdx++] = val;
+  }
+  const padBytes = [0xec, 0x11];
+  let padIdx = 0;
+  while (cwIdx < totalDataCw) {
+    dataCw[cwIdx++] = padBytes[padIdx % 2];
+    padIdx += 1;
+  }
+
+  // Split into RS blocks and interleave
+  const dataBlocks: Uint8Array[] = [];
+  const ecBlocks: Uint8Array[] = [];
+  let offset = 0;
+  for (let i = 0; i < spec.g1Blocks; i++) {
+    const block = dataCw.slice(offset, offset + spec.g1Data);
+    offset += spec.g1Data;
+    dataBlocks.push(block);
+    ecBlocks.push(rsComputeRemainder(block, spec.ecPerBlock));
+  }
+  for (let i = 0; i < spec.g2Blocks; i++) {
+    const block = dataCw.slice(offset, offset + spec.g2Data);
+    offset += spec.g2Data;
+    dataBlocks.push(block);
+    ecBlocks.push(rsComputeRemainder(block, spec.ecPerBlock));
+  }
+
+  const stream: number[] = [];
+  const maxDataLen = Math.max(spec.g1Data, spec.g2Data);
+  for (let i = 0; i < maxDataLen; i++) {
+    for (const b of dataBlocks) {
+      if (i < b.length) stream.push(b[i]);
+    }
+  }
+  for (let i = 0; i < spec.ecPerBlock; i++) {
+    for (const e of ecBlocks) {
+      stream.push(e[i]);
+    }
+  }
+
+  const size = spec.size;
+  const grid = Array.from({ length: size }, () => new Uint8Array(size));
+  const isFunc = Array.from({ length: size }, () => new Uint8Array(size));
+
+  const setFunc = (r: number, c: number, dark: boolean) => {
+    if (r < 0 || c < 0 || r >= size || c >= size) return;
+    grid[r][c] = dark ? 1 : 0;
+    isFunc[r][c] = 1;
+  };
+
+  // Finder patterns + separators
+  const placeFinder = (row: number, col: number) => {
+    for (let dy = -1; dy <= 7; dy++) {
+      for (let dx = -1; dx <= 7; dx++) {
+        const r = row + dy;
+        const c = col + dx;
+        if (r < 0 || c < 0 || r >= size || c >= size) continue;
+        const inOuter = dy >= 0 && dy <= 6 && dx >= 0 && dx <= 6;
+        const dark =
+          inOuter &&
+          (dy === 0 ||
+            dy === 6 ||
+            dx === 0 ||
+            dx === 6 ||
+            (dy >= 2 && dy <= 4 && dx >= 2 && dx <= 4));
+        setFunc(r, c, dark);
+      }
+    }
+  };
+  placeFinder(0, 0);
+  placeFinder(0, size - 7);
+  placeFinder(size - 7, 0);
+
+  // Timing patterns
+  for (let i = 8; i < size - 8; i++) {
+    setFunc(6, i, i % 2 === 0);
+    setFunc(i, 6, i % 2 === 0);
+  }
+
+  // Alignment patterns (skip only the 3 finder corners, NOT timing-line centers)
+  for (const r of spec.align) {
+    for (const c of spec.align) {
+      const inFinder =
+        (r <= 8 && c <= 8) ||
+        (r <= 8 && c >= size - 8) ||
+        (r >= size - 8 && c <= 8);
+      if (inFinder) continue;
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const dark = Math.max(Math.abs(dy), Math.abs(dx)) !== 1;
+          setFunc(r + dy, c + dx, dark);
+        }
+      }
+    }
+  }
+
+  // Reserve format info + dark module
+  for (let i = 0; i < 9; i++) {
+    if (i !== 6) {
+      setFunc(8, i, false);
+      setFunc(i, 8, false);
+    }
+  }
+  for (let i = size - 8; i < size; i++) {
+    setFunc(8, i, false);
+    setFunc(i, 8, false);
+  }
+  setFunc(size - 8, 8, true);
+
+  // Version info for V7..V10
+  if (spec.version >= 7) {
+    const vBits = computeQrVersionBits(spec.version);
+    for (let i = 0; i < 18; i++) {
+      const dark = ((vBits >> i) & 1) === 1;
+      const a = Math.floor(i / 3);
+      const b = size - 11 + (i % 3);
+      setFunc(a, b, dark);
+      setFunc(b, a, dark);
+    }
+  }
+
+  // Place data bits in zig-zag order
+  let bitIdx = 0;
+  const totalBits = stream.length * 8;
+  for (let right = size - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    const upward = ((right + 1) & 2) === 0;
+    for (let step = 0; step < size; step++) {
+      const r = upward ? size - 1 - step : step;
+      for (let j = 0; j < 2; j++) {
+        const c = right - j;
+        if (!isFunc[r][c]) {
+          let dark = 0;
+          if (bitIdx < totalBits) {
+            dark = (stream[bitIdx >> 3] >> (7 - (bitIdx & 7))) & 1;
+            bitIdx += 1;
+          }
+          grid[r][c] = dark;
+        }
+      }
+    }
+  }
+
+  const maskBit = (mask: number, r: number, c: number): boolean => {
+    switch (mask) {
+      case 0: return (r + c) % 2 === 0;
+      case 1: return r % 2 === 0;
+      case 2: return c % 3 === 0;
+      case 3: return (r + c) % 3 === 0;
+      case 4: return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0;
+      case 5: return ((r * c) % 2) + ((r * c) % 3) === 0;
+      case 6: return (((r * c) % 2) + ((r * c) % 3)) % 2 === 0;
+      case 7: return (((r + c) % 2) + ((r * c) % 3)) % 2 === 0;
+      default: return false;
+    }
+  };
+
+  const applyFormat = (mat: Uint8Array[], mask: number) => {
+    const fBits = computeQrFormatBits(mask);
+    for (let i = 0; i <= 5; i++) mat[8][i] = (fBits >> (14 - i)) & 1;
+    mat[8][7] = (fBits >> 8) & 1;
+    mat[8][8] = (fBits >> 7) & 1;
+    mat[7][8] = (fBits >> 6) & 1;
+    for (let i = 0; i <= 5; i++) mat[5 - i][8] = (fBits >> (5 - i)) & 1;
+    for (let i = 0; i < 7; i++) mat[size - 1 - i][8] = (fBits >> (14 - i)) & 1;
+    for (let i = 0; i < 8; i++) mat[8][size - 8 + i] = (fBits >> (7 - i)) & 1;
+  };
+
+  const scoreMatrix = (mat: Uint8Array[]): number => {
+    let penalty = 0;
+    for (let r = 0; r < size; r++) {
+      let runColor = mat[r][0];
+      let runLen = 1;
+      for (let c = 1; c < size; c++) {
+        if (mat[r][c] === runColor) {
+          runLen += 1;
+        } else {
+          if (runLen >= 5) penalty += 3 + (runLen - 5);
+          runColor = mat[r][c];
+          runLen = 1;
+        }
+      }
+      if (runLen >= 5) penalty += 3 + (runLen - 5);
+    }
+    for (let c = 0; c < size; c++) {
+      let runColor = mat[0][c];
+      let runLen = 1;
+      for (let r = 1; r < size; r++) {
+        if (mat[r][c] === runColor) {
+          runLen += 1;
+        } else {
+          if (runLen >= 5) penalty += 3 + (runLen - 5);
+          runColor = mat[r][c];
+          runLen = 1;
+        }
+      }
+      if (runLen >= 5) penalty += 3 + (runLen - 5);
+    }
+    for (let r = 0; r < size - 1; r++) {
+      for (let c = 0; c < size - 1; c++) {
+        const v = mat[r][c];
+        if (v === mat[r][c + 1] && v === mat[r + 1][c] && v === mat[r + 1][c + 1]) {
+          penalty += 3;
+        }
+      }
+    }
+    let darkCount = 0;
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c < size; c++) darkCount += mat[r][c];
+    }
+    const pctDiff = Math.abs(darkCount * 100 - size * size * 50);
+    penalty += Math.floor(pctDiff / (size * size * 5)) * 10;
+    return penalty;
+  };
+
+  let bestMask = 0;
+  let bestScore = Number.POSITIVE_INFINITY;
+  let bestMat: Uint8Array[] = grid;
+
+  for (let mask = 0; mask < 8; mask++) {
+    const candidate = grid.map((row, r) => {
+      const next = new Uint8Array(row);
+      for (let c = 0; c < size; c++) {
+        if (!isFunc[r][c] && maskBit(mask, r, c)) next[c] ^= 1;
+      }
+      return next;
+    });
+    applyFormat(candidate, mask);
+    const sc = scoreMatrix(candidate);
+    if (sc < bestScore) {
+      bestScore = sc;
+      bestMask = mask;
+      bestMat = candidate;
+    }
+  }
+  void bestMask;
+
+  const quiet = 1;
+  const viewSize = size + quiet * 2;
+  const rects: string[] = [];
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      if (bestMat[r][c]) {
+        rects.push(`M${c + quiet},${r + quiet}h1v1h-1z`);
+      }
+    }
+  }
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${viewSize} ${viewSize}" shape-rendering="crispEdges"><rect width="${viewSize}" height="${viewSize}" fill="#FAF6EC"/><path fill="#1E1D1B" d="${rects.join('')}"/></svg>`;
+}
 
 type RoleKey = 'primary' | 'vision';
 type ContextBudgetMode = 'agile' | 'deep' | 'max' | 'custom';
@@ -203,6 +587,15 @@ export function SettingsModal() {
   const settingsTab = useOSStore((s) => s.settingsTab);
   const settings = useOSStore((s) => s.settings);
   const preferences = useOSStore((s) => s.preferences);
+  const runtimeMode = useOSStore((s) => s.runtimeMode);
+  const runtimeCapabilities = useOSStore((s) => s.runtimeCapabilities);
+  const plugins = useOSStore((s) => s.plugins);
+  const peerSyncConfig = useOSStore((s) => s.peerSyncConfig);
+  const peerCatalog = useOSStore((s) => s.peerCatalog);
+  const peerCatalogLoading = useOSStore((s) => s.peerCatalogLoading);
+  const peerCatalogError = useOSStore((s) => s.peerCatalogError);
+  const storageBreakdown = useOSStore((s) => s.storageBreakdown);
+  const storageBreakdownLoading = useOSStore((s) => s.storageBreakdownLoading);
   const syncState = useOSStore((s) => s.syncState);
   const customTools = useOSStore((s) => s.customTools);
   const learnerMemoryRevision = useOSStore((s) => s.learnerMemoryRevision);
@@ -223,11 +616,21 @@ export function SettingsModal() {
   const resetPreferences = useOSStore((s) => s.resetPreferences);
   const bootstrap = useOSStore((s) => s.bootstrap);
   const syncNow = useOSStore((s) => s.syncNow);
+  const switchRuntimeMode = useOSStore((s) => s.switchRuntimeMode);
+  const loadPeerCatalog = useOSStore((s) => s.loadPeerCatalog);
+  const updatePeerSyncConfig = useOSStore((s) => s.updatePeerSyncConfig);
+  const pruneLocalPlugin = useOSStore((s) => s.pruneLocalPlugin);
+  const refreshStorageBreakdown = useOSStore((s) => s.refreshStorageBreakdown);
+  const clearLocalBlobs = useOSStore((s) => s.clearLocalBlobs);
+  const clearLocalChats = useOSStore((s) => s.clearLocalChats);
   const goHome = useOSStore((s) => s.goHome);
   const runOSCommand = useOSStore((s) => s.runOSCommand);
   const refreshCustomTools = useOSStore((s) => s.refreshCustomTools);
   const toggleCustomTool = useOSStore((s) => s.toggleCustomTool);
   const removeCustomTool = useOSStore((s) => s.removeCustomTool);
+
+  const isStandalone = runtimeMode === 'standalone';
+  const desktopApp = isDesktopApp();
 
   const [primary, setPrimary] = useState<EndpointDraft>({
     provider: 'deepseek',
@@ -274,9 +677,21 @@ export function SettingsModal() {
   const [networkInfo, setNetworkInfo] = useState<NetworkInfoResponse | null>(null);
   const [loadingNetwork, setLoadingNetwork] = useState(false);
   const [networkError, setNetworkError] = useState<string | null>(null);
+  const [selectedQrUrl, setSelectedQrUrl] = useState<string | null>(null);
   const [copiedText, setCopiedText] = useState<string | null>(null);
   const [generatingToken, setGeneratingToken] = useState(false);
   const [freshGeneratedToken, setFreshGeneratedToken] = useState<string | null>(null);
+
+  // Runtime mode switch & standalone optional PC peer sync + storage management state
+  const [switchingMode, setSwitchingMode] = useState(false);
+  const [peerUrlDraft, setPeerUrlDraft] = useState('');
+  const [peerTokenDraft, setPeerTokenDraft] = useState('');
+  const [peerSyncNotice, setPeerSyncNotice] = useState<string | null>(null);
+  const [peerSyncLocalError, setPeerSyncLocalError] = useState<string | null>(null);
+  const [confirmPruneId, setConfirmPruneId] = useState<string | null>(null);
+  const [pruningPluginId, setPruningPluginId] = useState<string | null>(null);
+  const [cleaningAction, setCleaningAction] = useState<'blobs' | 'chats' | null>(null);
+  const [storageNotice, setStorageNotice] = useState<string | null>(null);
 
   const [memoryContent, setMemoryContent] = useState('');
   const [memoryUpdatedAt, setMemoryUpdatedAt] = useState<string | null>(null);
@@ -360,9 +775,15 @@ export function SettingsModal() {
     setRemoteNotice(null);
     setServerUrlDraft(api.getStoredServerBaseUrl());
     setServerUrlNotice(null);
+    setPeerUrlDraft(peerSyncConfig.serverUrl || api.getStoredServerBaseUrl());
+    setPeerTokenDraft('');
+    setPeerSyncNotice(null);
+    setPeerSyncLocalError(null);
+    setConfirmPruneId(null);
+    setStorageNotice(null);
     setTestResults({});
     setConfirmDeleteToolId(null);
-  }, [settingsOpen, settings]);
+  }, [settingsOpen, settings, peerSyncConfig.serverUrl]);
 
   useEffect(() => {
     if (!settingsOpen) {
@@ -534,12 +955,27 @@ export function SettingsModal() {
 
   useEffect(() => {
     if (settingsOpen && settingsTab === 'mobile') {
-      void loadNetwork();
+      void refreshStorageBreakdown();
+      if (!isStandalone) {
+        void loadNetwork();
+      }
     } else if (settingsOpen && settingsTab === 'tools') {
-      void refreshCustomTools();
-      void loadMcpServers();
+      if (runtimeCapabilities.canRunPythonTools) {
+        void refreshCustomTools();
+      }
+      if (runtimeCapabilities.canUseMcp) {
+        void loadMcpServers();
+      }
     }
-  }, [settingsOpen, settingsTab, refreshCustomTools]);
+  }, [
+    settingsOpen,
+    settingsTab,
+    isStandalone,
+    runtimeCapabilities.canRunPythonTools,
+    runtimeCapabilities.canUseMcp,
+    refreshCustomTools,
+    refreshStorageBreakdown,
+  ]);
 
   const schedulePreferencePatch = (patch: Partial<UIPreferences>) => {
     if (typeof document !== 'undefined') {
@@ -865,6 +1301,131 @@ export function SettingsModal() {
     await bootstrap();
   };
 
+  const handleSwitchRuntimeMode = async (nextMode: RuntimeMode) => {
+    if (switchingMode || nextMode === runtimeMode) return;
+    setSwitchingMode(true);
+    try {
+      await switchRuntimeMode(nextMode);
+    } finally {
+      setSwitchingMode(false);
+    }
+  };
+
+  const handleFetchPeerCatalog = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const normalized = api.normalizeServerBaseUrl(peerUrlDraft);
+    if (!normalized) {
+      setPeerSyncLocalError(t('settings.peerSync.invalidUrl'));
+      return;
+    }
+    setPeerSyncLocalError(null);
+    setPeerSyncNotice(null);
+    setPeerUrlDraft(normalized);
+    if (peerTokenDraft.trim()) {
+      api.setStoredRemoteToken(peerTokenDraft.trim());
+    }
+    await updatePeerSyncConfig({ serverUrl: normalized });
+    const effectiveToken = peerTokenDraft.trim() || api.getStoredRemoteToken() || undefined;
+    await loadPeerCatalog(normalized, effectiveToken);
+  };
+
+  const handleTogglePeerLibrary = async (pluginId: string) => {
+    const catalogIds = (peerCatalog?.plugins ?? []).map((p) => p.id);
+    const currentSet = new Set(
+      peerSyncConfig.selectedPluginIds === null
+        ? catalogIds
+        : peerSyncConfig.selectedPluginIds,
+    );
+    if (currentSet.has(pluginId)) {
+      currentSet.delete(pluginId);
+    } else {
+      currentSet.add(pluginId);
+    }
+    await updatePeerSyncConfig({ selectedPluginIds: Array.from(currentSet) });
+  };
+
+  const handleSelectAllPeerLibraries = async () => {
+    const catalogIds = (peerCatalog?.plugins ?? []).map((p) => p.id);
+    await updatePeerSyncConfig({
+      selectedPluginIds: catalogIds.length > 0 ? catalogIds : null,
+    });
+  };
+
+  const handleClearPeerLibraries = async () => {
+    await updatePeerSyncConfig({ selectedPluginIds: [] });
+  };
+
+  const handlePeerSyncNow = async () => {
+    setPeerSyncLocalError(null);
+    setPeerSyncNotice(null);
+    const rawUrl = peerUrlDraft.trim() || peerSyncConfig.serverUrl.trim();
+    const normalized = api.normalizeServerBaseUrl(rawUrl);
+    if (!normalized) {
+      setPeerSyncLocalError(t('settings.peerSync.invalidUrl'));
+      return;
+    }
+    if (peerTokenDraft.trim()) {
+      api.setStoredRemoteToken(peerTokenDraft.trim());
+    }
+    if (normalized !== peerSyncConfig.serverUrl) {
+      await updatePeerSyncConfig({ serverUrl: normalized });
+    }
+    await syncNow();
+    const latestSync = useOSStore.getState().syncState;
+    if (latestSync.status === 'idle' && !latestSync.lastError) {
+      setPeerSyncNotice(t('settings.peerSync.syncedNotice'));
+    }
+    void refreshStorageBreakdown();
+  };
+
+  const handleDisconnectPeer = async () => {
+    setPeerSyncLocalError(null);
+    await updatePeerSyncConfig({ serverUrl: '', serverRev: 0 });
+    api.setStoredServerBaseUrl(null);
+    api.setStoredRemoteToken(null);
+    useOSStore.setState({ peerCatalog: null, peerCatalogError: null });
+    setPeerUrlDraft('');
+    setPeerTokenDraft('');
+    setPeerSyncNotice(t('settings.peerSync.disconnectedNotice'));
+  };
+
+  const handlePruneLocalPlugin = async (pluginId: string, pluginName: string) => {
+    if (pruningPluginId) return;
+    setPruningPluginId(pluginId);
+    setStorageNotice(null);
+    try {
+      await pruneLocalPlugin(pluginId);
+      setConfirmPruneId(null);
+      setStorageNotice(t('settings.storage.prunedNotice', { name: pluginName }));
+    } finally {
+      setPruningPluginId(null);
+    }
+  };
+
+  const handleClearLocalBlobs = async () => {
+    if (cleaningAction) return;
+    setCleaningAction('blobs');
+    setStorageNotice(null);
+    try {
+      await clearLocalBlobs();
+      setStorageNotice(t('settings.storage.blobsClearedNotice'));
+    } finally {
+      setCleaningAction(null);
+    }
+  };
+
+  const handleClearLocalChats = async () => {
+    if (cleaningAction) return;
+    setCleaningAction('chats');
+    setStorageNotice(null);
+    try {
+      await clearLocalChats();
+      setStorageNotice(t('settings.storage.chatsClearedNotice'));
+    } finally {
+      setCleaningAction(null);
+    }
+  };
+
   const handleTest = async (role: RoleKey) => {
     setTestingRole(role);
     try {
@@ -1033,6 +1594,66 @@ export function SettingsModal() {
 
   const activePort = networkInfo?.port ?? 3456;
 
+  // Classify Server QR targets: Public URL, Wi-Fi LAN, and Tailscale Mesh
+  const tailscaleUrls = useMemo(
+    () => networkInfo?.tailscaleUrls ?? [],
+    [networkInfo?.tailscaleUrls],
+  );
+  const lanUrls = useMemo(
+    () => networkInfo?.lanUrls ?? [],
+    [networkInfo?.lanUrls],
+  );
+  const defaultQrUrl = useMemo(
+    () => networkInfo?.publicUrl || lanUrls[0] || tailscaleUrls[0] || null,
+    [networkInfo?.publicUrl, lanUrls, tailscaleUrls],
+  );
+  const allQrCandidates = useMemo(() => {
+    const set = new Set<string>();
+    if (networkInfo?.publicUrl) set.add(networkInfo.publicUrl);
+    for (const u of lanUrls) set.add(u);
+    for (const u of tailscaleUrls) set.add(u);
+    return set;
+  }, [networkInfo?.publicUrl, lanUrls, tailscaleUrls]);
+
+  const activeQrUrl =
+    selectedQrUrl && allQrCandidates.has(selectedQrUrl)
+      ? selectedQrUrl
+      : defaultQrUrl;
+
+  const activeQrKind: 'public' | 'tailscale' | 'lan' = useMemo(() => {
+    if (activeQrUrl && networkInfo?.publicUrl && activeQrUrl === networkInfo.publicUrl) {
+      return 'public';
+    }
+    if (activeQrUrl && tailscaleUrls.includes(activeQrUrl)) {
+      return 'tailscale';
+    }
+    return 'lan';
+  }, [activeQrUrl, networkInfo?.publicUrl, tailscaleUrls]);
+
+  const activeQrSvg = useMemo(() => {
+    if (!activeQrUrl) return null;
+    if (activeQrUrl === defaultQrUrl && networkInfo?.qrSvg) {
+      return networkInfo.qrSvg;
+    }
+    return generateLocalQrSvg(activeQrUrl);
+  }, [activeQrUrl, defaultQrUrl, networkInfo?.qrSvg]);
+
+  const resolvedAppVersion =
+    diagBundle?.appVersion && diagBundle.appVersion !== 'standalone'
+      ? diagBundle.appVersion
+      : APP_PACKAGE_VERSION;
+
+  const hasSavedPeerToken = Boolean(api.getStoredRemoteToken());
+
+  const selectedPeerCount = useMemo(() => {
+    if (!peerCatalog) return 0;
+    if (peerSyncConfig.selectedPluginIds === null) {
+      return peerCatalog.plugins.length;
+    }
+    const idSet = new Set(peerSyncConfig.selectedPluginIds);
+    return peerCatalog.plugins.filter((p) => idSet.has(p.id)).length;
+  }, [peerCatalog, peerSyncConfig.selectedPluginIds]);
+
   return (
     <AnimatePresence>
       {settingsOpen && (
@@ -1104,6 +1725,18 @@ export function SettingsModal() {
             <div className="flex-1 overflow-y-auto ink-scroll p-4">
               {settingsTab === 'api' && (
                 <form onSubmit={handleSave} className="space-y-3.5">
+                  {isStandalone && (
+                    <div
+                      data-testid="standalone-key-banner"
+                      className="rounded-xl border-2 border-[var(--ink)] fill-mint px-3 py-2 flex items-start gap-2"
+                    >
+                      <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 stroke-[2.4]" />
+                      <p className="text-xs font-black leading-snug">
+                        {t('settings.standaloneKeyBanner')}
+                      </p>
+                    </div>
+                  )}
+
                   {/* Primary Slot */}
                   <div className="rounded-xl border-2 border-[var(--ink)] fill-cream p-3 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1389,7 +2022,7 @@ export function SettingsModal() {
                               key={opt.value}
                               type="button"
                               onClick={() => void updatePreferences({ paperTint: opt.value })}
-                              className={`inline-flex items-center gap-1.5 rounded-lg border-[1.5px] border-[var(--ink)] px-2 py-1 text-[11px] font-black transition-all ${
+                              className={`inline-flex items-center gap-1.5 rounded-lg border-[1.5px] border-[var(--ink)] px-2 py-1 text-[11px] font-black transition-colors ${
                                 active
                                   ? 'fill-cream shadow-[2px_2px_0_var(--shadow-ink)]'
                                   : 'bg-[var(--bg-muted)] hover:bg-[var(--bg-surface)]'
@@ -1663,7 +2296,7 @@ export function SettingsModal() {
                                 onClick={() =>
                                   void updatePreferences({ closeBehavior: opt.value })
                                 }
-                                className={`rounded-md border-[1.5px] border-[var(--ink)] px-2.5 py-1 text-[11px] font-black transition-all ${
+                                className={`rounded-md border-[1.5px] border-[var(--ink)] px-2.5 py-1 text-[11px] font-black transition-colors ${
                                   active
                                     ? `${opt.activeFill} shadow-[2px_2px_0_var(--shadow-ink)]`
                                     : 'bg-[var(--bg-surface)] hover:bg-[var(--fill-cream)]'
@@ -2014,9 +2647,11 @@ export function SettingsModal() {
                               <option value="openai-compatible">
                                 {t('settings.transcription.backendApi')}
                               </option>
-                              <option value="local-whisper">
-                                {t('settings.transcription.backendLocal')}
-                              </option>
+                              {runtimeCapabilities.canRunPythonTools && (
+                                <option value="local-whisper">
+                                  {t('settings.transcription.backendLocal')}
+                                </option>
+                              )}
                             </select>
                           </div>
                           <div>
@@ -2097,538 +2732,1256 @@ export function SettingsModal() {
               )}
 
               {settingsTab === 'mobile' && (
-                /* TAB 2: Mobile & Away Access */
+                /* TAB 2: Runtime Mode, Mobile / Optional PC Sync, QR Switcher & Local Storage Cleanup */
                 <div className="space-y-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-base font-black tracking-tight flex items-center gap-1.5">
-                          <Smartphone className="w-4 h-4" />
-                          {t('settings.mobile.title')}
+                  {/* Runtime Mode Banner / Switcher */}
+                  <div className="rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-surface)] p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <HardDrive className="w-4 h-4 shrink-0" />
+                        <h3 className="text-sm font-black tracking-tight">
+                          {t('settings.runtime.title')}
                         </h3>
-                        {isDesktopApp() && (
-                          <span className="rounded-md border-[1.5px] border-[var(--ink)] fill-sky px-2 py-0.5 text-[11px] font-black">
-                            {t('settings.mobile.desktopBadge')}
-                          </span>
-                        )}
                       </div>
-                      <p className="text-xs font-bold text-[var(--ink-soft)] mt-0.5">
-                        {t('settings.mobile.desc')}
-                      </p>
+
+                      {desktopApp ? (
+                        <span className="inline-flex items-center gap-1 rounded-md border-[1.5px] border-[var(--ink)] fill-sky px-2 py-0.5 text-[11px] font-black">
+                          <Monitor className="w-3.5 h-3.5" />
+                          <span>{t('settings.runtime.electronBadge')}</span>
+                        </span>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={switchingMode}
+                            onClick={() => void handleSwitchRuntimeMode('standalone')}
+                            className={`ink-btn px-2.5 py-1 text-xs ${
+                              isStandalone ? 'fill-mint' : 'bg-[var(--bg-muted)]'
+                            }`}
+                          >
+                            {t('settings.runtime.standaloneBtn')}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={switchingMode}
+                            onClick={() => void handleSwitchRuntimeMode('server')}
+                            className={`ink-btn px-2.5 py-1 text-xs ${
+                              !isStandalone ? 'fill-sky' : 'bg-[var(--bg-muted)]'
+                            }`}
+                          >
+                            {t('settings.runtime.serverBtn')}
+                          </button>
+                        </div>
+                      )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void loadNetwork()}
-                      disabled={loadingNetwork}
-                      className="ink-btn fill-sky px-2.5 py-1 text-xs"
-                    >
-                      <RefreshCw
-                        className={`w-3.5 h-3.5 ${loadingNetwork ? 'animate-spin' : ''}`}
-                      />
-                      <span>{t('settings.mobile.refreshBtn')}</span>
-                    </button>
+                    <p className="text-[11px] font-bold leading-relaxed text-[var(--ink-soft)]">
+                      {switchingMode
+                        ? t('settings.runtime.switching')
+                        : isStandalone
+                          ? t('settings.runtime.standaloneDesc')
+                          : t('settings.runtime.serverDesc')}
+                    </p>
                   </div>
 
-                  {networkError && (
-                    <div className="rounded-xl border-2 border-[var(--ink)] fill-coral px-3 py-2 text-xs font-black">
-                      {networkError}
-                    </div>
-                  )}
-
-                  {/* Mobile / APK / Web Client: Cross-Device Target Server URL & Offline Delta Sync (shown at top, hidden on PC Host!) */}
-                  {!isDesktopApp() && (
-                    <form
-                      onSubmit={handleSaveServerUrl}
-                      className="rounded-xl border-2 border-[var(--ink)] fill-mint p-3 space-y-2.5"
+                  {isStandalone ? (
+                    /* ==================== STANDALONE MODE: OPTIONAL PC SYNC & SELECTIVE LIBRARY SYNC ==================== */
+                    <div
+                      data-testid="standalone-peer-sync-card"
+                      className="rounded-xl border-2 border-[var(--ink)] fill-sky p-3 space-y-3"
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="space-y-0.5">
-                          <h4 className="text-sm font-black flex items-center gap-1.5">
-                            <RefreshCw
-                              className={`w-4 h-4 shrink-0 ${
-                                syncState.status === 'syncing' ? 'animate-spin' : ''
-                              }`}
-                            />
-                            <span>{t('settings.mobile.syncTitle')}</span>
-                          </h4>
-                          <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-[var(--ink-soft)]">
-                            <span>
-                              {syncState.status === 'offline'
-                                ? t('settings.mobile.syncStatusOffline')
-                                : syncState.status === 'error'
-                                  ? t('settings.mobile.syncStatusError', {
-                                      msg: syncState.lastError ?? '',
-                                    })
-                                  : syncState.serverRev > 0
-                                    ? t('settings.mobile.syncStatusSynced', {
-                                        rev: syncState.serverRev,
-                                      })
-                                    : t('settings.mobile.syncStatusIdle')}
-                            </span>
-                            <span>·</span>
-                            <span>
-                              {t('settings.mobile.syncPending', {
-                                count: syncState.pendingCount,
-                              })}
-                            </span>
-                            <span>·</span>
-                            <span>
-                              {syncState.lastSyncedAt
-                                ? t('settings.mobile.syncLastAt', {
-                                    time: new Date(syncState.lastSyncedAt).toLocaleTimeString(),
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="space-y-0.5 min-w-0 flex-1">
+                          <h3 className="text-base font-black tracking-tight flex items-center gap-1.5">
+                            <Smartphone className="w-4 h-4 shrink-0" />
+                            <span>{t('settings.peerSync.title')}</span>
+                          </h3>
+                          <p className="text-xs font-bold text-[var(--ink-soft)] leading-relaxed">
+                            {t('settings.peerSync.desc')}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Sync Status Summary */}
+                      <div className="flex flex-wrap items-center gap-2 rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] font-bold text-[var(--ink-soft)]">
+                        <span className="font-black text-[var(--ink)]">
+                          {syncState.status === 'syncing'
+                            ? t('settings.mobile.syncingBtn')
+                            : syncState.status === 'offline'
+                              ? t('settings.mobile.syncStatusOffline')
+                              : syncState.status === 'error'
+                                ? t('settings.mobile.syncStatusError', {
+                                    msg: syncState.lastError ?? '',
                                   })
-                                : t('settings.mobile.syncNever')}
-                            </span>
+                                : syncState.serverRev > 0
+                                  ? t('settings.mobile.syncStatusSynced', {
+                                      rev: syncState.serverRev,
+                                    })
+                                  : t('settings.mobile.syncStatusIdle')}
+                        </span>
+                        <span>·</span>
+                        <span>
+                          {t('settings.mobile.syncPending', { count: syncState.pendingCount })}
+                        </span>
+                        <span>·</span>
+                        <span>
+                          {syncState.lastSyncedAt
+                            ? t('settings.mobile.syncLastAt', {
+                                time: new Date(syncState.lastSyncedAt).toLocaleTimeString(),
+                              })
+                            : t('settings.mobile.syncNever')}
+                        </span>
+                      </div>
+
+                      {/* PC Server URL + Optional Password + Fetch Catalog */}
+                      <form onSubmit={handleFetchPeerCatalog} className="space-y-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-black mb-1">
+                              {t('settings.peerSync.urlLabel')}
+                            </label>
+                            <input
+                              type="url"
+                              value={peerUrlDraft}
+                              onChange={(e) => {
+                                setPeerUrlDraft(e.target.value);
+                                if (peerSyncLocalError) setPeerSyncLocalError(null);
+                              }}
+                              placeholder={t('settings.peerSync.urlPlaceholder')}
+                              className="ink-input w-full px-2.5 py-1.5 text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-black mb-1">
+                              {t('settings.peerSync.tokenLabel')}
+                            </label>
+                            <input
+                              type="password"
+                              value={peerTokenDraft}
+                              onChange={(e) => setPeerTokenDraft(e.target.value)}
+                              placeholder={
+                                hasSavedPeerToken
+                                  ? t('settings.peerSync.tokenSaved')
+                                  : t('settings.peerSync.tokenPlaceholder')
+                              }
+                              className="ink-input w-full px-2.5 py-1.5 text-xs"
+                            />
                           </div>
                         </div>
 
-                        <button
-                          type="button"
-                          disabled={syncState.status === 'syncing'}
-                          onClick={() => void syncNow()}
-                          className="ink-btn fill-cream px-2.5 py-1 text-xs shrink-0"
-                        >
-                          <RefreshCw
-                            className={`w-3.5 h-3.5 ${
-                              syncState.status === 'syncing' ? 'animate-spin' : ''
-                            }`}
-                          />
-                          <span>
-                            {syncState.status === 'syncing'
-                              ? t('settings.mobile.syncingBtn')
-                              : t('settings.mobile.syncNowBtn')}
-                          </span>
-                        </button>
-                      </div>
-
-                      <div className="space-y-1">
-                        <label className="block text-[11px] font-black">
-                          {t('settings.mobile.serverUrlLabel')}
-                        </label>
                         <div className="flex flex-wrap items-center gap-2">
-                          <input
-                            type="text"
-                            value={serverUrlDraft}
-                            onChange={(e) => setServerUrlDraft(e.target.value)}
-                            placeholder={t('settings.mobile.serverUrlPlaceholder')}
-                            className="ink-input flex-1 min-w-[200px] px-2.5 py-1.5 text-xs"
-                          />
                           <button
                             type="submit"
-                            className="ink-btn fill-sky px-2.5 py-1.5 text-xs shrink-0"
+                            disabled={peerCatalogLoading || !peerUrlDraft.trim()}
+                            className="ink-btn fill-cream px-3 py-1.5 text-xs"
                           >
-                            {t('settings.mobile.serverUrlSave')}
+                            {peerCatalogLoading ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>{t('settings.peerSync.fetchingCatalog')}</span>
+                              </>
+                            ) : (
+                              <>
+                                <RefreshCw className="w-3.5 h-3.5" />
+                                <span>{t('settings.peerSync.fetchCatalogBtn')}</span>
+                              </>
+                            )}
                           </button>
-                          {serverUrlDraft && (
+
+                          <button
+                            type="button"
+                            disabled={
+                              syncState.status === 'syncing' ||
+                              (!peerUrlDraft.trim() && !peerSyncConfig.serverUrl.trim())
+                            }
+                            onClick={() => void handlePeerSyncNow()}
+                            className="ink-btn fill-mint px-3 py-1.5 text-xs"
+                          >
+                            <RefreshCw
+                              className={`w-3.5 h-3.5 ${
+                                syncState.status === 'syncing' ? 'animate-spin' : ''
+                              }`}
+                            />
+                            <span>
+                              {syncState.status === 'syncing'
+                                ? t('settings.mobile.syncingBtn')
+                                : t('settings.peerSync.syncNowBtn')}
+                            </span>
+                          </button>
+
+                          {(peerSyncConfig.serverUrl.trim() ||
+                            peerUrlDraft.trim() ||
+                            peerCatalog !== null) && (
                             <button
                               type="button"
-                              onClick={() => void handleResetServerUrl()}
-                              className="ink-btn bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs shrink-0"
+                              disabled={syncState.status === 'syncing'}
+                              onClick={() => void handleDisconnectPeer()}
+                              className="ink-btn bg-[var(--bg-surface)] px-3 py-1.5 text-xs"
                             >
-                              {t('settings.mobile.serverUrlReset')}
+                              <Unlink className="w-3.5 h-3.5" />
+                              <span>{t('settings.peerSync.disconnectBtn')}</span>
                             </button>
                           )}
                         </div>
-                        {serverUrlNotice && (
-                          <p className="text-[11px] font-black text-[var(--ink)]">
-                            {serverUrlNotice}
-                          </p>
-                        )}
-                      </div>
-                    </form>
-                  )}
+                      </form>
 
-                  {/* QR Code & Access URLs */}
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
-                    <div className="sm:col-span-5 flex flex-col items-center justify-center rounded-2xl border-2 border-[var(--ink)] bg-white p-3.5 shadow-[3px_3px_0_var(--shadow-ink)]">
-                      {loadingNetwork ? (
-                        <div className="w-40 h-40 flex items-center justify-center text-[#1E1D1B]">
-                          <Loader2 className="w-7 h-7 animate-spin" />
-                        </div>
-                      ) : networkInfo?.qrSvg ? (
-                        <div
-                          className="w-40 h-40 [&>svg]:w-full [&>svg]:h-full"
-                          dangerouslySetInnerHTML={{ __html: networkInfo.qrSvg }}
+                      {/* Strip Video Frames Toggle */}
+                      <label className="flex items-center gap-2 rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs font-black cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(peerSyncConfig.stripVideoFrames)}
+                          onChange={(e) =>
+                            void updatePeerSyncConfig({ stripVideoFrames: e.target.checked })
+                          }
+                          className="h-4 w-4 accent-[#1E1D1B] shrink-0"
                         />
-                      ) : (
-                        <div className="w-40 h-40 flex flex-col items-center justify-center text-center text-xs font-extrabold text-[#1E1D1B] p-3">
-                          <Wifi className="w-7 h-7 mb-2" />
-                          {t('settings.mobile.noLan')}
+                        <span>{t('settings.peerSync.stripVideoFrames')}</span>
+                      </label>
+
+                      {/* Peer Catalog Per-Library Checkboxes */}
+                      {peerCatalog && (
+                        <div className="rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-surface)] p-2.5 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-black">
+                              {t('settings.peerSync.catalogTitle', {
+                                selected: selectedPeerCount,
+                                total: peerCatalog.plugins.length,
+                              })}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleSelectAllPeerLibraries()}
+                                className="ink-btn fill-cream px-2 py-0.5 text-[11px]"
+                              >
+                                {t('settings.peerSync.selectAll')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleClearPeerLibraries()}
+                                className="ink-btn bg-[var(--bg-muted)] px-2 py-0.5 text-[11px]"
+                              >
+                                {t('settings.peerSync.clearAll')}
+                              </button>
+                            </div>
+                          </div>
+
+                          {peerCatalog.plugins.length === 0 ? (
+                            <p className="text-xs font-bold text-[var(--ink-soft)] py-2 text-center">
+                              {t('settings.peerSync.catalogEmpty')}
+                            </p>
+                          ) : (
+                            <div className="space-y-1.5 max-h-56 overflow-y-auto ink-scroll pr-1">
+                              {peerCatalog.plugins.map((item) => {
+                                const checked =
+                                  peerSyncConfig.selectedPluginIds === null
+                                    ? true
+                                    : peerSyncConfig.selectedPluginIds.includes(item.id);
+                                return (
+                                  <label
+                                    key={item.id}
+                                    className={`flex items-center justify-between gap-2 rounded-lg border-[1.5px] border-[var(--ink)] px-2.5 py-1.5 cursor-pointer transition-colors ${
+                                      checked ? 'fill-cream' : 'bg-[var(--bg-muted)]/60'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={() => void handleTogglePeerLibrary(item.id)}
+                                        className="h-4 w-4 accent-[#1E1D1B] shrink-0"
+                                      />
+                                      <div className="min-w-0 flex-1">
+                                        <p className="text-xs font-black truncate">{item.name}</p>
+                                        {item.tagline && (
+                                          <p className="text-[10.5px] font-bold text-[var(--ink-soft)] truncate">
+                                            {item.tagline}
+                                          </p>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0 text-[10.5px] font-black">
+                                      <span className="rounded border border-[var(--ink)] bg-[var(--bg-surface)] px-1.5 py-0.5">
+                                        {t('home.cardCount', { count: item.cardCount })}
+                                      </span>
+                                      <span className="rounded border border-[var(--ink)] fill-mint px-1.5 py-0.5 font-mono">
+                                        {formatBytesHuman(item.approxBytes)}
+                                      </span>
+                                    </div>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
                       )}
-                      <span className="mt-2 rounded-md border-[1.5px] border-[#1E1D1B] bg-[#FDF0C4] px-2 py-0.5 text-[11px] font-black text-[#1E1D1B]">
-                        {networkInfo?.publicUrl
-                          ? t('settings.mobile.qrPublic')
-                          : t('settings.mobile.qrLan')}
-                      </span>
-                    </div>
 
-                    <div className="sm:col-span-7 space-y-2.5">
-                      <div className="rounded-xl border-2 border-[var(--ink)] fill-cream p-3 space-y-2">
-                        {networkInfo?.publicUrl && (
-                          <div>
-                            <p className="text-xs font-black mb-1 flex items-center gap-1">
-                              <Globe className="w-3.5 h-3.5" />
-                              <span>{t('settings.mobile.publicUrlLabel')}</span>
+                      {(peerSyncLocalError || peerCatalogError) && (
+                        <div className="rounded-lg border-2 border-[var(--ink)] fill-coral px-3 py-2 text-xs font-black break-words">
+                          {peerSyncLocalError || peerCatalogError}
+                        </div>
+                      )}
+
+                      {peerSyncNotice && (
+                        <p className="text-xs font-black text-[var(--em-green)]">
+                          {peerSyncNotice}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    /* ==================== SERVER (PC) MODE: QR CODE SWITCHER (WIFI LAN / TAILSCALE / PUBLIC) ==================== */
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-base font-black tracking-tight flex items-center gap-1.5">
+                              <Smartphone className="w-4 h-4" />
+                              {t('settings.mobile.title')}
+                            </h3>
+                            {desktopApp && (
+                              <span className="rounded-md border-[1.5px] border-[var(--ink)] fill-sky px-2 py-0.5 text-[11px] font-black">
+                                {t('settings.mobile.desktopBadge')}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs font-bold text-[var(--ink-soft)] mt-0.5">
+                            {t('settings.mobile.desc')}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void loadNetwork()}
+                          disabled={loadingNetwork}
+                          className="ink-btn fill-sky px-2.5 py-1 text-xs"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${loadingNetwork ? 'animate-spin' : ''}`}
+                          />
+                          <span>{t('settings.mobile.refreshBtn')}</span>
+                        </button>
+                      </div>
+
+                      {networkError && (
+                        <div className="rounded-xl border-2 border-[var(--ink)] fill-coral px-3 py-2 text-xs font-black">
+                          {networkError}
+                        </div>
+                      )}
+
+                      {/* Browser / Mobile Connected Server Mode: Server URL & Sync Card (hidden on Electron PC Host) */}
+                      {!desktopApp && (
+                        <form
+                          onSubmit={handleSaveServerUrl}
+                          className="rounded-xl border-2 border-[var(--ink)] fill-mint p-3 space-y-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="space-y-0.5">
+                              <h4 className="text-sm font-black flex items-center gap-1.5">
+                                <RefreshCw
+                                  className={`w-4 h-4 shrink-0 ${
+                                    syncState.status === 'syncing' ? 'animate-spin' : ''
+                                  }`}
+                                />
+                                <span>{t('settings.mobile.syncTitle')}</span>
+                              </h4>
+                              <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-[var(--ink-soft)]">
+                                <span>
+                                  {syncState.status === 'offline'
+                                    ? t('settings.mobile.syncStatusOffline')
+                                    : syncState.status === 'error'
+                                      ? t('settings.mobile.syncStatusError', {
+                                          msg: syncState.lastError ?? '',
+                                        })
+                                      : syncState.serverRev > 0
+                                        ? t('settings.mobile.syncStatusSynced', {
+                                            rev: syncState.serverRev,
+                                          })
+                                        : t('settings.mobile.syncStatusIdle')}
+                                </span>
+                                <span>·</span>
+                                <span>
+                                  {t('settings.mobile.syncPending', {
+                                    count: syncState.pendingCount,
+                                  })}
+                                </span>
+                                <span>·</span>
+                                <span>
+                                  {syncState.lastSyncedAt
+                                    ? t('settings.mobile.syncLastAt', {
+                                        time: new Date(syncState.lastSyncedAt).toLocaleTimeString(),
+                                      })
+                                    : t('settings.mobile.syncNever')}
+                                </span>
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              disabled={syncState.status === 'syncing'}
+                              onClick={() => void syncNow()}
+                              className="ink-btn fill-cream px-2.5 py-1 text-xs shrink-0"
+                            >
+                              <RefreshCw
+                                className={`w-3.5 h-3.5 ${
+                                  syncState.status === 'syncing' ? 'animate-spin' : ''
+                                }`}
+                              />
+                              <span>
+                                {syncState.status === 'syncing'
+                                  ? t('settings.mobile.syncingBtn')
+                                  : t('settings.mobile.syncNowBtn')}
+                              </span>
+                            </button>
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="block text-[11px] font-black">
+                              {t('settings.mobile.serverUrlLabel')}
+                            </label>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <input
+                                type="text"
+                                value={serverUrlDraft}
+                                onChange={(e) => setServerUrlDraft(e.target.value)}
+                                placeholder={t('settings.mobile.serverUrlPlaceholder')}
+                                className="ink-input flex-1 min-w-[200px] px-2.5 py-1.5 text-xs"
+                              />
+                              <button
+                                type="submit"
+                                className="ink-btn fill-sky px-2.5 py-1.5 text-xs shrink-0"
+                              >
+                                {t('settings.mobile.serverUrlSave')}
+                              </button>
+                              {serverUrlDraft && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleResetServerUrl()}
+                                  className="ink-btn bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs shrink-0"
+                                >
+                                  {t('settings.mobile.serverUrlReset')}
+                                </button>
+                              )}
+                            </div>
+                            {serverUrlNotice && (
+                              <p className="text-[11px] font-black text-[var(--ink)]">
+                                {serverUrlNotice}
+                              </p>
+                            )}
+                          </div>
+                        </form>
+                      )}
+
+                      {/* QR Code & Classified Access URLs (Public / Wi-Fi LAN / Tailscale) */}
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
+                        <div className="sm:col-span-5 flex flex-col items-center justify-center rounded-2xl border-2 border-[var(--ink)] bg-white p-3.5 shadow-[3px_3px_0_var(--shadow-ink)]">
+                          {loadingNetwork ? (
+                            <div className="w-40 h-40 flex items-center justify-center text-[#1E1D1B]">
+                              <Loader2 className="w-7 h-7 animate-spin" />
+                            </div>
+                          ) : activeQrSvg ? (
+                            <div
+                              data-testid="mobile-qr-svg"
+                              className="w-40 h-40 [&>svg]:w-full [&>svg]:h-full"
+                              dangerouslySetInnerHTML={{ __html: activeQrSvg }}
+                            />
+                          ) : (
+                            <div className="w-40 h-40 flex flex-col items-center justify-center text-center text-xs font-extrabold text-[#1E1D1B] p-3">
+                              <Wifi className="w-7 h-7 mb-2" />
+                              {t('settings.mobile.noLan')}
+                            </div>
+                          )}
+                          <span className="mt-2 rounded-md border-[1.5px] border-[#1E1D1B] bg-[#FDF0C4] px-2 py-0.5 text-[11px] font-black text-[#1E1D1B]">
+                            {activeQrKind === 'public'
+                              ? t('settings.mobile.qrPublic')
+                              : activeQrKind === 'tailscale'
+                                ? t('settings.mobile.qrTailscale')
+                                : t('settings.mobile.qrLan')}
+                          </span>
+                          {activeQrUrl && (
+                            <code className="mt-1 max-w-full truncate text-[10px] font-bold text-[#444]">
+                              {activeQrUrl}
+                            </code>
+                          )}
+                        </div>
+
+                        <div className="sm:col-span-7 space-y-2.5">
+                          <div className="rounded-xl border-2 border-[var(--ink)] fill-cream p-3 space-y-2.5">
+                            {allQrCandidates.size > 1 && (
+                              <p className="text-[10.5px] font-bold text-[var(--ink-soft)]">
+                                {t('settings.mobile.qrSwitchHint')}
+                              </p>
+                            )}
+
+                            {/* 1. Public URL */}
+                            {networkInfo?.publicUrl && (
+                              <div>
+                                <p className="text-xs font-black mb-1 flex items-center gap-1">
+                                  <Globe className="w-3.5 h-3.5 shrink-0" />
+                                  <span>{t('settings.mobile.publicUrlLabel')}</span>
+                                </p>
+                                <div
+                                  className={`flex items-center justify-between gap-1.5 rounded-lg border-[1.5px] border-[var(--ink)] px-2 py-1.5 ${
+                                    activeQrUrl === networkInfo.publicUrl
+                                      ? 'fill-sky'
+                                      : 'bg-[var(--bg-surface)]'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedQrUrl(networkInfo.publicUrl!)}
+                                    className="text-left min-w-0 flex-1"
+                                  >
+                                    <code className="block text-xs font-black truncate">
+                                      {networkInfo.publicUrl}
+                                    </code>
+                                  </button>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedQrUrl(networkInfo.publicUrl!)}
+                                      className={`ink-btn px-1.5 py-0.5 text-[10.5px] ${
+                                        activeQrUrl === networkInfo.publicUrl
+                                          ? 'fill-cream'
+                                          : 'bg-[var(--bg-surface)]'
+                                      }`}
+                                    >
+                                      <QrCode className="w-3 h-3" />
+                                      <span>
+                                        {activeQrUrl === networkInfo.publicUrl
+                                          ? t('settings.mobile.qrActiveBtn')
+                                          : t('settings.mobile.qrShowBtn')}
+                                      </span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleCopy(networkInfo.publicUrl!)}
+                                      className="ink-btn fill-mint px-2 py-0.5 text-[10.5px]"
+                                    >
+                                      {copiedText === networkInfo.publicUrl ? (
+                                        <>
+                                          <Check className="w-3 h-3" />
+                                          <span>{t('common.copied')}</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Copy className="w-3 h-3" />
+                                          <span>{t('common.copy')}</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* 2. Wi-Fi LAN URLs */}
+                            <div>
+                              <p className="text-xs font-black mb-1 flex items-center gap-1">
+                                <Wifi className="w-3.5 h-3.5 shrink-0" />
+                                <span>{t('settings.mobile.lanUrlsLabel')}</span>
+                              </p>
+                              {lanUrls.length > 0 ? (
+                                <div className="space-y-1.5">
+                                  {lanUrls.map((url) => {
+                                    const isActive = activeQrUrl === url;
+                                    return (
+                                      <div
+                                        key={url}
+                                        className={`flex items-center justify-between gap-1.5 rounded-lg border-[1.5px] border-[var(--ink)] px-2 py-1.5 ${
+                                          isActive ? 'fill-sky' : 'bg-[var(--bg-surface)]'
+                                        }`}
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() => setSelectedQrUrl(url)}
+                                          className="text-left min-w-0 flex-1"
+                                        >
+                                          <code className="block text-xs font-black truncate">
+                                            {url}
+                                          </code>
+                                        </button>
+                                        <div className="flex items-center gap-1 shrink-0">
+                                          <button
+                                            type="button"
+                                            onClick={() => setSelectedQrUrl(url)}
+                                            className={`ink-btn px-1.5 py-0.5 text-[10.5px] ${
+                                              isActive
+                                                ? 'fill-cream'
+                                                : 'bg-[var(--bg-surface)]'
+                                            }`}
+                                          >
+                                            <QrCode className="w-3 h-3" />
+                                            <span>
+                                              {isActive
+                                                ? t('settings.mobile.qrActiveBtn')
+                                                : t('settings.mobile.qrShowBtn')}
+                                            </span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => void handleCopy(url)}
+                                            className="ink-btn fill-mint px-2 py-0.5 text-[10.5px]"
+                                          >
+                                            {copiedText === url ? (
+                                              <>
+                                                <Check className="w-3 h-3" />
+                                                <span>{t('common.copied')}</span>
+                                              </>
+                                            ) : (
+                                              <>
+                                                <Copy className="w-3 h-3" />
+                                                <span>{t('common.copy')}</span>
+                                              </>
+                                            )}
+                                          </button>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              ) : (
+                                <p className="text-xs font-bold text-[var(--ink-soft)]">
+                                  {t('settings.mobile.localhostOnly', {
+                                    port: networkInfo?.webPort ?? 5173,
+                                  })}
+                                </p>
+                              )}
+                            </div>
+
+                            {/* 3. Tailscale Mesh URLs */}
+                            {tailscaleUrls.length > 0 && (
+                              <div>
+                                <p className="text-xs font-black mb-1 flex items-center gap-1">
+                                  <Network className="w-3.5 h-3.5 shrink-0" />
+                                  <span>{t('settings.mobile.tailscaleUrlsLabel')}</span>
+                                </p>
+                                <div className="space-y-1.5">
+                                  {tailscaleUrls.map((url) => {
+                                    const isActive = activeQrUrl === url;
+                                    return (
+                                      <div
+                                        key={url}
+                                        className={`flex items-center justify-between gap-1.5 rounded-lg border-[1.5px] border-[var(--ink)] px-2 py-1.5 ${
+                                          isActive ? 'fill-sky' : 'bg-[var(--bg-surface)]'
+                                        }`}
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() => setSelectedQrUrl(url)}
+                                          className="text-left min-w-0 flex-1"
+                                        >
+                                          <code className="block text-xs font-black truncate">
+                                            {url}
+                                          </code>
+                                        </button>
+                                        <div className="flex items-center gap-1 shrink-0">
+                                          <button
+                                            type="button"
+                                            onClick={() => setSelectedQrUrl(url)}
+                                            className={`ink-btn px-1.5 py-0.5 text-[10.5px] ${
+                                              isActive
+                                                ? 'fill-cream'
+                                                : 'bg-[var(--bg-surface)]'
+                                            }`}
+                                          >
+                                            <QrCode className="w-3 h-3" />
+                                            <span>
+                                              {isActive
+                                                ? t('settings.mobile.qrActiveBtn')
+                                                : t('settings.mobile.qrShowBtn')}
+                                            </span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => void handleCopy(url)}
+                                            className="ink-btn fill-mint px-2 py-0.5 text-[10.5px]"
+                                          >
+                                            {copiedText === url ? (
+                                              <>
+                                                <Check className="w-3 h-3" />
+                                                <span>{t('common.copied')}</span>
+                                              </>
+                                            ) : (
+                                              <>
+                                                <Copy className="w-3 h-3" />
+                                                <span>{t('common.copy')}</span>
+                                              </>
+                                            )}
+                                          </button>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* 1-Line Windows Firewall Tip */}
+                            <p className="rounded-lg border border-dashed border-[var(--ink)]/50 bg-[var(--bg-surface)]/80 px-2 py-1 text-[10.5px] font-bold leading-snug text-[var(--ink-soft)]">
+                              {t('settings.mobile.firewallTip', { port: activePort })}
                             </p>
-                            <div className="flex items-center justify-between gap-2 rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-2.5 py-1.5">
-                              <code className="text-xs font-black truncate">
-                                {networkInfo.publicUrl}
+
+                            {networkInfo && (
+                              <p className="text-[11px] font-bold text-[var(--ink-muted)]">
+                                {networkInfo.webPort === networkInfo.port
+                                  ? t('settings.mobile.portSingle', { port: networkInfo.port })
+                                  : t('settings.mobile.portSplit', {
+                                      webPort: networkInfo.webPort,
+                                      port: networkInfo.port,
+                                    })}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Remote Access Password & Address Panel */}
+                      <form
+                        onSubmit={handleSaveRemoteAccess}
+                        className="rounded-xl border-2 border-[var(--ink)] fill-sky p-3 space-y-2.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={remoteAccess.enabled}
+                              onChange={(e) =>
+                                setRemoteAccess({ ...remoteAccess, enabled: e.target.checked })
+                              }
+                              className="h-4 w-4 accent-[#1E1D1B]"
+                            />
+                            <span className="text-sm font-black flex items-center gap-1.5">
+                              <Lock className="w-4 h-4" />
+                              {t('settings.mobile.requirePwd')}
+                            </span>
+                          </label>
+
+                          <button
+                            type="button"
+                            onClick={() => void handleGenerateRemoteToken()}
+                            disabled={generatingToken}
+                            className="ink-btn fill-cream px-2.5 py-1 text-xs"
+                          >
+                            {generatingToken ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <KeyRound className="w-3.5 h-3.5" />
+                            )}
+                            <span>{t('settings.mobile.genPwdBtn')}</span>
+                          </button>
+                        </div>
+
+                        <p className="text-[11px] font-bold text-[var(--ink-soft)]">
+                          {t('settings.mobile.pwdDesc')}
+                        </p>
+
+                        {freshGeneratedToken && (
+                          <div className="rounded-lg border-2 border-[var(--ink)] fill-cream p-2.5 space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="text-[11px] font-black">
+                                {t('settings.mobile.freshPwdNotice')}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => setFreshGeneratedToken(null)}
+                                aria-label={t('common.close')}
+                                className="p-0.5 rounded hover:bg-[var(--fill-coral)] transition-colors cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <code className="text-xs font-black break-all select-all">
+                                {freshGeneratedToken}
                               </code>
                               <button
                                 type="button"
-                                onClick={() => void handleCopy(networkInfo.publicUrl!)}
+                                onClick={() => void handleCopyFreshToken(freshGeneratedToken)}
                                 className="ink-btn fill-mint px-2 py-0.5 text-[11px] shrink-0"
                               >
-                                {copiedText === networkInfo.publicUrl ? (
+                                {copiedText === freshGeneratedToken ? (
                                   <>
                                     <Check className="w-3 h-3" />
                                     <span>{t('common.copied')}</span>
                                   </>
                                 ) : (
-                                  <>
-                                    <Copy className="w-3 h-3" />
-                                    <span>{t('common.copy')}</span>
-                                  </>
+                                  t('settings.mobile.copyPwd')
                                 )}
                               </button>
                             </div>
                           </div>
                         )}
 
-                        <div>
-                          <p className="text-xs font-black mb-1">
-                            {t('settings.mobile.lanUrlsLabel')}
-                          </p>
-                          {networkInfo && networkInfo.lanUrls.length > 0 ? (
-                            <div className="space-y-1.5">
-                              {networkInfo.lanUrls.map((url) => (
-                                <div
-                                  key={url}
-                                  className="flex items-center justify-between gap-2 rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-2.5 py-1.5"
-                                >
-                                  <code className="text-xs font-black truncate">{url}</code>
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleCopy(url)}
-                                    className="ink-btn fill-mint px-2 py-0.5 text-[11px] shrink-0"
-                                  >
-                                    {copiedText === url ? (
-                                      <>
-                                        <Check className="w-3 h-3" />
-                                        <span>{t('common.copied')}</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Copy className="w-3 h-3" />
-                                        <span>{t('common.copy')}</span>
-                                      </>
-                                    )}
-                                  </button>
-                                </div>
-                              ))}
-                            </div>
-                          ) : (
-                            <p className="text-xs font-bold text-[var(--ink-soft)]">
-                              {t('settings.mobile.localhostOnly', {
-                                port: networkInfo?.webPort ?? 5173,
-                              })}
-                            </p>
-                          )}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-black mb-1">
+                              {t('settings.mobile.publicUrlInputLabel')}
+                            </label>
+                            <input
+                              type="text"
+                              value={remoteAccess.publicUrl}
+                              onChange={(e) =>
+                                setRemoteAccess({ ...remoteAccess, publicUrl: e.target.value })
+                              }
+                              placeholder="https://study.example.com"
+                              className="ink-input w-full px-2.5 py-1.5 text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-black mb-1">
+                              {t('settings.mobile.pwdInputLabel')}
+                            </label>
+                            <input
+                              type="password"
+                              value={remoteAccess.accessToken}
+                              onChange={(e) =>
+                                setRemoteAccess({ ...remoteAccess, accessToken: e.target.value })
+                              }
+                              placeholder={
+                                settings?.remoteAccess?.hasAccessToken
+                                  ? t('settings.mobile.pwdConfigured', {
+                                      masked: settings.remoteAccess.accessTokenMasked,
+                                    })
+                                  : t('settings.mobile.pwdPlaceholder')
+                              }
+                              className="ink-input w-full px-2.5 py-1.5 text-xs"
+                            />
+                          </div>
                         </div>
 
-                        {networkInfo && (
-                          <p className="text-[11px] font-bold text-[var(--ink-muted)]">
-                            {networkInfo.webPort === networkInfo.port
-                              ? t('settings.mobile.portSingle', { port: networkInfo.port })
-                              : t('settings.mobile.portSplit', {
-                                  webPort: networkInfo.webPort,
-                                  port: networkInfo.port,
-                                })}
+                        <details className="rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-2.5 py-2">
+                          <summary className="cursor-pointer text-[11.5px] font-black text-[var(--ink)]">
+                            {t('settings.mobile.awayHelpTitle')}
+                          </summary>
+                          <p className="mt-1.5 text-[11px] font-bold leading-relaxed text-[var(--ink-soft)]">
+                            {t('settings.mobile.awayHelpPrefix')}
+                            <code className="rounded border border-[var(--ink)] bg-[var(--bg-muted)] px-1 py-0.5">
+                              http://127.0.0.1:{activePort}
+                            </code>
+                            {t('settings.mobile.awayHelpSuffix')}
                           </p>
+                        </details>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                          <span className="text-xs font-black text-[var(--em-green)]">
+                            {remoteNotice ?? ''}
+                          </span>
+                          <button
+                            type="submit"
+                            disabled={saving}
+                            className="ink-btn fill-cream px-3.5 py-1.5 text-xs"
+                          >
+                            {saving ? t('common.saving') : t('settings.mobile.saveBtn')}
+                          </button>
+                        </div>
+                      </form>
+
+                      {/* iPad Fullscreen PWA & Apple Pencil Guide */}
+                      <div className="rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-surface)] p-3 space-y-1">
+                        <h4 className="text-xs font-black flex items-center gap-1.5">
+                          <Tablet className="w-4 h-4 shrink-0" />
+                          <span>{t('settings.mobile.ipadTitle')}</span>
+                        </h4>
+                        <p className="text-[11px] font-bold leading-relaxed text-[var(--ink-soft)]">
+                          {t('settings.mobile.ipadDesc')}
+                        </p>
+                      </div>
+                    </>
+                  )}
+
+                  {/* ==================== DEVICE STORAGE USAGE & CLEANUP CARD ==================== */}
+                  <div
+                    data-testid="storage-cleanup-card"
+                    className="rounded-xl border-2 border-[var(--ink)] fill-paper p-3 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <h4 className="text-sm font-black tracking-tight flex items-center gap-1.5">
+                          <Database className="w-4 h-4 shrink-0" />
+                          <span>{t('settings.storage.title')}</span>
+                        </h4>
+                        <p className="text-[11px] font-bold text-[var(--ink-soft)] mt-0.5 leading-relaxed">
+                          {t('settings.storage.desc')}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {storageBreakdown && (
+                          <span className="rounded-md border-[1.5px] border-[var(--ink)] fill-cream px-2 py-0.5 text-[11px] font-black font-mono">
+                            {t('settings.storage.total', {
+                              size: formatBytesHuman(storageBreakdown.totalBytes),
+                            })}
+                          </span>
                         )}
+                        <button
+                          type="button"
+                          disabled={storageBreakdownLoading}
+                          onClick={() => void refreshStorageBreakdown()}
+                          className="ink-btn fill-sky px-2 py-1 text-[11px]"
+                        >
+                          <RefreshCw
+                            className={`w-3 h-3 ${storageBreakdownLoading ? 'animate-spin' : ''}`}
+                          />
+                          <span>{t('common.refresh')}</span>
+                        </button>
                       </div>
                     </div>
-                  </div>
 
-                  {/* Remote Access Password & Address Panel */}
-                  <form
-                    onSubmit={handleSaveRemoteAccess}
-                    className="rounded-xl border-2 border-[var(--ink)] fill-sky p-3 space-y-2.5"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={remoteAccess.enabled}
-                          onChange={(e) =>
-                            setRemoteAccess({ ...remoteAccess, enabled: e.target.checked })
-                          }
-                          className="h-4 w-4 accent-[#1E1D1B]"
-                        />
-                        <span className="text-sm font-black flex items-center gap-1.5">
-                          <Lock className="w-4 h-4" />
-                          {t('settings.mobile.requirePwd')}
-                        </span>
-                      </label>
+                    {storageBreakdownLoading && !storageBreakdown ? (
+                      <p className="text-xs font-bold text-[var(--ink-muted)] inline-flex items-center gap-1.5">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>{t('settings.storage.loading')}</span>
+                      </p>
+                    ) : storageBreakdown ? (
+                      <>
+                        {/* Category Breakdown Grid */}
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                          {(
+                            [
+                              {
+                                label: t('settings.storage.catCards'),
+                                stat: storageBreakdown.cards,
+                                fill: 'fill-cream',
+                              },
+                              {
+                                label: t('settings.storage.catChats'),
+                                stat: storageBreakdown.chats,
+                                fill: 'fill-sky',
+                              },
+                              {
+                                label: t('settings.storage.catInk'),
+                                stat: storageBreakdown.annotations,
+                                fill: 'fill-lilac',
+                              },
+                              {
+                                label: t('settings.storage.catRefs'),
+                                stat: storageBreakdown.references,
+                                fill: 'fill-mint',
+                              },
+                              {
+                                label: t('settings.storage.catBlobs'),
+                                stat: storageBreakdown.blobs,
+                                fill: 'bg-[var(--bg-surface)]',
+                              },
+                            ] as const
+                          ).map((cat) => (
+                            <div
+                              key={cat.label}
+                              className={`rounded-lg border-[1.5px] border-[var(--ink)] px-2 py-1.5 ${cat.fill}`}
+                            >
+                              <p className="text-[10.5px] font-black truncate">{cat.label}</p>
+                              <p className="text-xs font-black font-mono mt-0.5">
+                                {formatBytesHuman(cat.stat.bytes)}
+                              </p>
+                              <p className="text-[10px] font-bold text-[var(--ink-soft)]">
+                                {t('settings.storage.itemCount', { count: cat.stat.count })}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
 
+                        {/* Browser Storage Quota Bar (if available) */}
+                        {typeof storageBreakdown.quotaBytes === 'number' &&
+                          storageBreakdown.quotaBytes > 0 && (
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-[10.5px] font-bold text-[var(--ink-soft)]">
+                                <span>
+                                  {t('settings.storage.quota', {
+                                    used: formatBytesHuman(
+                                      storageBreakdown.usageBytes ?? storageBreakdown.totalBytes,
+                                    ),
+                                    quota: formatBytesHuman(storageBreakdown.quotaBytes),
+                                  })}
+                                </span>
+                                <span className="font-mono">
+                                  {Math.min(
+                                    100,
+                                    Math.round(
+                                      ((storageBreakdown.usageBytes ?? storageBreakdown.totalBytes) /
+                                        storageBreakdown.quotaBytes) *
+                                        100,
+                                    ),
+                                  )}
+                                  %
+                                </span>
+                              </div>
+                              <div className="h-2 w-full overflow-hidden rounded-full border border-[var(--ink)] bg-[var(--bg-muted)]">
+                                <div
+                                  style={{
+                                    width: `${Math.min(
+                                      100,
+                                      Math.max(
+                                        2,
+                                        Math.round(
+                                          ((storageBreakdown.usageBytes ??
+                                            storageBreakdown.totalBytes) /
+                                            storageBreakdown.quotaBytes) *
+                                            100,
+                                        ),
+                                      ),
+                                    )}%`,
+                                  }}
+                                  className="h-full bg-[#6EE7B7]"
+                                />
+                              </div>
+                            </div>
+                          )}
+                      </>
+                    ) : null}
+
+                    {/* Targeted Cache Cleanup Buttons */}
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
                       <button
                         type="button"
-                        onClick={() => void handleGenerateRemoteToken()}
-                        disabled={generatingToken}
-                        className="ink-btn fill-cream px-2.5 py-1 text-xs"
+                        disabled={cleaningAction !== null}
+                        onClick={() => void handleClearLocalBlobs()}
+                        className="ink-btn bg-[var(--bg-surface)] px-2.5 py-1 text-xs"
                       >
-                        {generatingToken ? (
+                        {cleaningAction === 'blobs' ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
                         ) : (
-                          <KeyRound className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3.5 h-3.5" />
                         )}
-                        <span>{t('settings.mobile.genPwdBtn')}</span>
+                        <span>{t('settings.storage.clearBlobsBtn')}</span>
                       </button>
-                    </div>
-
-                    <p className="text-[11px] font-bold text-[var(--ink-soft)]">
-                      {t('settings.mobile.pwdDesc')}
-                    </p>
-
-                    {freshGeneratedToken && (
-                      <div className="rounded-lg border-2 border-[var(--ink)] fill-cream p-2.5 space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <p className="text-[11px] font-black">
-                            {t('settings.mobile.freshPwdNotice')}
-                          </p>
-                          <button
-                            type="button"
-                            onClick={() => setFreshGeneratedToken(null)}
-                            aria-label={t('common.close')}
-                            className="p-0.5 rounded hover:bg-[var(--fill-coral)] transition-colors cursor-pointer"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <code className="text-xs font-black break-all select-all">
-                            {freshGeneratedToken}
-                          </code>
-                          <button
-                            type="button"
-                            onClick={() => void handleCopyFreshToken(freshGeneratedToken)}
-                            className="ink-btn fill-mint px-2 py-0.5 text-[11px] shrink-0"
-                          >
-                            {copiedText === freshGeneratedToken ? (
-                              <>
-                                <Check className="w-3 h-3" />
-                                <span>{t('common.copied')}</span>
-                              </>
-                            ) : (
-                              t('settings.mobile.copyPwd')
-                            )}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[11px] font-black mb-1">
-                          {t('settings.mobile.publicUrlInputLabel')}
-                        </label>
-                        <input
-                          type="text"
-                          value={remoteAccess.publicUrl}
-                          onChange={(e) =>
-                            setRemoteAccess({ ...remoteAccess, publicUrl: e.target.value })
-                          }
-                          placeholder="https://study.example.com"
-                          className="ink-input w-full px-2.5 py-1.5 text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-black mb-1">
-                          {t('settings.mobile.pwdInputLabel')}
-                        </label>
-                        <input
-                          type="password"
-                          value={remoteAccess.accessToken}
-                          onChange={(e) =>
-                            setRemoteAccess({ ...remoteAccess, accessToken: e.target.value })
-                          }
-                          placeholder={
-                            settings?.remoteAccess?.hasAccessToken
-                              ? t('settings.mobile.pwdConfigured', {
-                                  masked: settings.remoteAccess.accessTokenMasked,
-                                })
-                              : t('settings.mobile.pwdPlaceholder')
-                          }
-                          className="ink-input w-full px-2.5 py-1.5 text-xs"
-                        />
-                      </div>
-                    </div>
-
-                    <details className="rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-2.5 py-2">
-                      <summary className="cursor-pointer text-[11.5px] font-black text-[var(--ink)]">
-                        {t('settings.mobile.awayHelpTitle')}
-                      </summary>
-                      <p className="mt-1.5 text-[11px] font-bold leading-relaxed text-[var(--ink-soft)]">
-                        {t('settings.mobile.awayHelpPrefix')}
-                        <code className="rounded border border-[var(--ink)] bg-[var(--bg-muted)] px-1 py-0.5">
-                          http://127.0.0.1:{activePort}
-                        </code>
-                        {t('settings.mobile.awayHelpSuffix')}
-                      </p>
-                    </details>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                      <span className="text-xs font-black text-[var(--em-green)]">
-                        {remoteNotice ?? ''}
-                      </span>
                       <button
-                        type="submit"
-                        disabled={saving}
-                        className="ink-btn fill-cream px-3.5 py-1.5 text-xs"
+                        type="button"
+                        disabled={cleaningAction !== null}
+                        onClick={() => void handleClearLocalChats()}
+                        className="ink-btn bg-[var(--bg-surface)] px-2.5 py-1 text-xs"
                       >
-                        {saving ? t('common.saving') : t('settings.mobile.saveBtn')}
+                        {cleaningAction === 'chats' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-3.5 h-3.5" />
+                        )}
+                        <span>{t('settings.storage.clearChatsBtn')}</span>
                       </button>
                     </div>
-                  </form>
 
-                  {/* iPad Fullscreen PWA & Apple Pencil Guide */}
-                  <div className="rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-surface)] p-3 space-y-1">
-                    <h4 className="text-xs font-black flex items-center gap-1.5">
-                      <Tablet className="w-4 h-4 shrink-0" />
-                      <span>{t('settings.mobile.ipadTitle')}</span>
-                    </h4>
-                    <p className="text-[11px] font-bold leading-relaxed text-[var(--ink-soft)]">
-                      {t('settings.mobile.ipadDesc')}
-                    </p>
+                    {/* Locally Stored Libraries with Non-Destructive Prune */}
+                    <div className="space-y-1.5 pt-1 border-t border-dashed border-[var(--ink-muted)]">
+                      <p className="text-xs font-black">
+                        {t('settings.storage.localLibsTitle', { count: plugins.length })}
+                      </p>
+                      {plugins.length === 0 ? (
+                        <p className="text-[11px] font-bold text-[var(--ink-soft)]">
+                          {t('settings.storage.localLibsEmpty')}
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5 max-h-48 overflow-y-auto ink-scroll pr-1">
+                          {plugins.map((plugin) => {
+                            const isConfirming = confirmPruneId === plugin.id;
+                            const isPruning = pruningPluginId === plugin.id;
+                            return (
+                              <div
+                                key={plugin.id}
+                                className="rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-2.5 py-1.5 space-y-1.5"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="min-w-0 flex-1">
+                                    <span className="text-xs font-black truncate block">
+                                      {plugin.name}
+                                    </span>
+                                    <span className="text-[10.5px] font-bold text-[var(--ink-soft)]">
+                                      {t('home.cardCount', { count: plugin.cards.length })}
+                                    </span>
+                                  </div>
+                                  {!isConfirming && (
+                                    <button
+                                      type="button"
+                                      disabled={isPruning}
+                                      onClick={() => setConfirmPruneId(plugin.id)}
+                                      className="ink-btn bg-[var(--bg-muted)] hover:bg-[var(--fill-coral)] px-2 py-1 text-[11px] shrink-0"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                      <span>{t('settings.storage.pruneBtn')}</span>
+                                    </button>
+                                  )}
+                                </div>
+
+                                {isConfirming && (
+                                  <div className="rounded-lg border-[1.5px] border-[var(--ink)] fill-coral px-2.5 py-2 space-y-1.5">
+                                    <p className="text-[11px] font-black leading-snug">
+                                      {t('settings.storage.pruneConfirmPrompt', {
+                                        name: plugin.name,
+                                      })}
+                                    </p>
+                                    <div className="flex items-center justify-end gap-1.5">
+                                      <button
+                                        type="button"
+                                        disabled={isPruning}
+                                        onClick={() => setConfirmPruneId(null)}
+                                        className="ink-btn bg-[var(--bg-surface)] px-2 py-0.5 text-[11px]"
+                                      >
+                                        {t('common.cancel')}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={isPruning}
+                                        onClick={() =>
+                                          void handlePruneLocalPlugin(plugin.id, plugin.name)
+                                        }
+                                        className="ink-btn fill-cream px-2.5 py-0.5 text-[11px]"
+                                      >
+                                        {isPruning ? (
+                                          <Loader2 className="w-3 h-3 animate-spin" />
+                                        ) : (
+                                          <Trash2 className="w-3 h-3" />
+                                        )}
+                                        <span>{t('settings.storage.pruneConfirmBtn')}</span>
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {storageNotice && (
+                      <p className="text-xs font-black text-[var(--em-green)]">{storageNotice}</p>
+                    )}
                   </div>
                 </div>
               )}
 
               {settingsTab === 'tools' && (
-                /* TAB 3: Local Custom Tool Library, MCP Servers & Diagnostics */
+                /* TAB 3: Local Custom Tool Library, MCP Servers, Learner Memory & Diagnostics */
                 <div className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-base font-black tracking-tight flex items-center gap-1.5">
-                        <Wrench className="w-4 h-4" />
-                        {t('settings.tools.title')}
-                      </h3>
-                      <p className="text-xs font-bold text-[var(--ink-soft)] mt-0.5">
-                        {t('settings.tools.desc')}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void refreshCustomTools()}
-                      className="ink-btn fill-sky px-2.5 py-1 text-xs"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      <span>{t('settings.tools.refreshBtn')}</span>
-                    </button>
-                  </div>
-
-                  {customTools.length === 0 ? (
-                    <div className="rounded-xl border-2 border-dashed border-[var(--ink-muted)] p-6 text-center space-y-1.5">
-                      <p className="text-sm font-black">{t('settings.tools.emptyTitle')}</p>
-                      <p className="text-xs font-semibold text-[var(--ink-soft)]">
-                        {t('settings.tools.emptyDesc')}
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="space-y-2.5">
-                      {customTools.map((tool) => {
-                        const isConfirming = confirmDeleteToolId === tool.id;
-                        return (
-                          <div
-                            key={tool.id}
-                            className={`rounded-xl border-2 border-[var(--ink)] p-3 space-y-2 ${
-                              tool.enabled ? 'bg-[var(--bg-surface)]' : 'bg-[var(--bg-muted)] opacity-80'
-                            }`}
-                          >
-                            <div className="flex flex-wrap items-start justify-between gap-2">
-                              <div className="min-w-0 flex-1">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <code className="rounded-md border-[1.5px] border-[var(--ink)] fill-cream px-1.5 py-0.5 text-xs font-black">
-                                    {tool.name}
-                                  </code>
-                                  <span
-                                    className={`rounded-md border-[1.5px] border-[var(--ink)] px-1.5 py-0.5 text-[10.5px] font-black ${
-                                      tool.enabled ? 'fill-mint' : 'bg-[var(--bg-muted)]'
-                                    }`}
-                                  >
-                                    {tool.enabled ? t('common.enabled') : t('common.disabled')}
-                                  </span>
-                                </div>
-                                <p className="mt-1 text-xs font-bold text-[var(--ink-soft)]">
-                                  {tool.description}
-                                </p>
-                              </div>
-
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => void toggleCustomTool(tool.id, !tool.enabled)}
-                                  className={`ink-btn px-2.5 py-1 text-[11px] ${
-                                    tool.enabled ? 'bg-[var(--bg-surface)]' : 'fill-mint'
-                                  }`}
-                                >
-                                  {tool.enabled ? t('common.disable') : t('common.enable')}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (isConfirming) {
-                                      setConfirmDeleteToolId(null);
-                                      void removeCustomTool(tool.id);
-                                    } else {
-                                      setConfirmDeleteToolId(tool.id);
-                                    }
-                                  }}
-                                  className={`ink-btn px-2 py-1 text-[11px] ${
-                                    isConfirming ? 'fill-coral' : 'bg-[var(--bg-surface)]'
-                                  }`}
-                                  title={t('settings.tools.deleteTitle')}
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  {isConfirming && <span>{t('common.confirmDelete')}</span>}
-                                </button>
-                              </div>
-                            </div>
-
-                            {tool.allowedPaths && tool.allowedPaths.length > 0 && (
-                              <div className="flex flex-wrap items-center gap-1 text-[10.5px] font-bold">
-                                <span className="text-[var(--ink-muted)]">
-                                  {t('settings.tools.declaredPaths')}
-                                </span>
-                                {tool.allowedPaths.map((p) => (
-                                  <code
-                                    key={p}
-                                    className="rounded border border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5"
-                                  >
-                                    {p}
-                                  </code>
-                                ))}
-                              </div>
-                            )}
-
-                            <details className="pt-0.5">
-                              <summary className="cursor-pointer inline-flex items-center gap-1 text-[11px] font-black text-[var(--ink-soft)] hover:text-[var(--ink)]">
-                                <Code2 className="w-3.5 h-3.5" />
-                                <span>{t('settings.tools.viewSource')}</span>
-                              </summary>
-                              <pre className="mt-1.5 max-h-56 overflow-auto rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] p-2.5 text-[11px] font-mono leading-relaxed ink-scroll">
-                                {tool.scriptCode}
-                              </pre>
-                            </details>
-                          </div>
-                        );
-                      })}
+                  {isStandalone && (
+                    <div className="rounded-xl border-2 border-[var(--ink)] fill-cream px-3 py-2.5 text-xs font-bold leading-relaxed text-[var(--ink)]">
+                      {t('settings.tools.standaloneNote')}
                     </div>
                   )}
 
-                  {/* Section 2: MCP External Tool Servers */}
-                  <div className="border-t-2 border-dashed border-[var(--ink-muted)] pt-3.5 space-y-2.5">
+                  {runtimeCapabilities.canRunPythonTools && (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-base font-black tracking-tight flex items-center gap-1.5">
+                            <Wrench className="w-4 h-4" />
+                            {t('settings.tools.title')}
+                          </h3>
+                          <p className="text-xs font-bold text-[var(--ink-soft)] mt-0.5">
+                            {t('settings.tools.desc')}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void refreshCustomTools()}
+                          className="ink-btn fill-sky px-2.5 py-1 text-xs"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>{t('settings.tools.refreshBtn')}</span>
+                        </button>
+                      </div>
+
+                      {customTools.length === 0 ? (
+                        <div className="rounded-xl border-2 border-dashed border-[var(--ink-muted)] p-6 text-center space-y-1.5">
+                          <p className="text-sm font-black">{t('settings.tools.emptyTitle')}</p>
+                          <p className="text-xs font-semibold text-[var(--ink-soft)]">
+                            {t('settings.tools.emptyDesc')}
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {customTools.map((tool) => {
+                            const isConfirming = confirmDeleteToolId === tool.id;
+                            return (
+                              <div
+                                key={tool.id}
+                                className={`rounded-xl border-2 border-[var(--ink)] p-3 space-y-2 ${
+                                  tool.enabled
+                                    ? 'bg-[var(--bg-surface)]'
+                                    : 'bg-[var(--bg-muted)] opacity-80'
+                                }`}
+                              >
+                                <div className="flex flex-wrap items-start justify-between gap-2">
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <code className="rounded-md border-[1.5px] border-[var(--ink)] fill-cream px-1.5 py-0.5 text-xs font-black">
+                                        {tool.name}
+                                      </code>
+                                      <span
+                                        className={`rounded-md border-[1.5px] border-[var(--ink)] px-1.5 py-0.5 text-[10.5px] font-black ${
+                                          tool.enabled ? 'fill-mint' : 'bg-[var(--bg-muted)]'
+                                        }`}
+                                      >
+                                        {tool.enabled ? t('common.enabled') : t('common.disabled')}
+                                      </span>
+                                    </div>
+                                    <p className="mt-1 text-xs font-bold text-[var(--ink-soft)]">
+                                      {tool.description}
+                                    </p>
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => void toggleCustomTool(tool.id, !tool.enabled)}
+                                      className={`ink-btn px-2.5 py-1 text-[11px] ${
+                                        tool.enabled ? 'bg-[var(--bg-surface)]' : 'fill-mint'
+                                      }`}
+                                    >
+                                      {tool.enabled ? t('common.disable') : t('common.enable')}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (isConfirming) {
+                                          setConfirmDeleteToolId(null);
+                                          void removeCustomTool(tool.id);
+                                        } else {
+                                          setConfirmDeleteToolId(tool.id);
+                                        }
+                                      }}
+                                      className={`ink-btn px-2 py-1 text-[11px] ${
+                                        isConfirming ? 'fill-coral' : 'bg-[var(--bg-surface)]'
+                                      }`}
+                                      title={t('settings.tools.deleteTitle')}
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                      {isConfirming && <span>{t('common.confirmDelete')}</span>}
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {tool.allowedPaths && tool.allowedPaths.length > 0 && (
+                                  <div className="flex flex-wrap items-center gap-1 text-[10.5px] font-bold">
+                                    <span className="text-[var(--ink-muted)]">
+                                      {t('settings.tools.declaredPaths')}
+                                    </span>
+                                    {tool.allowedPaths.map((p) => (
+                                      <code
+                                        key={p}
+                                        className="rounded border border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5"
+                                      >
+                                        {p}
+                                      </code>
+                                    ))}
+                                  </div>
+                                )}
+
+                                <details className="pt-0.5">
+                                  <summary className="cursor-pointer inline-flex items-center gap-1 text-[11px] font-black text-[var(--ink-soft)] hover:text-[var(--ink)]">
+                                    <Code2 className="w-3.5 h-3.5" />
+                                    <span>{t('settings.tools.viewSource')}</span>
+                                  </summary>
+                                  <pre className="mt-1.5 max-h-56 overflow-auto rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] p-2.5 text-[11px] font-mono leading-relaxed ink-scroll">
+                                    {tool.scriptCode}
+                                  </pre>
+                                </details>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {/* Section 2: MCP External Tool Servers (only when runtime supports MCP) */}
+                  {runtimeCapabilities.canUseMcp && (
+                    <div className="border-t-2 border-dashed border-[var(--ink-muted)] pt-3.5 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h3 className="text-base font-black tracking-tight flex items-center gap-1.5">
@@ -2950,6 +4303,7 @@ export function SettingsModal() {
                       </div>
                     )}
                   </div>
+                  )}
 
                   {/* Section 3: Long-Term Learner Memory (memory.md) */}
                   <div
@@ -3095,21 +4449,25 @@ export function SettingsModal() {
                         </div>
                       </div>
 
-                      {diagBundle && (
-                        <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-[var(--ink-soft)]">
-                          <span className="rounded-md border border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5">
-                            {t('settings.diag.version', { version: diagBundle.appVersion })}
-                          </span>
-                          <span className="rounded-md border border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5">
-                            {t('settings.diag.errorCount', {
-                              count: diagBundle.recentErrors.length,
-                            })}
-                          </span>
-                          <span className="rounded-md border border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5">
-                            {t('settings.diag.bootLines', { count: diagBundle.bootLogTail.length })}
-                          </span>
-                        </div>
-                      )}
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-[var(--ink-soft)]">
+                        <span className="rounded-md border border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5">
+                          {t('settings.diag.version', { version: resolvedAppVersion })}
+                        </span>
+                        {diagBundle && (
+                          <>
+                            <span className="rounded-md border border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5">
+                              {t('settings.diag.errorCount', {
+                                count: diagBundle.recentErrors.length,
+                              })}
+                            </span>
+                            <span className="rounded-md border border-[var(--ink)] bg-[var(--bg-muted)] px-1.5 py-0.5">
+                              {t('settings.diag.bootLines', {
+                                count: diagBundle.bootLogTail.length,
+                              })}
+                            </span>
+                          </>
+                        )}
+                      </div>
 
                       {diagNotice && (
                         <p className="text-[11px] font-black text-[var(--em-green)]">
@@ -3120,6 +4478,18 @@ export function SettingsModal() {
                   </div>
                 </div>
               )}
+            </div>
+
+            {/* Compact Version & Runtime Mode Footer */}
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t-2 border-[var(--ink)] bg-[var(--bg-muted)] px-4 py-2 text-[11px] font-extrabold text-[var(--ink-soft)]">
+              <span>{t('settings.footerVersion', { version: resolvedAppVersion })}</span>
+              <span className="rounded-md border border-[var(--ink)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-black text-[var(--ink)]">
+                {desktopApp
+                  ? t('settings.runtime.electronBadge')
+                  : isStandalone
+                    ? t('settings.modeLabelStandalone')
+                    : t('settings.modeLabelServer')}
+              </span>
             </div>
           </motion.div>
         </motion.div>

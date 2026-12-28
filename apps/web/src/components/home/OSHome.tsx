@@ -6,7 +6,7 @@ import {
   CheckSquare,
   Clock,
   Flame,
-  Globe,
+  HardDrive,
   Link2,
   Loader2,
   Lock,
@@ -14,7 +14,6 @@ import {
   Pin,
   Plus,
   QrCode,
-  RefreshCw,
   Settings,
   Sparkles,
   StickyNote as StickyIcon,
@@ -27,15 +26,13 @@ import type {
   KnowledgePluginWithCards,
   StickyNote,
 } from '@learning-os/shared';
-import * as api from '../../lib/api';
 import {
   floatDesktopSticky,
   getFloatStickyLabel,
-  isCapacitorNativeApp,
-  isDesktopApp,
 } from '../../lib/desktop';
 import { useOsI18n } from '../../lib/i18n';
 import { getMascotQuote, resolveActiveMascot } from '../../lib/mascots';
+import { useIsDesktopViewport, useIsShortViewport } from '../../lib/viewport';
 import { useOSStore } from '../../store/useOSStore';
 import { PluginIcon } from '../icons/PluginIcons';
 import { OSHarnessBar } from './OSHarnessBar';
@@ -185,86 +182,87 @@ function StickyTile({
   };
 
   return (
-    <div
-      className={`ink-card relative flex flex-col p-2.5 pt-3.5 min-h-[136px] min-w-0 ${accentFillClass(sticky.accent)}`}
-    >
+    <div className="relative pt-2 min-w-0">
       {/* Hand-drawn top masking tape notch */}
       <span
         aria-hidden="true"
-        className={`pointer-events-none absolute -top-2 left-1/2 -translate-x-1/2 h-3.5 w-11 rounded-sm border-2 border-[var(--ink)] opacity-95 ${
+        className={`pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 z-10 h-3.5 w-11 rounded-sm border-2 border-[var(--ink)] opacity-95 ${
           isPinned ? 'bg-[var(--ink)]' : 'bg-[var(--bg-surface)]'
         }`}
       />
 
-      {/* Top Row: Title + [Pin] [Float on Desktop] [Color] [Lock/Trash] */}
-      <div className="flex items-center gap-1 mb-1 min-w-0">
-        <input
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          onBlur={commit}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.currentTarget.blur();
-            }
-          }}
-          aria-label={t('sticky.titleAria')}
-          placeholder={t('sticky.titlePlaceholder')}
-          className="flex-1 min-w-0 bg-transparent text-[13px] font-black tracking-tight text-[var(--ink)] outline-none placeholder:text-[var(--ink-muted)]"
-        />
-        <button
-          type="button"
-          onClick={togglePin}
-          title={isPinned ? t('sticky.unpinTitle') : t('sticky.pinTitle')}
-          aria-label={isPinned ? t('sticky.unpinAria') : t('sticky.pinAria')}
-          className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-[1.5px] border-[var(--ink)] transition-all ${
-            isPinned
-              ? 'bg-[var(--ink)] text-[var(--bg-surface)]'
-              : 'bg-[var(--bg-surface)] text-[var(--ink)] hover:scale-105'
-          }`}
-        >
-          <Pin className="w-3 h-3 stroke-[2.5]" />
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleFloatDesktop()}
-          title={t('sticky.floatTitle')}
-          aria-label={floatLabel}
-          className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-[1.5px] border-[var(--ink)] hover:scale-105 transition-all ${
-            floated
-              ? 'fill-mint text-[var(--ink)]'
-              : 'bg-[var(--bg-surface)] text-[var(--ink)] hover:bg-[var(--fill-sky)]'
-          }`}
-        >
-          {floated ? (
-            <Check className="w-3 h-3 stroke-[2.8]" />
-          ) : (
-            <PictureInPicture2 className="w-3 h-3 stroke-[2.5]" />
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={cycleAccent}
-          title={t('sticky.cycleColorTitle')}
-          className="h-4 w-4 shrink-0 rounded-full border-2 border-[var(--ink)] bg-[var(--bg-surface)] hover:scale-110 transition-transform"
-        />
-        {isPinned ? (
-          <span
-            title={t('sticky.pinnedLockedLong')}
-            className="inline-flex items-center justify-center p-0.5 text-[var(--ink-soft)]"
-          >
-            <Lock className="w-3 h-3" />
-          </span>
-        ) : (
+      <div
+        className={`ink-card relative flex flex-col p-2.5 pt-3 min-h-[108px] min-w-0 overflow-hidden ${accentFillClass(sticky.accent)}`}
+      >
+        {/* Top Row: Title + [Pin] [Float on Desktop] [Color] [Lock/Trash] */}
+        <div className="flex items-center gap-1 mb-1 min-w-0">
+          <input
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            onBlur={commit}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.currentTarget.blur();
+              }
+            }}
+            aria-label={t('sticky.titleAria')}
+            placeholder={t('sticky.titlePlaceholder')}
+            className="w-0 flex-1 min-w-0 bg-transparent text-[13px] font-black tracking-tight text-[var(--ink)] outline-none placeholder:text-[var(--ink-muted)]"
+          />
           <button
             type="button"
-            onClick={() => void onRemove(sticky.id)}
-            title={t('sticky.tearOffTitle')}
-            className="p-0.5 rounded text-[var(--ink-soft)] hover:text-[var(--em-red)] transition-colors"
+            onClick={togglePin}
+            title={isPinned ? t('sticky.unpinTitle') : t('sticky.pinTitle')}
+            aria-label={isPinned ? t('sticky.unpinAria') : t('sticky.pinAria')}
+            className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-[1.5px] border-[var(--ink)] transition-colors ${
+              isPinned
+                ? 'bg-[var(--ink)] text-[var(--bg-surface)]'
+                : 'bg-[var(--bg-surface)] text-[var(--ink)] hover:scale-105'
+            }`}
           >
-            <Trash2 className="w-3.5 h-3.5" />
+            <Pin className="w-3 h-3 stroke-[2.5]" />
           </button>
-        )}
-      </div>
+          <button
+            type="button"
+            onClick={() => void handleFloatDesktop()}
+            title={t('sticky.floatTitle')}
+            aria-label={floatLabel}
+            className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-[1.5px] border-[var(--ink)] hover:scale-105 transition-colors ${
+              floated
+                ? 'fill-mint text-[var(--ink)]'
+                : 'bg-[var(--bg-surface)] text-[var(--ink)] hover:bg-[var(--fill-sky)]'
+            }`}
+          >
+            {floated ? (
+              <Check className="w-3 h-3 stroke-[2.8]" />
+            ) : (
+              <PictureInPicture2 className="w-3 h-3 stroke-[2.5]" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={cycleAccent}
+            title={t('sticky.cycleColorTitle')}
+            className="h-4 w-4 shrink-0 rounded-full border-2 border-[var(--ink)] bg-[var(--bg-surface)] hover:scale-110 transition-transform"
+          />
+          {isPinned ? (
+            <span
+              title={t('sticky.pinnedLockedLong')}
+              className="inline-flex shrink-0 items-center justify-center p-0.5 text-[var(--ink-soft)]"
+            >
+              <Lock className="w-3 h-3" />
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void onRemove(sticky.id)}
+              title={t('sticky.tearOffTitle')}
+              className="shrink-0 p-0.5 rounded text-[var(--ink-soft)] hover:text-[var(--em-red)] transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
 
       {/* Inline Portal Linker Popover */}
       {linkPickerOpen ? (
@@ -345,21 +343,21 @@ function StickyTile({
               e.currentTarget.blur();
             }
           }}
-          rows={3}
+          rows={2}
           aria-label={t('sticky.contentAria')}
           placeholder={t('sticky.contentPlaceholder')}
-          className="w-full flex-1 resize-none bg-transparent text-xs font-semibold leading-relaxed text-[var(--ink)] outline-none placeholder:text-[var(--ink-muted)] ink-scroll"
+          className="w-full flex-1 min-h-[42px] resize-none bg-transparent text-xs font-semibold leading-relaxed text-[var(--ink)] outline-none placeholder:text-[var(--ink-muted)] ink-scroll"
         />
       )}
 
       {/* Bottom Action Strip */}
-      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1">
-        <div className="flex flex-wrap items-center gap-1">
+      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 min-w-0">
+        <div className="flex flex-wrap items-center gap-1 min-w-0">
           <button
             type="button"
             onClick={() => void handleFloatDesktop()}
             title={t('sticky.floatTitle')}
-            className={`inline-flex items-center gap-0.5 rounded-md border-[1.5px] border-[var(--ink)] px-1.5 py-0.5 text-[10px] font-black hover:-translate-y-0.5 transition-all ${
+            className={`inline-flex items-center gap-0.5 rounded-md border-[1.5px] border-[var(--ink)] px-1.5 py-0.5 text-[10px] font-black hover:-translate-y-0.5 transition-colors ${
               floated ? 'fill-mint' : 'bg-[var(--bg-surface)] hover:bg-[var(--fill-sky)]'
             }`}
           >
@@ -380,7 +378,7 @@ function StickyTile({
             type="button"
             onClick={() => setLinkPickerOpen((v) => !v)}
             title={sticky.pluginId ? t('sticky.editLinkTitle') : t('sticky.linkActionTitle')}
-            className={`inline-flex items-center gap-0.5 rounded-md border-[1.5px] border-[var(--ink)] px-1.5 py-0.5 text-[10px] font-black hover:-translate-y-0.5 transition-all ${
+            className={`inline-flex items-center gap-0.5 rounded-md border-[1.5px] border-[var(--ink)] px-1.5 py-0.5 text-[10px] font-black hover:-translate-y-0.5 transition-colors ${
               linkPickerOpen ? 'fill-sky' : 'bg-[var(--bg-surface)] hover:bg-[var(--fill-cream)]'
             }`}
           >
@@ -399,7 +397,7 @@ function StickyTile({
               });
             }}
             title={t('sticky.askAiTitle')}
-            className="inline-flex items-center gap-0.5 rounded-md border-[1.5px] border-[var(--ink)] fill-cream px-1.5 py-0.5 text-[10px] font-black hover:bg-[var(--fill-mint)] hover:-translate-y-0.5 transition-all"
+            className="inline-flex items-center gap-0.5 rounded-md border-[1.5px] border-[var(--ink)] fill-cream px-1.5 py-0.5 text-[10px] font-black hover:bg-[var(--fill-mint)] hover:-translate-y-0.5 transition-colors"
           >
             <Sparkles className="w-2.5 h-2.5 stroke-[2.4]" />
             <span>{t('sticky.askAi')}</span>
@@ -410,13 +408,16 @@ function StickyTile({
           <button
             type="button"
             onClick={onJump}
-            className="inline-flex items-center gap-0.5 rounded-md border-[1.5px] border-[var(--ink)] fill-mint px-1.5 py-0.5 text-[10.5px] font-black hover:-translate-y-0.5 transition-transform"
+            className="inline-flex items-center gap-0.5 rounded-md border-[1.5px] border-[var(--ink)] fill-mint px-1.5 py-0.5 text-[10.5px] font-black hover:-translate-y-0.5 transition-transform max-w-full min-w-0"
             title={t('sticky.openLinkedTitle')}
           >
-            <span>{pluginShortName ?? t('common.open')}</span>
-            <ArrowUpRight className="w-3 h-3" />
+            <span className="max-w-[96px] truncate">
+              {pluginShortName ?? t('common.open')}
+            </span>
+            <ArrowUpRight className="w-3 h-3 shrink-0" />
           </button>
         )}
+      </div>
       </div>
     </div>
   );
@@ -428,10 +429,10 @@ export function OSHome() {
   const plans = useOSStore((s) => s.plans);
   const stickies = useOSStore((s) => s.stickies);
   const settings = useOSStore((s) => s.settings);
-  const syncState = useOSStore((s) => s.syncState);
+  const runtimeMode = useOSStore((s) => s.runtimeMode);
+  const peerSyncConfig = useOSStore((s) => s.peerSyncConfig);
+  const mascotEnabled = useOSStore((s) => s.mascotEnabled);
   const osCommandRunning = useOSStore((s) => s.osCommandState.running);
-  const bootstrap = useOSStore((s) => s.bootstrap);
-  const syncNow = useOSStore((s) => s.syncNow);
   const openPlugin = useOSStore((s) => s.openPlugin);
   const addPlan = useOSStore((s) => s.addPlan);
   const togglePlan = useOSStore((s) => s.togglePlan);
@@ -445,40 +446,20 @@ export function OSHome() {
   const setSettingsOpen = useOSStore((s) => s.setSettingsOpen);
   const setXrayOpen = useOSStore((s) => s.setXrayOpen);
 
+  const isDesktopViewport = useIsDesktopViewport(1024);
+  const isShortViewport = useIsShortViewport(720);
+
   const [planText, setPlanText] = useState('');
   const [planPluginId, setPlanPluginId] = useState('');
   const [planMinutes, setPlanMinutes] = useState(10);
   const [loadingDemo, setLoadingDemo] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobileHomeTab>('libraries');
-  const [connectUrlDraft, setConnectUrlDraft] = useState(() => api.getStoredServerBaseUrl());
-  const [connectError, setConnectError] = useState<string | null>(null);
-  const [connectingPc, setConnectingPc] = useState(false);
 
-  const isUnconnectedApk = isCapacitorNativeApp() && !api.getStoredServerBaseUrl();
-
-  const showConnectPcCard =
-    !isDesktopApp() &&
-    plugins.length === 0 &&
-    (isUnconnectedApk || syncState.status === 'offline');
-
-  const handleConnectPc = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const normalized = api.normalizeServerBaseUrl(connectUrlDraft);
-    if (!normalized) {
-      setConnectError(t('home.connectPc.invalidUrl'));
-      return;
-    }
-    setConnectError(null);
-    setConnectingPc(true);
-    try {
-      api.setStoredServerBaseUrl(normalized);
-      setConnectUrlDraft(normalized);
-      await bootstrap();
-      await syncNow();
-    } finally {
-      setConnectingPc(false);
-    }
-  };
+  const isStandalone = runtimeMode === 'standalone';
+  const hasLinkedPeer = Boolean(peerSyncConfig.serverUrl.trim());
+  const hasLiveApi = Boolean(
+    settings?.primary?.hasApiKey || settings?.primary?.provider === 'ollama',
+  );
 
   const handleLoadDemo = async () => {
     if (loadingDemo) return;
@@ -584,129 +565,55 @@ export function OSHome() {
     }
   };
 
-  const renderConnectPcCard = (compactMobile: boolean) =>
-    showConnectPcCard ? (
-      <form
-        onSubmit={handleConnectPc}
-        className="ink-box fill-sky shrink-0 p-3 sm:p-3.5 space-y-2.5 w-full min-w-0"
-      >
-        <div className="flex flex-wrap items-start justify-between gap-2 min-w-0">
-          <div className="space-y-0.5 min-w-0 flex-1">
-            <h2 className="text-base font-black tracking-tight flex items-center gap-1.5">
-              <Globe className="w-4 h-4 shrink-0" />
-              <span>{t('home.connectPc.title')}</span>
-            </h2>
-            <p className="text-xs font-bold leading-relaxed text-[var(--ink-soft)]">
-              {t('home.connectPc.desc')}
-            </p>
-          </div>
-          {!compactMobile && (
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true, 'mobile')}
-              className="ink-btn bg-[var(--bg-surface)] px-2.5 py-1 text-xs shrink-0"
-            >
-              <Settings className="w-3.5 h-3.5" />
-              <span>{t('home.connectPc.openSettingsBtn')}</span>
-            </button>
-          )}
-        </div>
-        <div
-          className={
-            compactMobile
-              ? 'flex flex-col gap-2 w-full min-w-0'
-              : 'flex flex-wrap items-center gap-2'
-          }
+  const renderStandaloneStatusStrip = () =>
+    isStandalone ? (
+      <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)]/75 px-2.5 py-1.5 min-w-0">
+        <span
+          title={t('home.standaloneBadgeTitle')}
+          className="inline-flex items-center gap-1.5 text-[11px] font-black text-[var(--ink)] min-w-0"
         >
-          <input
-            type="url"
-            value={connectUrlDraft}
-            onChange={(e) => {
-              setConnectUrlDraft(e.target.value);
-              if (connectError) setConnectError(null);
-            }}
-            placeholder={t('home.connectPc.urlPlaceholder')}
-            className={
-              compactMobile
-                ? 'ink-input w-full min-w-0 px-3 py-2.5 text-sm'
-                : 'ink-input flex-1 min-w-[220px] px-3 py-2 text-xs sm:text-sm'
-            }
-          />
-          {compactMobile && (
-            <p className="text-[11px] font-bold leading-relaxed text-[var(--ink-soft)] break-words">
-              {t('home.connectPc.examplesHint')}
-            </p>
-          )}
-          <div className={compactMobile ? 'flex items-center gap-2 w-full' : 'contents'}>
-            <button
-              type="submit"
-              disabled={connectingPc || !connectUrlDraft.trim()}
-              className={`ink-btn fill-mint text-xs sm:text-sm ${
-                compactMobile ? 'flex-1 min-h-[42px] px-3 py-2' : 'px-3.5 py-2 shrink-0'
-              }`}
-            >
-              {connectingPc ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>{t('home.connectPc.connectingBtn')}</span>
-                </>
-              ) : (
-                <>
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>{t('home.connectPc.connectBtn')}</span>
-                </>
-              )}
-            </button>
-            {compactMobile && (
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(true, 'mobile')}
-                className="ink-btn bg-[var(--bg-surface)] min-h-[42px] px-3 py-2 text-xs shrink-0"
-              >
-                <Settings className="w-3.5 h-3.5" />
-                <span>{t('home.connectPc.openSettingsBtn')}</span>
-              </button>
-            )}
-          </div>
-        </div>
-        {!compactMobile && (
-          <p className="text-[11px] font-bold leading-relaxed text-[var(--ink-soft)] break-words">
-            {t('home.connectPc.examplesHint')}
-          </p>
-        )}
-        {connectError && (
-          <p className="text-xs font-black text-[var(--em-red)]">{connectError}</p>
-        )}
-      </form>
+          <HardDrive className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">
+            {hasLinkedPeer ? t('home.standaloneLinkedBadge') : t('home.standaloneBadge')}
+          </span>
+        </span>
+        <button
+          type="button"
+          onClick={() => setSettingsOpen(true, 'mobile')}
+          title={t('home.optionalPcSyncTitle')}
+          className="inline-flex items-center gap-1 rounded-md border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] hover:bg-[var(--fill-mint)] px-2 py-0.5 text-[11px] font-black transition-colors shrink-0"
+        >
+          <Settings className="w-3 h-3 shrink-0" />
+          <span>{t('home.optionalPcSync')}</span>
+        </button>
+      </div>
     ) : null;
 
   return (
     <div className="h-full min-h-0 w-full min-w-0">
-      {/* ==================== MOBILE / NARROW VIEWPORT (< lg): SPACIOUS 4-TAB PAGINATION ==================== */}
-      <div className="flex lg:hidden flex-col h-full min-h-0 gap-2 w-full min-w-0">
-        {mobileTab === 'ai' ? (
-          <div className="flex-1 min-h-0 flex flex-col min-w-0">
-            <OSHarnessBar mobileFullPage />
-          </div>
-        ) : (
-          <div className="flex-1 min-h-0 overflow-y-auto ink-scroll flex flex-col gap-2.5 pb-1 min-w-0">
-            {mobileTab === 'libraries' && (
-              <>
-                {renderConnectPcCard(true)}
-
-                <div className="ink-box p-3 space-y-3 min-w-0 grow shrink-0 flex flex-col">
-                  <div className="flex items-center justify-between gap-2 min-w-0">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <h1 className="text-lg font-black tracking-tight truncate">
-                        {t('home.shelfTitle')}
-                      </h1>
-                      {plugins.length > 0 && (
-                        <span className="shrink-0 rounded-lg border-2 border-[var(--ink)] fill-sky px-2 py-0.5 text-[11px] font-black">
-                          {t('home.shelfSummary', { plugins: plugins.length, cards: totalCards })}
-                        </span>
-                      )}
-                    </div>
-                    {!isUnconnectedApk && (
+      {!isDesktopViewport ? (
+        /* ==================== MOBILE / NARROW VIEWPORT (< 1024px): SPACIOUS 4-TAB PAGINATION ==================== */
+        <div className="flex flex-col h-full min-h-0 gap-2 w-full min-w-0">
+          {mobileTab === 'ai' ? (
+            <div className="flex-1 min-h-0 flex flex-col min-w-0">
+              <OSHarnessBar mobileFullPage />
+            </div>
+          ) : (
+            <div className="flex-1 min-h-0 overflow-y-auto ink-scroll flex flex-col gap-2.5 pb-1 min-w-0">
+              {mobileTab === 'libraries' && (
+                <>
+                  <div className="ink-box p-3 space-y-3 min-w-0 grow shrink-0 flex flex-col">
+                    <div className="flex items-center justify-between gap-2 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <h1 className="text-lg font-black tracking-tight truncate">
+                          {t('home.shelfTitle')}
+                        </h1>
+                        {plugins.length > 0 && (
+                          <span className="shrink-0 rounded-lg border-2 border-[var(--ink)] fill-sky px-2 py-0.5 text-[11px] font-black">
+                            {t('home.shelfSummary', { plugins: plugins.length, cards: totalCards })}
+                          </span>
+                        )}
+                      </div>
                       <button
                         type="button"
                         onClick={() => setForgeOpen(true)}
@@ -715,23 +622,11 @@ export function OSHome() {
                         <Plus className="w-3.5 h-3.5" />
                         <span>{t('common.add')}</span>
                       </button>
-                    )}
-                  </div>
+                    </div>
 
-                  {plugins.length === 0 ? (
-                    isUnconnectedApk ? (
-                      <div className="flex-1 min-h-[180px] flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[var(--ink)] bg-[var(--bg-muted)]/45 p-5 text-center gap-2.5">
-                        <PluginIcon kind="book" className="w-12 h-12" />
-                        <div className="space-y-1 max-w-xs">
-                          <h3 className="text-base font-black tracking-tight">
-                            {t('home.unconnectedApkTitle')}
-                          </h3>
-                          <p className="text-xs font-bold leading-relaxed text-[var(--ink-soft)]">
-                            {t('home.unconnectedApkDesc')}
-                          </p>
-                        </div>
-                      </div>
-                    ) : (
+                    {renderStandaloneStatusStrip()}
+
+                    {plugins.length === 0 ? (
                       <div className="flex-1 min-h-[220px] flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[var(--ink)] bg-[var(--bg-muted)]/45 p-5 text-center gap-3">
                         <PluginIcon kind="spark" className="w-12 h-12" />
                         <div className="space-y-1">
@@ -770,8 +665,7 @@ export function OSHome() {
                           </button>
                         </div>
                       </div>
-                    )
-                  ) : (
+                    ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       {plugins.map((plugin) => {
                         const dueCount = dueCountByPlugin.get(plugin.id) ?? 0;
@@ -832,18 +726,18 @@ export function OSHome() {
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span
                         className={`h-2.5 w-2.5 rounded-full border-[1.5px] border-[var(--ink)] shrink-0 ${
-                          settings?.primary?.hasApiKey || settings?.primary?.provider === 'ollama'
-                            ? 'bg-[#34D399]'
-                            : 'bg-[#FBBF24]'
+                          hasLiveApi ? 'bg-[#34D399]' : 'bg-[#FBBF24]'
                         }`}
                       />
                       <span className="text-[11.5px] font-extrabold truncate">
-                        {settings?.primary?.hasApiKey || settings?.primary?.provider === 'ollama'
+                        {hasLiveApi
                           ? t('home.modelReady', {
                               provider: settings?.primary?.provider ?? '',
                               model: settings?.primary?.model ?? '',
                             })
-                          : t('home.offlineBanner')}
+                          : isStandalone
+                            ? t('home.standaloneOfflineBanner')
+                            : t('home.offlineBanner')}
                       </span>
                     </div>
                     <button
@@ -1132,19 +1026,26 @@ export function OSHome() {
         </nav>
       </div>
 
-      {/* ==================== DESKTOP VIEWPORT (lg+): UNCHANGED 12-COL SKETCHBOOK ==================== */}
-      <div className="hidden lg:flex flex-col gap-2.5 h-full min-h-0">
-        {renderConnectPcCard(false)}
+      ) : (
+        /* ==================== DESKTOP VIEWPORT (>= 1024px): 12-COL SKETCHBOOK (SINGLE DOM TREE) ==================== */
+        <div
+          className={`flex flex-col gap-2.5 h-full min-h-0 ${
+            isShortViewport ? 'overflow-y-auto ink-scroll pr-0.5' : 'overflow-hidden'
+          }`}
+        >
+          {/* Level 0 Freeform OS Harness Command Bar (Ctrl+K) */}
+          <OSHarnessBar />
 
-        {/* Level 0 Freeform OS Harness Command Bar (Ctrl+K) */}
-        <OSHarnessBar />
-
-      {/* Main 7/12 + 5/12 Sketchbook Desktop */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 flex-1 min-h-0">
-        {/* LEFT 7/12: Today's Checklist + Spaced Review + Bottom 3-Column Hand-Drawn Stickies */}
-        <section className="lg:col-span-7 flex flex-col gap-2.5 min-h-0">
-          {/* Today's Study Checklist & Due Review Counter */}
-          <div className="ink-box flex-1 min-h-0 flex flex-col p-3 gap-2.5">
+          {/* Main 7/12 + 5/12 Sketchbook Desktop */}
+          <div
+            className={`grid grid-cols-1 lg:grid-cols-12 gap-2.5 overflow-hidden ${
+              isShortViewport ? 'shrink-0 min-h-[480px]' : 'flex-1 min-h-0'
+            }`}
+          >
+            {/* LEFT 7/12: Today's Checklist + Spaced Review + Bottom 3-Column Hand-Drawn Stickies */}
+            <section className="lg:col-span-7 flex flex-col gap-2.5 min-h-0 overflow-hidden">
+              {/* Today's Study Checklist & Due Review Counter */}
+              <div className="ink-box flex-1 min-h-[160px] flex flex-col p-3 gap-2.5 overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <h1 className="text-lg sm:text-xl font-black tracking-tight">
@@ -1330,7 +1231,7 @@ export function OSHome() {
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-3 pl-2 pr-2 pb-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 pl-2 pr-2 pb-2">
               {visibleStickies.map((sticky) => {
                 const linked = sticky.pluginId ? pluginMap.get(sticky.pluginId) : undefined;
                 return (
@@ -1354,7 +1255,7 @@ export function OSHome() {
                 <button
                   type="button"
                   onClick={handleQuickAddSticky}
-                  className="sm:col-span-3 flex items-center justify-center gap-2 rounded-[13px] border-2 border-dashed border-[var(--ink)] bg-[var(--bg-surface)]/70 py-6 text-sm font-black hover:bg-[var(--fill-cream)] transition-colors"
+                  className="sm:col-span-3 flex items-center justify-center gap-2 rounded-[13px] border-2 border-dashed border-[var(--ink)] bg-[var(--bg-surface)]/70 py-5 text-sm font-black hover:bg-[var(--fill-cream)] transition-colors"
                 >
                   <Plus className="w-4 h-4" />
                   <span>{t('home.emptyStickiesCta')}</span>
@@ -1365,85 +1266,94 @@ export function OSHome() {
         </section>
 
         {/* RIGHT 5/12: Plump Hand-Inked SVG Plugin Shelf + AI Forge Tile + LAN PWA Pill */}
-        <aside className="lg:col-span-5 flex flex-col gap-2.5 min-h-0">
-          <div className="ink-box flex-1 min-h-0 flex flex-col p-3 gap-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <h2 className="text-lg sm:text-xl font-black tracking-tight">
+        <aside className="lg:col-span-5 flex flex-col gap-2.5 min-h-0 overflow-hidden">
+          <div className="ink-box flex-1 min-h-0 flex flex-col p-3 gap-2.5 overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <h2 className="text-lg sm:text-xl font-black tracking-tight truncate">
                   {t('home.shelfTitle')}
                 </h2>
                 {plugins.length > 0 && (
-                  <span className="rounded-lg border-2 border-[var(--ink)] fill-sky px-2 py-0.5 text-xs font-black">
+                  <span className="rounded-lg border-2 border-[var(--ink)] fill-sky px-2 py-0.5 text-xs font-black shrink-0">
                     {t('home.shelfSummary', { plugins: plugins.length, cards: totalCards })}
                   </span>
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(true, 'mobile')}
-                className="ink-btn fill-mint px-2.5 py-1 text-xs"
-                title={t('home.mobileSyncTitle')}
-              >
-                <QrCode className="w-3.5 h-3.5" />
-                <span>{t('home.mobileSync')}</span>
-              </button>
+              {isStandalone ? (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span
+                    title={t('home.standaloneBadgeTitle')}
+                    className="inline-flex items-center gap-1 rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] px-2 py-0.5 text-[11px] font-black"
+                  >
+                    <HardDrive className="w-3 h-3 shrink-0" />
+                    <span>
+                      {hasLinkedPeer ? t('home.standaloneLinkedBadge') : t('home.standaloneBadge')}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSettingsOpen(true, 'mobile')}
+                    className="ink-btn fill-mint px-2.5 py-1 text-xs"
+                    title={t('home.optionalPcSyncTitle')}
+                  >
+                    <Settings className="w-3.5 h-3.5" />
+                    <span>{t('home.optionalPcSync')}</span>
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(true, 'mobile')}
+                  className="ink-btn fill-mint px-2.5 py-1 text-xs shrink-0"
+                  title={t('home.mobileSyncTitle')}
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>{t('home.mobileSync')}</span>
+                </button>
+              )}
             </div>
 
             <div className="flex-1 min-h-0 overflow-y-auto ink-scroll pt-3 pl-2.5 pr-3 pb-3">
               {plugins.length === 0 ? (
-                isUnconnectedApk ? (
-                  <div className="h-full min-h-[220px] flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[var(--ink)] bg-[var(--bg-muted)]/45 p-5 text-center gap-2.5">
-                    <PluginIcon kind="book" className="w-14 h-14" />
-                    <div className="space-y-1 max-w-sm">
-                      <h3 className="text-base font-black tracking-tight">
-                        {t('home.unconnectedApkTitle')}
-                      </h3>
-                      <p className="text-xs font-bold leading-relaxed text-[var(--ink-soft)]">
-                        {t('home.unconnectedApkDesc')}
-                      </p>
-                    </div>
+                <div className="h-full min-h-[240px] flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[var(--ink)] bg-[var(--bg-muted)]/45 p-5 text-center gap-3">
+                  <PluginIcon kind="spark" className="w-14 h-14" />
+                  <div className="space-y-1 max-w-sm">
+                    <h3 className="text-base font-black tracking-tight">
+                      {t('home.emptyShelfTitle')}
+                    </h3>
+                    <p className="text-xs font-bold leading-relaxed text-[var(--ink-soft)]">
+                      {t('home.emptyShelfPrefix')}
+                      <span className="hl-yellow">{t('home.emptyShelfHighlight')}</span>
+                      {t('home.emptyShelfSuffix')}
+                    </p>
                   </div>
-                ) : (
-                  <div className="h-full min-h-[260px] flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[var(--ink)] bg-[var(--bg-muted)]/45 p-5 text-center gap-3">
-                    <PluginIcon kind="spark" className="w-14 h-14" />
-                    <div className="space-y-1 max-w-sm">
-                      <h3 className="text-base font-black tracking-tight">
-                        {t('home.emptyShelfTitle')}
-                      </h3>
-                      <p className="text-xs font-bold leading-relaxed text-[var(--ink-soft)]">
-                        {t('home.emptyShelfPrefix')}
-                        <span className="hl-yellow">{t('home.emptyShelfHighlight')}</span>
-                        {t('home.emptyShelfSuffix')}
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => setForgeOpen(true)}
-                        className="ink-btn fill-cream px-4 py-2 text-xs sm:text-sm"
-                      >
-                        <Sparkles className="w-4 h-4" />
-                        <span>{t('home.newLibraryCta')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={loadingDemo}
-                        onClick={() => void handleLoadDemo()}
-                        className="ink-btn bg-[var(--bg-surface)] px-3 py-2 text-xs"
-                      >
-                        {loadingDemo ? (
-                          <>
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            <span>{t('home.loadingDemo')}</span>
-                          </>
-                        ) : (
-                          <span>{t('home.loadDemo')}</span>
-                        )}
-                      </button>
-                    </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setForgeOpen(true)}
+                      className="ink-btn fill-cream px-4 py-2 text-xs sm:text-sm"
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      <span>{t('home.newLibraryCta')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loadingDemo}
+                      onClick={() => void handleLoadDemo()}
+                      className="ink-btn bg-[var(--bg-surface)] px-3 py-2 text-xs"
+                    >
+                      {loadingDemo ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>{t('home.loadingDemo')}</span>
+                        </>
+                      ) : (
+                        <span>{t('home.loadDemo')}</span>
+                      )}
+                    </button>
                   </div>
-                )
+                </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pb-1">
                   {plugins.map((plugin) => {
@@ -1501,7 +1411,7 @@ export function OSHome() {
                   <button
                     type="button"
                     onClick={() => setForgeOpen(true)}
-                    className="group flex flex-col items-center justify-center gap-1.5 rounded-[13px] border-2 border-dashed border-[var(--ink)] bg-[var(--bg-surface)]/80 p-3 text-center transition-all hover:-translate-y-0.5 hover:bg-[var(--fill-cream)]"
+                    className="group flex flex-col items-center justify-center gap-1.5 rounded-[13px] border-2 border-dashed border-[var(--ink)] bg-[var(--bg-surface)]/80 p-3 text-center transition-colors hover:-translate-y-0.5 hover:bg-[var(--fill-cream)]"
                   >
                     <PluginIcon
                       kind="spark"
@@ -1521,22 +1431,26 @@ export function OSHome() {
           </div>
 
           {/* Compact Engine & Harness Status Footer Strip */}
-          <div className="ink-box px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0 fill-paper">
+          <div
+            className={`ink-box px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0 fill-paper ${
+              mascotEnabled ? 'pr-14' : ''
+            }`}
+          >
             <div className="flex items-center gap-2 min-w-0">
               <span
                 className={`h-2.5 w-2.5 rounded-full border-[1.5px] border-[var(--ink)] shrink-0 ${
-                  settings?.primary?.hasApiKey || settings?.primary?.provider === 'ollama'
-                    ? 'bg-[#34D399]'
-                    : 'bg-[#FBBF24]'
+                  hasLiveApi ? 'bg-[#34D399]' : 'bg-[#FBBF24]'
                 }`}
               />
               <span className="text-xs font-extrabold truncate">
-                {settings?.primary?.hasApiKey || settings?.primary?.provider === 'ollama'
+                {hasLiveApi
                   ? t('home.modelReady', {
                       provider: settings?.primary?.provider ?? '',
                       model: settings?.primary?.model ?? '',
                     })
-                  : t('home.offlineBanner')}
+                  : isStandalone
+                    ? t('home.standaloneOfflineBanner')
+                    : t('home.offlineBanner')}
               </span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -1559,6 +1473,7 @@ export function OSHome() {
         </aside>
       </div>
       </div>
+      )}
     </div>
   );
 }

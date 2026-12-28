@@ -55,7 +55,7 @@ async function extractAudioWithFfmpeg(inputPath: string, outputMp3Path: string):
   await execFileAsync(
     'ffmpeg',
     ['-y', '-i', inputPath, '-vn', '-ac', '1', '-ar', '16000', '-b:a', '64k', outputMp3Path],
-    { timeout: 90_000, maxBuffer: 4 * 1024 * 1024 },
+    { timeout: 90_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
   );
 }
 
@@ -198,6 +198,7 @@ export async function transcribeMedia(
         await execFileAsync('whisper', cliArgs, {
           timeout: 120_000,
           maxBuffer: 8 * 1024 * 1024,
+          windowsHide: true,
         });
       } catch (err) {
         return {

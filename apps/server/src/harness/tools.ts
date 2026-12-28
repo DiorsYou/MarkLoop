@@ -77,6 +77,8 @@ export interface HarnessToolContext {
   settings: AppSettings;
   pluginId?: string;
   cardId?: string;
+  chatScopeId?: string;
+  sessionId?: string;
   enabledRefNames?: string[];
   extractorRegistry?: ExtractorRegistry;
   proposalStore?: PendingProposalStore;
@@ -141,17 +143,23 @@ export class ToolRegistry {
    */
   toAiSdkTools(ctx: HarnessToolContext): Record<string, CoreTool> {
     const aiTools: Record<string, CoreTool> = {};
+    const extractToolCallId = (execOpts?: { toolCallId?: unknown }): string | undefined =>
+      typeof execOpts?.toolCallId === 'string' && execOpts.toolCallId.trim()
+        ? execOpts.toolCallId.trim()
+        : undefined;
 
     for (const def of this.tools.values()) {
       aiTools[def.name] = tool({
         description: def.description,
         parameters: def.parameters,
-        execute: async (args) => {
+        execute: async (args, execOpts) => {
+          const toolCallId = extractToolCallId(execOpts);
           await ctx.emitTrace({
             type: 'tool_call',
             summary: `调用${def.tier === 0 ? '只读' : '写入'}工具 ${def.name}`,
             detail: {
               tool: def.name,
+              ...(toolCallId ? { toolCallId } : {}),
               tier: def.tier,
               source: def.source ?? 'builtin',
               args:
@@ -174,6 +182,7 @@ export class ToolRegistry {
                 : `Permission Gate 快速放行：执行工具 ${def.name}`,
               detail: {
                 tool: def.name,
+                ...(toolCallId ? { toolCallId } : {}),
                 tier: def.tier,
                 permissionGateEnabled: ctx.settings.permissionGateEnabled,
                 decision: 'approved_workspace_sandbox',
@@ -182,7 +191,23 @@ export class ToolRegistry {
             });
           }
 
-          const result = await def.execute(ctx, args);
+          let result: unknown;
+          try {
+            result = await def.execute(ctx, args);
+          } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            await ctx.emitTrace({
+              type: 'tool_result',
+              summary: `工具 ${def.name} 执行失败`,
+              detail: {
+                tool: def.name,
+                ...(toolCallId ? { toolCallId } : {}),
+                ok: false,
+                error: errMsg,
+              },
+            });
+            throw err;
+          }
 
           await ctx.emitTrace({
             type: 'tool_result',
@@ -195,6 +220,7 @@ export class ToolRegistry {
               result && typeof result === 'object'
                 ? {
                     tool: def.name,
+                    ...(toolCallId ? { toolCallId } : {}),
                     ok: (result as { ok?: unknown }).ok ?? true,
                     ...(typeof (result as { title?: unknown }).title === 'string'
                       ? { title: (result as { title: string }).title }
@@ -209,7 +235,7 @@ export class ToolRegistry {
                       ? { error: (result as { error: string }).error }
                       : {}),
                   }
-                : { tool: def.name, ok: true },
+                : { tool: def.name, ...(toolCallId ? { toolCallId } : {}), ok: true },
           });
 
           return result;
@@ -224,32 +250,59 @@ export class ToolRegistry {
       aiTools[ct.name] = tool({
         description: `[用户已批准的自定义本地工具] ${ct.description}`,
         parameters: buildZodSchemaFromJsonSchema(ct.parametersSchema),
-        execute: async (args) => {
+        execute: async (args, execOpts) => {
+          const toolCallId = extractToolCallId(execOpts);
           await ctx.emitTrace({
             type: 'tool_call',
             summary: `调用自定义本地工具 ${ct.name}`,
-            detail: { tool: ct.name, toolId: ct.id, tier: 2, source: 'custom', args },
+            detail: {
+              tool: ct.name,
+              ...(toolCallId ? { toolCallId } : {}),
+              toolId: ct.id,
+              tier: 2,
+              source: 'custom',
+              args,
+            },
           });
           await ctx.emitTrace({
             type: 'permission_gate',
             summary: `Permission Gate 放行已批准工具 ${ct.name}（隔离无密钥沙箱 · 15s 超时）`,
             detail: {
               tool: ct.name,
+              ...(toolCallId ? { toolCallId } : {}),
               toolId: ct.id,
               tier: 2,
               decision: 'approved_custom_sandbox',
             },
           });
-          const runRes = await executeCustomTool(
-            ctx.store,
-            ct,
-            args && typeof args === 'object' ? (args as Record<string, unknown>) : {},
-          );
+          let runRes: Awaited<ReturnType<typeof executeCustomTool>>;
+          try {
+            runRes = await executeCustomTool(
+              ctx.store,
+              ct,
+              args && typeof args === 'object' ? (args as Record<string, unknown>) : {},
+            );
+          } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            await ctx.emitTrace({
+              type: 'tool_result',
+              summary: `自定义工具 ${ct.name} 执行失败`,
+              detail: {
+                tool: ct.name,
+                ...(toolCallId ? { toolCallId } : {}),
+                toolId: ct.id,
+                ok: false,
+                error: errMsg,
+              },
+            });
+            throw err;
+          }
           await ctx.emitTrace({
             type: 'tool_result',
             summary: `自定义工具 ${ct.name} 执行${runRes.ok ? '成功' : '失败'} (${runRes.durationMs}ms)`,
             detail: {
               tool: ct.name,
+              ...(toolCallId ? { toolCallId } : {}),
               toolId: ct.id,
               ok: runRes.ok,
               exitCode: runRes.exitCode,
@@ -280,12 +333,14 @@ export class ToolRegistry {
       aiTools[mt.qualifiedName] = tool({
         description: `[MCP 外部工具 · ${mt.serverName}] ${mt.description}`,
         parameters: buildZodSchemaFromJsonSchema(mt.inputSchema),
-        execute: async (args) => {
+        execute: async (args, execOpts) => {
+          const toolCallId = extractToolCallId(execOpts);
           await ctx.emitTrace({
             type: 'tool_call',
             summary: `调用 MCP 外部工具 ${mt.serverName}/${mt.name}`,
             detail: {
               tool: mt.qualifiedName,
+              ...(toolCallId ? { toolCallId } : {}),
               mcpServerId: mt.serverId,
               mcpServerName: mt.serverName,
               mcpToolName: mt.name,
@@ -299,22 +354,41 @@ export class ToolRegistry {
             summary: `Permission Gate 审计通过（已启用 MCP 服务「${mt.serverName}」· Tier 1）：放行 ${mt.name}`,
             detail: {
               tool: mt.qualifiedName,
+              ...(toolCallId ? { toolCallId } : {}),
               mcpServerId: mt.serverId,
               tier: 1,
               decision: 'approved_mcp_server',
             },
           });
-          const res = await mcpMgr.callTool(
-            mt.serverId,
-            mt.name,
-            args && typeof args === 'object' ? (args as Record<string, unknown>) : {},
-            serverCfg,
-          );
+          let res: Awaited<ReturnType<typeof mcpMgr.callTool>>;
+          try {
+            res = await mcpMgr.callTool(
+              mt.serverId,
+              mt.name,
+              args && typeof args === 'object' ? (args as Record<string, unknown>) : {},
+              serverCfg,
+            );
+          } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            await ctx.emitTrace({
+              type: 'tool_result',
+              summary: `MCP 工具 ${mt.serverName}/${mt.name} 执行失败`,
+              detail: {
+                tool: mt.qualifiedName,
+                ...(toolCallId ? { toolCallId } : {}),
+                mcpServerId: mt.serverId,
+                ok: false,
+                error: errMsg,
+              },
+            });
+            throw err;
+          }
           await ctx.emitTrace({
             type: 'tool_result',
             summary: `MCP 工具 ${mt.serverName}/${mt.name} 执行${res.ok ? '成功' : '失败'}`,
             detail: {
               tool: mt.qualifiedName,
+              ...(toolCallId ? { toolCallId } : {}),
               mcpServerId: mt.serverId,
               ok: res.ok,
               ...(res.error ? { error: res.error } : {}),
@@ -994,13 +1068,22 @@ export function createDefaultToolRegistry(): ToolRegistry {
       accent: accentSchema.default('paper').describe('手账卡片底色'),
       bentoSpan: bentoSpanSchema.default('square').describe('Bento 网格占位'),
       estimatedMinutes: z.number().int().min(1).max(60).default(5).describe('预计学习分钟数'),
+      originChat: z
+        .object({
+          scopeId: z.string().min(1).max(160),
+          sessionId: z.string().min(1).max(160).optional(),
+          label: z.string().max(120).optional(),
+        })
+        .optional()
+        .describe('可选来源对话信息（省略时自动绑定当前对话会话）'),
     }),
     execute: async (ctx, args) => {
       const targetPluginId = args.pluginId || ctx.pluginId;
       if (!targetPluginId) {
         return { ok: false, error: '请传入目标 pluginId（可先用 list_plugins 查看或 create_plugin 新建）。' };
       }
-      if (!ctx.store.getPlugin(targetPluginId)) {
+      const targetPlugin = ctx.store.getPlugin(targetPluginId);
+      if (!targetPlugin) {
         return { ok: false, error: `目标插件不存在: ${targetPluginId}` };
       }
 
@@ -1019,6 +1102,34 @@ export function createDefaultToolRegistry(): ToolRegistry {
         warnings = validation.warnings;
       }
 
+      let resolvedOriginChat = args.originChat;
+      if (!resolvedOriginChat) {
+        const scopeId = ctx.chatScopeId?.trim() || ctx.cardId?.trim() || '';
+        if (scopeId) {
+          const sessionId =
+            ctx.sessionId?.trim() ||
+            ctx.store.listChatSessions(scopeId).activeSessionId ||
+            undefined;
+          let label: string | undefined;
+          if (scopeId === 'os-home' || scopeId === '__os_home__') {
+            label = 'AI 指令台';
+          } else if (scopeId.startsWith('plugin-')) {
+            const scopePlugin = ctx.store.getPlugin(scopeId.slice('plugin-'.length));
+            label = (scopePlugin?.shortName || targetPlugin.shortName || '学科对话').slice(0, 48);
+          } else if (ctx.cardId && ctx.pluginId) {
+            const activeCard = ctx.store.getCard(ctx.pluginId, ctx.cardId);
+            label = (activeCard?.title || ctx.store.getPlugin(ctx.pluginId)?.shortName || targetPlugin.shortName).slice(0, 48);
+          } else {
+            label = targetPlugin.shortName.slice(0, 48);
+          }
+          resolvedOriginChat = {
+            scopeId,
+            ...(sessionId ? { sessionId } : {}),
+            ...(label ? { label } : {}),
+          };
+        }
+      }
+
       const created = ctx.store.createCard(targetPluginId, {
         title: args.title,
         tag: args.tag,
@@ -1028,6 +1139,7 @@ export function createDefaultToolRegistry(): ToolRegistry {
         accent: args.accent as AccentToken,
         bentoSpan: args.bentoSpan as BentoSpan,
         estimatedMinutes: args.estimatedMinutes,
+        ...(resolvedOriginChat ? { originChat: resolvedOriginChat } : {}),
       });
 
       await ctx.emitStatePatch({

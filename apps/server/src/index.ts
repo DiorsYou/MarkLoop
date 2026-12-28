@@ -28,10 +28,11 @@ import type {
   OSCommandRequest,
   PluginIconKind,
   StickyNote,
+  SyncFilterOptions,
   SyncPushRequest,
   UIPreferences,
 } from '@learning-os/shared';
-import { createVaultStore, vaultStore, type VaultStore } from './vault/store.js';
+import { createVaultStore, getDefaultVaultStore, type VaultStore } from './vault/store.js';
 import {
   fetchAvailableModels,
   testEndpointConnection,
@@ -95,31 +96,60 @@ function isPrivateLanIpv4(ip: string): boolean {
   return false;
 }
 
-function detectLanIpv4Addresses(): string[] {
-  const nets = os.networkInterfaces();
-  const preferred: string[] = [];
-  const others: string[] = [];
+function isTailscaleIpv4(ip: string): boolean {
+  const match = /^100\.(\d+)\.\d+\.\d+$/.exec(ip);
+  if (!match) return false;
+  const second = Number(match[1]);
+  return second >= 64 && second <= 127;
+}
+
+export interface ClassifiedNetworkIps {
+  lanIps: string[];
+  tailscaleIps: string[];
+}
+
+export function classifyNetworkInterfaces(
+  nets: NodeJS.Dict<os.NetworkInterfaceInfo[]>,
+): ClassifiedNetworkIps {
+  const preferredLan: string[] = [];
+  const otherPhysical: string[] = [];
+  const virtualBridges: string[] = [];
+  const tailscaleIps: string[] = [];
 
   for (const [ifaceName, entries] of Object.entries(nets)) {
     if (!entries) continue;
     const lowerName = ifaceName.toLowerCase();
-    const isLikelyVirtual = /vethernet|wsl|docker|vmware|virtualbox|hyper-v|loopback|tailscale/.test(
-      lowerName,
-    );
+    const isTailscaleIface = /tailscale/.test(lowerName);
+    const isVirtualBridge =
+      /vethernet|wsl|docker|vmware|virtualbox|vboxnet|hyper-v|loopback|^br-|^veth/.test(lowerName);
 
     for (const info of entries) {
       if (info.family !== 'IPv4' || info.internal) continue;
       if (info.address.startsWith('169.254.')) continue; // APIPA link-local
 
-      if (isPrivateLanIpv4(info.address) && !isLikelyVirtual) {
-        preferred.push(info.address);
+      if (isTailscaleIface || isTailscaleIpv4(info.address)) {
+        tailscaleIps.push(info.address);
+      } else if (isPrivateLanIpv4(info.address) && !isVirtualBridge) {
+        preferredLan.push(info.address);
+      } else if (!isVirtualBridge) {
+        otherPhysical.push(info.address);
       } else {
-        others.push(info.address);
+        virtualBridges.push(info.address);
       }
     }
   }
 
-  return Array.from(new Set([...preferred, ...others]));
+  const lanIps =
+    preferredLan.length > 0
+      ? Array.from(new Set([...preferredLan, ...otherPhysical]))
+      : otherPhysical.length > 0
+        ? Array.from(new Set(otherPhysical))
+        : Array.from(new Set(virtualBridges));
+
+  return {
+    lanIps,
+    tailscaleIps: Array.from(new Set(tailscaleIps)),
+  };
 }
 
 const STATIC_MIME_TYPES: Record<string, string> = {
@@ -220,7 +250,32 @@ function isValidAnnotationKey(targetKey: string): boolean {
 }
 
 function isQueryTokenMediaPath(reqPath: string): boolean {
-  return /^\/api\/plugins\/[^/]+\/references\/(?:raw|[^/]+\/preview)$/.test(reqPath);
+  return (
+    /^\/api\/plugins\/[^/]+\/references\/(?:raw|[^/]+\/preview)$/.test(reqPath) ||
+    /^\/api\/plugins\/[^/]+\/cards\/[^/]+\/frames\/[^/]+$/.test(reqPath)
+  );
+}
+
+function parseSyncFilterOptions(c: Context): SyncFilterOptions | undefined {
+  const rawPluginIds = c.req.query('pluginIds');
+  const rawStrip = c.req.query('stripVideoFrames');
+  const opts: SyncFilterOptions = {};
+  if (rawPluginIds !== undefined && rawPluginIds.trim() !== '') {
+    const ids = rawPluginIds
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (ids.length > 0) {
+      opts.pluginIds = ids;
+    }
+  }
+  if (rawStrip !== undefined) {
+    const lower = rawStrip.trim().toLowerCase();
+    if (lower === '1' || lower === 'true') {
+      opts.stripVideoFrames = true;
+    }
+  }
+  return opts.pluginIds || opts.stripVideoFrames ? opts : undefined;
 }
 
 function parseSingleByteRange(
@@ -289,17 +344,18 @@ export async function getNetworkInfo(
   servingWeb?: boolean,
   remoteOpts?: { publicUrl?: string | null; remoteAuthEnabled?: boolean },
 ): Promise<NetworkInfoResponse> {
-  const ips = detectLanIpv4Addresses();
+  const { lanIps, tailscaleIps } = classifyNetworkInterfaces(os.networkInterfaces());
   const isHostingWebDirectly =
     servingWeb ?? Boolean(resolveWebDistDir() || isServeWebFlagEnabled());
   const effectiveWebPort =
     webPort ?? (isHostingWebDirectly ? port : Number(process.env.WEB_PORT || 5173));
-  const lanUrls = ips.map((ip) => `http://${ip}:${effectiveWebPort}`);
+  const lanUrls = lanIps.map((ip) => `http://${ip}:${effectiveWebPort}`);
+  const tailscaleUrls = tailscaleIps.map((ip) => `http://${ip}:${effectiveWebPort}`);
 
   const cleanPublicUrl = remoteOpts?.publicUrl?.trim()
     ? remoteOpts.publicUrl.trim().replace(/\/+$/, '')
     : null;
-  const qrTarget = cleanPublicUrl || lanUrls[0] || null;
+  const qrTarget = cleanPublicUrl || lanUrls[0] || tailscaleUrls[0] || null;
 
   let qrSvg: string | null = null;
   if (qrTarget) {
@@ -321,6 +377,7 @@ export async function getNetworkInfo(
     port,
     webPort: effectiveWebPort,
     lanUrls,
+    tailscaleUrls,
     publicUrl: cleanPublicUrl,
     remoteAuthEnabled: Boolean(remoteOpts?.remoteAuthEnabled),
     qrSvg,
@@ -483,6 +540,12 @@ const pdfMetaSchema = z.object({
   lastPage: z.number().int().min(1).max(100_000).optional(),
 });
 
+const cardOriginChatSchema = z.object({
+  scopeId: z.string().min(1).max(160),
+  sessionId: z.string().min(1).max(160).optional(),
+  label: z.string().max(120).optional(),
+});
+
 const createCardBodySchema = z
   .object({
     id: z.string().min(1).optional(),
@@ -498,6 +561,7 @@ const createCardBodySchema = z
     highlights: z.array(z.any()).optional(),
     videoMeta: z.any().optional(),
     pdfMeta: pdfMetaSchema.optional(),
+    originChat: cardOriginChatSchema.optional(),
   })
   .passthrough();
 
@@ -505,6 +569,8 @@ const patchCardBodySchema = z
   .object({
     renderKind: cardRenderKindEnum.optional(),
     pdfMeta: pdfMetaSchema.optional(),
+    originChat: cardOriginChatSchema.optional(),
+    deletedAt: z.string().max(64).nullable().optional(),
   })
   .passthrough();
 
@@ -531,10 +597,25 @@ const syncAnnotationDocSchema = z.object({
   updatedAt: z.string(),
 });
 
+const syncPluginManifestSchema = z
+  .object({
+    id: z.string().min(1).max(120),
+    name: z.string().min(1).max(200),
+    shortName: z.string().max(64).optional(),
+    tagline: z.string().max(400).optional(),
+    icon: z.enum(['harness', 'finance', 'video', 'english', 'algo', 'book', 'spark']).optional(),
+    accent: z.enum(['cream', 'mint', 'sky', 'lilac', 'coral', 'paper']).optional(),
+    tutorPersona: z.string().max(2000).optional(),
+    systemPrompt: z.string().max(12000).optional(),
+    createdAt: z.string().max(64).optional(),
+    updatedAt: z.string().max(64).optional(),
+  })
+  .passthrough();
+
 const syncPushSchema = z.object({
   clientId: z.string().max(120).optional(),
   baseRev: z.number().int().min(0).optional(),
-  plugins: z.array(z.record(z.unknown())).max(200).optional(),
+  plugins: z.array(syncPluginManifestSchema).max(200).optional(),
   cards: z.array(z.record(z.unknown())).max(1000).optional(),
   plans: z.array(z.record(z.unknown())).max(1000).optional(),
   stickies: z.array(z.record(z.unknown())).max(1000).optional(),
@@ -787,6 +868,7 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
       ...(body.highlights ? { highlights: body.highlights } : {}),
       ...(body.videoMeta ? { videoMeta: body.videoMeta } : {}),
       ...(body.pdfMeta ? { pdfMeta: body.pdfMeta } : {}),
+      ...(body.originChat ? { originChat: body.originChat } : {}),
     });
 
     return c.json(card, 201);
@@ -831,12 +913,58 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
     return c.json(updated);
   });
 
-  app.delete('/api/plugins/:pluginId/cards/:cardId', (c) => {
-    const ok = store.deleteCard(c.req.param('pluginId'), c.req.param('cardId'));
-    if (!ok) {
+  app.get('/api/plugins/:pluginId/trash', (c) => {
+    const pluginId = c.req.param('pluginId');
+    if (!store.getPlugin(pluginId)) {
+      return c.json({ error: 'Plugin not found' }, 404);
+    }
+    return c.json({ cards: store.listTrashedCards(pluginId) });
+  });
+
+  app.delete('/api/plugins/:pluginId/trash', (c) => {
+    const pluginId = c.req.param('pluginId');
+    if (!store.getPlugin(pluginId)) {
+      return c.json({ error: 'Plugin not found' }, 404);
+    }
+    const purged = store.emptyTrash(pluginId);
+    return c.json({ ok: true, purged });
+  });
+
+  app.post('/api/plugins/:pluginId/cards/:cardId/trash', (c) => {
+    const card = store.trashCard(c.req.param('pluginId'), c.req.param('cardId'));
+    if (!card) {
       return c.json({ error: 'Card not found' }, 404);
     }
-    return c.json({ ok: true });
+    return c.json({ card });
+  });
+
+  app.post('/api/plugins/:pluginId/cards/:cardId/restore', (c) => {
+    const card = store.restoreCard(c.req.param('pluginId'), c.req.param('cardId'));
+    if (!card) {
+      return c.json({ error: 'Card not found' }, 404);
+    }
+    return c.json({ card });
+  });
+
+  app.delete('/api/plugins/:pluginId/cards/:cardId', (c) => {
+    const pluginId = c.req.param('pluginId');
+    const cardId = c.req.param('cardId');
+    const rawPermanent = (c.req.query('permanent') || '').trim().toLowerCase();
+    const isPermanent = rawPermanent === '1' || rawPermanent === 'true';
+
+    if (isPermanent) {
+      const ok = store.permanentlyDeleteCard(pluginId, cardId);
+      if (!ok) {
+        return c.json({ error: 'Card not found' }, 404);
+      }
+      return c.json({ ok: true, permanent: true });
+    }
+
+    const card = store.trashCard(pluginId, cardId);
+    if (!card) {
+      return c.json({ error: 'Card not found' }, 404);
+    }
+    return c.json({ ok: true, trashed: true, card });
   });
 
   app.post('/api/plugins/:pluginId/cards/:cardId/review', async (c) => {
@@ -1184,7 +1312,15 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
       return c.json({ error: 'File exceeds 30MB limit' }, 413);
     }
 
-    const saved = store.saveReferenceFile(pluginId, filename, buffer);
+    let saved;
+    try {
+      saved = store.saveReferenceFile(pluginId, filename, buffer);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : 'Invalid reference filename' },
+        400,
+      );
+    }
     return c.json(
       {
         id: saved.id,
@@ -1208,9 +1344,38 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
     return c.json(store.searchCards(q));
   });
 
+  // Externalized Video Frame Assets (inherits Remote Access Auth middleware + ?token= query support)
+  app.get('/api/plugins/:pluginId/cards/:cardId/frames/:assetId', (c) => {
+    const pluginId = c.req.param('pluginId');
+    const cardId = c.req.param('cardId');
+    const assetId = c.req.param('assetId');
+    const frame = store.getVideoFrameFile(pluginId, cardId, assetId);
+    if (!frame) {
+      return c.json({ error: 'Video frame asset not found' }, 404);
+    }
+    let buf: Buffer;
+    try {
+      buf = fs.readFileSync(frame.absPath);
+    } catch {
+      return c.json({ error: 'Video frame asset not readable' }, 404);
+    }
+    return new Response(new Uint8Array(buf), {
+      status: 200,
+      headers: {
+        'Content-Type': frame.mimeType,
+        'Content-Length': String(buf.byteLength),
+        'Cache-Control': 'private, max-age=31536000, immutable',
+      },
+    });
+  });
+
   // Bidirectional Multi-Device Delta Sync (inherits Remote Access Auth middleware)
+  app.get('/api/sync/catalog', (c) => {
+    return c.json(store.getSyncCatalog());
+  });
+
   app.get('/api/sync/snapshot', (c) => {
-    return c.json(store.getSyncSnapshot());
+    return c.json(store.getSyncSnapshot(parseSyncFilterOptions(c)));
   });
 
   app.get('/api/sync/changes', (c) => {
@@ -1222,7 +1387,7 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
       }
       sinceRev = Number(rawSince.trim());
     }
-    return c.json(store.getSyncChanges(sinceRev));
+    return c.json(store.getSyncChanges(sinceRev, parseSyncFilterOptions(c)));
   });
 
   app.post('/api/sync/push', async (c) => {
@@ -2323,7 +2488,8 @@ export async function startServer(
     options.port !== undefined ? options.port : Number(process.env.PORT || 3456);
 
   const ownsStore = !options.store && Boolean(options.vaultDir);
-  const activeStore = options.store ?? (options.vaultDir ? createVaultStore(options.vaultDir) : vaultStore);
+  const activeStore =
+    options.store ?? (options.vaultDir ? createVaultStore(options.vaultDir) : getDefaultVaultStore());
 
   await activeStore.init();
   const webDistDir = resolveWebDistDir(options.webDistDir);

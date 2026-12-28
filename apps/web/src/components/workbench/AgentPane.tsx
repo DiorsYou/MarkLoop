@@ -30,7 +30,10 @@ import {
   ListEnd,
   Loader2,
   MessageSquarePlus,
+  Paperclip,
   Pencil,
+  Pin,
+  PinOff,
   Quote,
   RotateCcw,
   Send,
@@ -46,7 +49,12 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { listPluginReferences, type ReferenceFileItem } from '../../lib/api';
+import {
+  listPluginReferences,
+  uploadReferenceFile,
+  type ReferenceFileItem,
+} from '../../lib/api';
+import { captureCurrentView, isDesktopApp } from '../../lib/desktop';
 import {
   getPluginChatScopeId,
   useOSStore,
@@ -65,6 +73,48 @@ interface AgentPaneProps {
   compareCard: KnowledgeCard | null;
   isDropTarget?: boolean;
   compactHeader?: boolean;
+}
+
+const IMAGE_FILE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp)$/i;
+const VISUAL_SIGHT_CUE_RE =
+  /(?:看(?:一下|看|这|图|界面|屏幕|画面|布局|排版|渲染|公式|图表|卡片|报错)|图[片表像示]|截图|画[面布]|圈画|标注|重叠|错位|显示|渲染|样式|布局|公式|视觉|look\s+at|see\s+(?:this|the\s+screen|what'?s)|screen|view|render(?:ing|ed)?|layout|visual|diagram|chart|graph|figure|plot|formula|equation|overlap|screenshot|image|\bui\b)/i;
+
+function isImageFile(file: File): boolean {
+  return file.type.startsWith('image/') || IMAGE_FILE_EXT_RE.test(file.name);
+}
+
+async function encodeImageFileToDataUrl(
+  file: File,
+  maxDim = 1440
+): Promise<string> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Failed to decode image'));
+      el.src = objectUrl;
+    });
+    const srcW = img.naturalWidth || img.width || 1;
+    const srcH = img.naturalHeight || img.height || 1;
+    const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+    const targetW = Math.max(1, Math.round(srcW * scale));
+    const targetH = Math.max(1, Math.round(srcH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas 2D context unavailable');
+    }
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    const out = canvas.toDataURL('image/jpeg', 0.84);
+    canvas.width = 0;
+    canvas.height = 0;
+    return out;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 const REASONING_EFFORT_CYCLE: Array<{
@@ -364,6 +414,10 @@ export function AgentPane({
   const thinkingScrollRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerFileInputRef = useRef<HTMLInputElement | null>(null);
+  const composerDragDepthRef = useRef(0);
+  const [uploadingComposerFile, setUploadingComposerFile] = useState(false);
+  const [isComposerFileDragOver, setIsComposerFileDragOver] = useState(false);
   const lastDraftSeqRef = useRef<number>(0);
   const statusTimerRef = useRef<number | null>(null);
   const actionTimerRef = useRef<number | null>(null);
@@ -373,6 +427,11 @@ export function AgentPane({
   const chatSessionsByScope = useOSStore((s) => s.chatSessionsByScope);
   const chatScopeModeByPlugin = useOSStore((s) => s.chatScopeModeByPlugin);
   const pluginChatGroupsByPlugin = useOSStore((s) => s.pluginChatGroupsByPlugin);
+  const pinnedChatScope = useOSStore((s) => s.pinnedChatScope);
+  const pinChatScope = useOSStore((s) => s.pinChatScope);
+  const unpinChatScope = useOSStore((s) => s.unpinChatScope);
+  const openCardOriginChat = useOSStore((s) => s.openCardOriginChat);
+  const cardInkAwareness = useOSStore((s) => s.cardInkAwareness);
   const referencesRevision = useOSStore((s) => s.referencesRevision);
   const streamingCardId = useOSStore((s) => s.streamingCardId);
   const streamingText = useOSStore((s) => s.streamingText);
@@ -414,8 +473,9 @@ export function AgentPane({
 
   const chatScopeMode = chatScopeModeByPlugin[plugin.id] ?? 'card';
   const pluginScopeId = getPluginChatScopeId(plugin.id);
-  const activeScopeId =
+  const defaultScopeId =
     chatScopeMode === 'plugin' ? pluginScopeId : activeCard.id;
+  const activeScopeId = pinnedChatScope?.scopeId || defaultScopeId;
 
   const messages = chatsByCard[activeScopeId] ?? [];
   const sessions: ChatSessionSummary[] = chatSessionsByScope[activeScopeId] ?? [];
@@ -429,6 +489,24 @@ export function AgentPane({
     () => new Map(plugin.cards.map((c) => [c.id, c.title])),
     [plugin.cards]
   );
+  const pinnedScopeLabel = useMemo(() => {
+    if (!pinnedChatScope) return '';
+    if (pinnedChatScope.label) return pinnedChatScope.label;
+    if (pinnedChatScope.scopeId === pluginScopeId) {
+      return t('agent.scope.pluginGroupLabel');
+    }
+    return cardTitleById.get(pinnedChatScope.scopeId) ?? pinnedChatScope.scopeId;
+  }, [cardTitleById, pinnedChatScope, pluginScopeId, t]);
+  const originChatBannerInfo = useMemo(() => {
+    const origin = activeCard.originChat;
+    if (!origin?.scopeId || origin.scopeId === activeScopeId) return null;
+    const label =
+      origin.label ||
+      (origin.scopeId === pluginScopeId
+        ? t('agent.scope.pluginGroupLabel')
+        : cardTitleById.get(origin.scopeId) ?? origin.scopeId);
+    return { origin, label };
+  }, [activeCard.originChat, activeScopeId, cardTitleById, pluginScopeId, t]);
   const isStreamingHere = streamingCardId === activeScopeId;
   const hasTelemetry = Boolean(widgetTelemetry[activeCard.id]);
   const queuedForThisCard =
@@ -683,21 +761,54 @@ export function AgentPane({
     }
   };
 
-  const handleJumpToGroupSession = async (
+  // View/continue any library session inside the chat pane via pinChatScope
+  // WITHOUT forcibly jumping the left reading card away unless user explicitly clicks jump-to-card.
+  const handleSelectGroupSession = async (
     group: PluginChatSessionGroup,
-    session: ChatSessionSummary
+    session: ChatSessionSummary,
+    resolvedGroupLabel: string
   ) => {
     if (isStreamingHere || actingSessionId) return;
-    const isAlreadyActive =
-      group.scopeId === activeScopeId &&
-      session.active &&
-      (group.scopeKind === 'plugin' || group.cardId === activeCard.id);
+    const isAlreadyActive = group.scopeId === activeScopeId && session.active;
     if (isAlreadyActive) {
       setHistoryOpen(false);
       return;
     }
     setActingSessionId(session.id);
     try {
+      if (group.scopeId === activeScopeId) {
+        await resumeSession(activeScopeId, session.id);
+      } else if (group.scopeId === defaultScopeId && !pinnedChatScope) {
+        await resumeSession(group.scopeId, session.id);
+      } else {
+        await pinChatScope({
+          scopeId: group.scopeId,
+          sessionId: session.id,
+          label: resolvedGroupLabel,
+        });
+      }
+      setHistoryOpen(false);
+      showStatusNotice(
+        t('agent.session.resumedNotice', {
+          title: session.title || t('agent.session.untitled'),
+        }),
+        3200
+      );
+    } finally {
+      setActingSessionId(null);
+    }
+  };
+
+  const handleJumpToGroupCard = async (
+    group: PluginChatSessionGroup,
+    session: ChatSessionSummary
+  ) => {
+    if (isStreamingHere || actingSessionId) return;
+    setActingSessionId(session.id);
+    try {
+      if (pinnedChatScope) {
+        await unpinChatScope();
+      }
       await jumpToChatSession(
         plugin.id,
         group.scopeId,
@@ -1275,6 +1386,135 @@ export function AgentPane({
     };
   };
 
+  const handleComposerFiles = async (files: File[]) => {
+    if (files.length === 0 || uploadingComposerFile) return;
+    const imageFiles = files.filter((f) => isImageFile(f));
+    const docFiles = files.filter((f) => !isImageFile(f));
+
+    // Primary pasted/dropped image goes directly into pendingAgentAttachment (resized <=1440px)
+    const primaryImage = imageFiles[0];
+    const extraFilesToUpload = [...docFiles, ...imageFiles.slice(1)];
+
+    if (primaryImage) {
+      try {
+        const dataUrl = await encodeImageFileToDataUrl(primaryImage, 1440);
+        const label =
+          primaryImage.name?.trim() || t('agent.attach.pastedImageLabel');
+        setPendingAgentAttachment({ dataUrl, label });
+        if (extraFilesToUpload.length === 0) {
+          showStatusNotice(
+            t('agent.attach.imageAttachedNotice', { name: label }),
+            2800
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        showStatusNotice(t('agent.attach.uploadError', { error: msg }), 4800);
+      }
+    }
+
+    if (extraFilesToUpload.length > 0) {
+      setUploadingComposerFile(true);
+      try {
+        const uploadedNames: string[] = [];
+        for (const file of extraFilesToUpload) {
+          const item = await uploadReferenceFile(plugin.id, file);
+          const name = item.name || item.filename || file.name;
+          if (name) uploadedNames.push(name);
+        }
+        if (uploadedNames.length > 0) {
+          setMentionedRefNames((prev) => {
+            const set = new Set(prev);
+            for (const name of uploadedNames) set.add(name);
+            return Array.from(set);
+          });
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('learningos:refs-changed', {
+                detail: { pluginId: plugin.id },
+              })
+            );
+          }
+          refreshReferences();
+          showStatusNotice(
+            uploadedNames.length === 1
+              ? t('agent.attach.uploadedOneNotice', { name: uploadedNames[0] })
+              : t('agent.attach.uploadedManyNotice', {
+                  count: uploadedNames.length,
+                }),
+            3600
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        showStatusNotice(t('agent.attach.uploadError', { error: msg }), 4800);
+      } finally {
+        setUploadingComposerFile(false);
+      }
+    }
+    textareaRef.current?.focus();
+  };
+
+  const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const dt = e.clipboardData;
+    if (!dt) return;
+    const files: File[] = [];
+    if (dt.files && dt.files.length > 0) {
+      for (const f of Array.from(dt.files)) {
+        files.push(f);
+      }
+    } else if (dt.items && dt.items.length > 0) {
+      for (const item of Array.from(dt.items)) {
+        if (item.kind === 'file') {
+          const file = item.getAsFile();
+          if (file) files.push(file);
+        }
+      }
+    }
+    if (files.length === 0) return;
+    e.preventDefault();
+    void handleComposerFiles(files);
+  };
+
+  const hasOsFilesTransfer = (e: React.DragEvent): boolean => {
+    const types = e.dataTransfer?.types;
+    if (!types) return false;
+    return Array.from(types).includes('Files');
+  };
+
+  const handleComposerDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasOsFilesTransfer(e)) return;
+    e.preventDefault();
+    composerDragDepthRef.current += 1;
+    setIsComposerFileDragOver(true);
+  };
+
+  const handleComposerDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasOsFilesTransfer(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleComposerDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasOsFilesTransfer(e)) return;
+    composerDragDepthRef.current = Math.max(0, composerDragDepthRef.current - 1);
+    if (composerDragDepthRef.current === 0) {
+      setIsComposerFileDragOver(false);
+    }
+  };
+
+  const handleComposerDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasOsFilesTransfer(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    composerDragDepthRef.current = 0;
+    setIsComposerFileDragOver(false);
+    const files = Array.from(e.dataTransfer.files ?? []);
+    if (files.length > 0) {
+      void handleComposerFiles(files);
+    }
+  };
+
   const handleSend = (
     overrideMessage?: string,
     overrideMode?: AgentChatRequest['mode']
@@ -1282,7 +1522,35 @@ export function AgentPane({
     const payload = prepareOutgoingPayload(overrideMessage, overrideMode);
     if (!payload) return;
     isNearBottomRef.current = true;
-    void sendAgentMessage(payload);
+
+    const modelSupportsVision = Boolean(
+      settings?.primarySupportsVision || settings?.vision?.enabled
+    );
+    const activeCardHasInk = Boolean(cardInkAwareness[activeCard.id]);
+    const shouldCaptureDesktopView =
+      !payload.frameDataUrl &&
+      isDesktopApp() &&
+      modelSupportsVision &&
+      (activeCardHasInk || VISUAL_SIGHT_CUE_RE.test(payload.message));
+
+    if (!shouldCaptureDesktopView) {
+      void sendAgentMessage(payload);
+      return;
+    }
+
+    // Silent In-App Sight on Desktop: captures MarkLoop's own window cleanly when vision cues/ink apply
+    void (async () => {
+      try {
+        const captured = await captureCurrentView();
+        if (captured.ok && captured.dataUrl) {
+          await sendAgentMessage({ ...payload, frameDataUrl: captured.dataUrl });
+          return;
+        }
+      } catch {
+        // Fall through to text-only send
+      }
+      await sendAgentMessage(payload);
+    })();
   };
 
   const handleQueueMessage = () => {
@@ -1627,18 +1895,18 @@ export function AgentPane({
   return (
     <div
       ref={paneRootRef}
-      className="flex flex-col h-full min-h-0 min-w-0 max-w-full overflow-x-hidden relative fill-paper"
+      className="flex flex-col h-full min-h-0 min-w-0 max-w-full overflow-hidden relative fill-paper"
     >
       {/* Compact Persona, Live Connection & Chat Scope Mode Header */}
       {!compactHeader && (
-        <div className="px-2.5 py-2 border-b-2 border-current bg-[var(--bg-muted)] shrink-0 min-w-0 max-w-full overflow-hidden space-y-1.5">
+        <div className="px-2.5 py-2 [@media(max-height:680px)]:py-1 border-b-2 border-current bg-[var(--bg-muted)] shrink-0 min-w-0 max-w-full overflow-hidden space-y-1.5 [@media(max-height:680px)]:space-y-1">
           <div className="flex items-center justify-between gap-1.5 min-w-0 max-w-full">
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1 min-w-0">
                 <Sparkles className="w-3.5 h-3.5 shrink-0" />
                 <span className="text-xs font-black truncate">{plugin.tutorPersona}</span>
               </div>
-              <div className="text-[10px] font-bold opacity-70 truncate">
+              <div className="text-[10px] font-bold opacity-70 truncate [@media(max-height:680px)]:hidden">
                 {activeModelLabel}
               </div>
             </div>
@@ -1705,10 +1973,13 @@ export function AgentPane({
               <button
                 type="button"
                 data-testid="agent-scope-card"
-                onClick={() => void setPluginChatScopeMode(plugin.id, 'card')}
+                onClick={() => {
+                  if (pinnedChatScope) void unpinChatScope();
+                  void setPluginChatScopeMode(plugin.id, 'card');
+                }}
                 title={t('agent.scope.cardTitle')}
-                className={`px-2 py-0.5 rounded-md text-[10.5px] font-black inline-flex items-center gap-1 transition-all cursor-pointer touch-manipulation ${
-                  chatScopeMode === 'card'
+                className={`px-2 py-0.5 rounded-md text-[10.5px] font-black inline-flex items-center gap-1 transition-colors cursor-pointer touch-manipulation ${
+                  chatScopeMode === 'card' && !pinnedChatScope
                     ? 'border border-current fill-sky shadow-[1px_1px_0_var(--shadow-ink)]'
                     : 'border border-transparent opacity-70 hover:opacity-100'
                 }`}
@@ -1719,10 +1990,13 @@ export function AgentPane({
               <button
                 type="button"
                 data-testid="agent-scope-plugin"
-                onClick={() => void setPluginChatScopeMode(plugin.id, 'plugin')}
+                onClick={() => {
+                  if (pinnedChatScope) void unpinChatScope();
+                  void setPluginChatScopeMode(plugin.id, 'plugin');
+                }}
                 title={t('agent.scope.pluginTitle')}
-                className={`px-2 py-0.5 rounded-md text-[10.5px] font-black inline-flex items-center gap-1 transition-all cursor-pointer touch-manipulation ${
-                  chatScopeMode === 'plugin'
+                className={`px-2 py-0.5 rounded-md text-[10.5px] font-black inline-flex items-center gap-1 transition-colors cursor-pointer touch-manipulation ${
+                  chatScopeMode === 'plugin' && !pinnedChatScope
                     ? 'border border-current fill-lilac shadow-[1px_1px_0_var(--shadow-ink)]'
                     : 'border border-transparent opacity-70 hover:opacity-100'
                 }`}
@@ -1732,7 +2006,44 @@ export function AgentPane({
               </button>
             </div>
 
-            <span className="text-[10px] font-bold opacity-70 truncate min-w-0">
+            <button
+              type="button"
+              data-testid="agent-pin-scope-toggle"
+              onClick={() => {
+                if (pinnedChatScope) {
+                  void unpinChatScope();
+                } else {
+                  const label =
+                    chatScopeMode === 'plugin'
+                      ? t('agent.scope.pluginGroupLabel')
+                      : activeCard.title;
+                  void pinChatScope({ scopeId: activeScopeId, label });
+                }
+              }}
+              title={
+                pinnedChatScope
+                  ? t('agent.pin.unpinTitle')
+                  : t('agent.pin.pinTitle')
+              }
+              className={`px-2 py-0.5 rounded-lg border-[1.5px] text-[10.5px] font-black inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 touch-manipulation ${
+                pinnedChatScope
+                  ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                  : 'border-current/45 fill-paper hover:bg-[var(--fill-cream)]'
+              }`}
+            >
+              {pinnedChatScope ? (
+                <PinOff className="w-2.5 h-2.5 shrink-0" />
+              ) : (
+                <Pin className="w-2.5 h-2.5 shrink-0" />
+              )}
+              <span>
+                {pinnedChatScope
+                  ? t('agent.pin.unpinBtn')
+                  : t('agent.pin.pinBtn')}
+              </span>
+            </button>
+
+            <span className="text-[10px] font-bold opacity-70 truncate min-w-0 [@media(max-height:680px)]:hidden">
               {chatScopeMode === 'plugin'
                 ? t('agent.scope.pluginHint')
                 : t('agent.scope.cardHint')}
@@ -1741,8 +2052,56 @@ export function AgentPane({
         </div>
       )}
 
+      {/* Slim Pinned Chat Scope Banner (Card <-> Chat Decoupling) */}
+      {pinnedChatScope && (
+        <div
+          data-testid="agent-pinned-banner"
+          className="px-2 py-1 border-b border-current/25 fill-cream flex items-center justify-between gap-1.5 shrink-0 min-w-0 max-w-full"
+        >
+          <span className="inline-flex items-center gap-1 text-[10.5px] font-black min-w-0 truncate">
+            <Pin className="w-3 h-3 shrink-0" />
+            <span className="truncate">
+              {t('agent.pin.bannerText', { label: pinnedScopeLabel })}
+            </span>
+          </span>
+          <button
+            type="button"
+            data-testid="agent-unpin-back-btn"
+            onClick={() => void unpinChatScope()}
+            className="px-1.5 py-0.5 rounded-md border border-current fill-paper hover:bg-[var(--fill-sky)] text-[10px] font-black shrink-0 cursor-pointer"
+          >
+            {t('agent.pin.backToCardBtn')}
+          </button>
+        </div>
+      )}
+
+      {/* Card Origin Chat Provenance Banner (One-Click Open Origin Chat) */}
+      {originChatBannerInfo && (
+        <div
+          data-testid="agent-origin-banner"
+          className="px-2 py-1 border-b border-current/20 fill-lilac flex items-center justify-between gap-1.5 shrink-0 min-w-0 max-w-full"
+        >
+          <span className="inline-flex items-center gap-1 text-[10.5px] font-black min-w-0 truncate">
+            <Sparkles className="w-3 h-3 shrink-0" />
+            <span className="truncate">
+              {t('agent.origin.bannerText', {
+                label: originChatBannerInfo.label,
+              })}
+            </span>
+          </span>
+          <button
+            type="button"
+            data-testid="agent-open-origin-btn"
+            onClick={() => void openCardOriginChat(activeCard)}
+            className="px-1.5 py-0.5 rounded-md border border-current fill-paper hover:bg-[var(--fill-cream)] text-[10px] font-black shrink-0 cursor-pointer"
+          >
+            {t('agent.origin.openBtn')}
+          </button>
+        </div>
+      )}
+
       {/* 3-Mode Compact Teaching Switcher (+ Compact Mobile Session Controls) */}
-      <div className="px-2 py-1.5 border-b-[1.5px] border-current/25 flex items-center gap-1 shrink-0 min-w-0 max-w-full">
+      <div className="px-2 py-1.5 [@media(max-height:680px)]:py-1 border-b-[1.5px] border-current/25 flex items-center gap-1 shrink-0 min-w-0 max-w-full">
         {MODE_OPTIONS.map((opt) => {
           const active = mode === opt.id;
           return (
@@ -1751,7 +2110,7 @@ export function AgentPane({
               type="button"
               onClick={() => setMode(opt.id)}
               title={t(opt.hintKey)}
-              className={`flex-1 min-w-0 min-h-[38px] lg:min-h-0 py-1.5 lg:py-1 px-1.5 lg:px-1 rounded-lg border-[1.5px] text-xs lg:text-[11px] font-black leading-none transition-all cursor-pointer touch-manipulation ${
+              className={`flex-1 min-w-0 min-h-[38px] lg:min-h-0 py-1.5 lg:py-1 px-1.5 lg:px-1 rounded-lg border-[1.5px] text-xs lg:text-[11px] font-black leading-none transition-[background-color,border-color,color,opacity,transform] cursor-pointer touch-manipulation ${
                 active
                   ? `border-current ${opt.activeClass} shadow-[2px_2px_0_var(--shadow-ink)] -translate-y-[1px]`
                   : 'border-current/30 fill-paper opacity-75 hover:opacity-100'
@@ -1849,7 +2208,7 @@ export function AgentPane({
                 type="button"
                 data-testid="history-tab-current"
                 onClick={() => setHistoryTab('current')}
-                className={`px-2 py-1 rounded-lg border text-[10.5px] font-black inline-flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                className={`px-2 py-1 rounded-lg border text-[10.5px] font-black inline-flex items-center justify-center gap-1 transition-colors cursor-pointer ${
                   historyTab === 'current'
                     ? 'border-current fill-sky shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                     : 'border-current/35 fill-paper opacity-75 hover:opacity-100'
@@ -1867,7 +2226,7 @@ export function AgentPane({
                   setHistoryTab('library');
                   void refreshLibraryGroups();
                 }}
-                className={`px-2 py-1 rounded-lg border text-[10.5px] font-black inline-flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                className={`px-2 py-1 rounded-lg border text-[10.5px] font-black inline-flex items-center justify-center gap-1 transition-colors cursor-pointer ${
                   historyTab === 'library'
                     ? 'border-current fill-lilac shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                     : 'border-current/35 fill-paper opacity-75 hover:opacity-100'
@@ -1902,7 +2261,7 @@ export function AgentPane({
                           }
                         }}
                         title={t('agent.session.resumeTitle')}
-                        className={`rounded-xl border-[1.5px] p-2 transition-all cursor-pointer space-y-1 min-w-0 ${
+                        className={`rounded-xl border-[1.5px] p-2 transition-colors cursor-pointer space-y-1 min-w-0 ${
                           sess.active
                             ? 'border-current fill-mint shadow-[2px_2px_0_var(--shadow-ink)]'
                             : 'border-current/60 bg-[var(--bg-muted)] hover:bg-[var(--fill-cream)]'
@@ -2004,16 +2363,24 @@ export function AgentPane({
                                 role="button"
                                 tabIndex={0}
                                 onClick={() =>
-                                  void handleJumpToGroupSession(group, sess)
+                                  void handleSelectGroupSession(
+                                    group,
+                                    sess,
+                                    resolvedGroupLabel
+                                  )
                                 }
                                 onKeyDown={(e) => {
                                   if (e.key === 'Enter' || e.key === ' ') {
                                     e.preventDefault();
-                                    void handleJumpToGroupSession(group, sess);
+                                    void handleSelectGroupSession(
+                                      group,
+                                      sess,
+                                      resolvedGroupLabel
+                                    );
                                   }
                                 }}
-                                title={t('agent.session.jumpTitle')}
-                                className={`rounded-xl border-[1.5px] p-2 transition-all cursor-pointer space-y-1 min-w-0 ${
+                                title={t('agent.session.viewChatTitle')}
+                                className={`rounded-xl border-[1.5px] p-2 transition-colors cursor-pointer space-y-1 min-w-0 ${
                                   isCurrentActive
                                     ? 'border-current fill-mint shadow-[2px_2px_0_var(--shadow-ink)]'
                                     : 'border-current/60 bg-[var(--bg-muted)] hover:bg-[var(--fill-cream)]'
@@ -2032,6 +2399,23 @@ export function AgentPane({
                                   </div>
 
                                   <div className="flex items-center gap-1 shrink-0">
+                                    {group.scopeKind === 'card' &&
+                                      group.cardId &&
+                                      group.cardId !== activeCard.id && (
+                                        <button
+                                          type="button"
+                                          disabled={busy || isStreamingHere}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            void handleJumpToGroupCard(group, sess);
+                                          }}
+                                          title={t('agent.session.openCardBtnTitle')}
+                                          aria-label={t('agent.session.openCardBtnTitle')}
+                                          className="p-0.5 rounded border border-current/55 fill-paper hover:bg-[var(--fill-cream)] cursor-pointer disabled:opacity-45 shrink-0"
+                                        >
+                                          <BookOpen className="w-3 h-3" />
+                                        </button>
+                                      )}
                                     <button
                                       type="button"
                                       data-testid="history-quote-btn"
@@ -2102,12 +2486,12 @@ export function AgentPane({
         )}
 
       {/* Strict Source Grounding Strip */}
-      <div className="px-2 py-1 border-b border-current/20 fill-paper flex flex-wrap items-center justify-between gap-1.5 shrink-0 min-w-0 max-w-full">
+      <div className="px-2 py-1 [@media(max-height:680px)]:py-0.5 border-b border-current/20 fill-paper flex flex-wrap items-center justify-between gap-1.5 shrink-0 min-w-0 max-w-full">
         <button
           type="button"
           onClick={() => setStrictGrounding((v) => !v)}
           title={t('agent.strictGroundingTitle')}
-          className={`px-2 py-0.5 rounded-full border-[1.5px] text-[10.5px] font-black inline-flex items-center gap-1 transition-all cursor-pointer ${
+          className={`px-2 py-0.5 rounded-full border-[1.5px] text-[10.5px] font-black inline-flex items-center gap-1 transition-colors cursor-pointer ${
             strictGrounding
               ? 'border-current fill-mint shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
               : 'border-current/40 fill-paper opacity-80 hover:opacity-100'
@@ -2302,7 +2686,7 @@ export function AgentPane({
                                     handleSend(submitValue);
                                   }
                                 }}
-                                className={`w-full min-w-0 text-left px-2.5 py-1.5 rounded-lg border-[1.5px] transition-all whitespace-normal break-words touch-manipulation ${
+                                className={`w-full min-w-0 text-left px-2.5 py-1.5 rounded-lg border-[1.5px] transition-[background-color,border-color,color,opacity,transform] whitespace-normal break-words touch-manipulation ${
                                   isChosen
                                     ? 'border-current fill-mint font-black opacity-95'
                                     : choiceDisabled
@@ -2746,8 +3130,42 @@ export function AgentPane({
         {/* End of Feed */}
       </div>
 
-      {/* Skill & Context Composer Dock (with Floating / Skills & @ Mentions Palettes) */}
-      <div className="p-2 border-t-2 border-current bg-[var(--bg-muted)] shrink-0 relative">
+      {/* Skill & Context Composer Dock (Multi-Input Paste/Drop/Attach + Floating / & @ Palettes) */}
+      <div
+        onDragEnter={handleComposerDragEnter}
+        onDragOver={handleComposerDragOver}
+        onDragLeave={handleComposerDragLeave}
+        onDrop={handleComposerDrop}
+        className="p-2 [@media(max-height:680px)]:p-1.5 border-t-2 border-current bg-[var(--bg-muted)] shrink-0 relative"
+      >
+        {/* Hidden Multi-File Input (Images + PDFs + Docs + Code + Data Files) */}
+        <input
+          ref={composerFileInputRef}
+          type="file"
+          multiple
+          onChange={(e) => {
+            const picked = Array.from(e.target.files ?? []);
+            e.target.value = '';
+            if (picked.length > 0) {
+              void handleComposerFiles(picked);
+            }
+          }}
+          className="hidden"
+        />
+
+        {/* OS File Drag-and-Drop Overlay */}
+        {isComposerFileDragOver && (
+          <div
+            style={{
+              backgroundColor:
+                'color-mix(in srgb, var(--fill-sky) 88%, transparent)',
+            }}
+            className="pointer-events-none absolute inset-1 z-40 rounded-xl border-2 border-dashed border-current flex items-center justify-center gap-1.5 text-xs font-black shadow-[2px_2px_0_var(--shadow-ink)]"
+          >
+            <Paperclip className="w-4 h-4 shrink-0" />
+            <span>{t('agent.attach.dropOverlay')}</span>
+          </div>
+        )}
         {/* Floating Slash Skills Palette */}
         {activePaletteKind === 'slash' && (
           <div className="absolute left-2 right-2 bottom-full mb-1.5 z-30 ink-box fill-paper overflow-hidden shadow-[4px_4px_0_var(--shadow-ink)]">
@@ -3025,7 +3443,7 @@ export function AgentPane({
 
         {/* Active Context Chips Bar (Skill + @Card + @Refs + @Stickies) */}
         {hasContextChips && (
-          <div className="flex flex-wrap items-center gap-1 mb-1.5">
+          <div className="flex flex-wrap items-center gap-1 mb-1.5 max-h-16 overflow-y-auto ink-scroll">
             {activeSkill && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border-[1.5px] border-current fill-lilac text-[10.5px] font-black max-w-full">
                 <span className="font-mono">{activeSkill.command}</span>
@@ -3106,7 +3524,7 @@ export function AgentPane({
 
         {/* Signature Sketch Bottom "agent" Dock */}
         <div className="rounded-xl border-2 border-current fill-paper shadow-[2px_2px_0_var(--shadow-ink)] overflow-hidden">
-          <div className="px-2 py-0.5 border-b border-current/25 flex items-center justify-between gap-1 bg-black/[0.03]">
+          <div className="px-2 py-0.5 border-b border-current/25 flex items-center justify-between gap-1 bg-black/[0.03] [@media(max-height:680px)]:hidden">
             <span className="font-mono text-[10px] font-black tracking-wider uppercase">
               agent
             </span>
@@ -3117,7 +3535,7 @@ export function AgentPane({
             </span>
           </div>
 
-          <div className="p-2 lg:p-1.5">
+          <div className="p-2 lg:p-1.5 [@media(max-height:680px)]:p-1">
             <textarea
               ref={textareaRef}
               value={input}
@@ -3134,6 +3552,7 @@ export function AgentPane({
                 setCaretPos(e.currentTarget.selectionStart ?? input.length)
               }
               onKeyDown={handleTextareaKeyDown}
+              onPaste={handleComposerPaste}
               rows={2}
               placeholder={
                 isStreamingHere
@@ -3142,13 +3561,29 @@ export function AgentPane({
                     ? t('agent.placeholderSkill', { name: activeSkill.name })
                     : t('agent.placeholderDefault')
               }
-              className="w-full min-w-0 bg-transparent text-[15px] sm:text-sm lg:text-xs font-bold leading-relaxed lg:leading-snug resize-none focus:outline-none max-h-32 lg:max-h-28"
+              className="w-full min-w-0 bg-transparent text-[15px] sm:text-sm lg:text-xs font-bold leading-relaxed lg:leading-snug resize-none focus:outline-none max-h-32 lg:max-h-28 [@media(max-height:680px)]:max-h-16"
             />
           </div>
 
           {/* Composer Footer: / Skills, @ Mentions & Reasoning Effort Cycle Pill + Stop / Steer / Send */}
           <div className="px-1.5 pb-1.5 pt-0.5 flex flex-wrap items-center justify-between gap-1.5 lg:gap-1 min-w-0">
             <div className="flex flex-wrap items-center gap-1 min-w-0">
+              <button
+                type="button"
+                data-testid="agent-attach-file-btn"
+                disabled={uploadingComposerFile}
+                onClick={() => composerFileInputRef.current?.click()}
+                title={t('agent.attach.btnTitle')}
+                aria-label={t('agent.attach.btnAria')}
+                className="min-h-[38px] lg:min-h-0 px-2 lg:px-1.5 py-1.5 lg:py-1 rounded-lg border-[1.5px] border-current fill-paper hover:bg-[var(--fill-mint)] text-xs lg:text-[11px] font-black inline-flex items-center gap-0.5 cursor-pointer touch-manipulation disabled:opacity-50"
+              >
+                {uploadingComposerFile ? (
+                  <Loader2 className="w-3.5 h-3.5 lg:w-3 lg:h-3 animate-spin" />
+                ) : (
+                  <Paperclip className="w-3.5 h-3.5 lg:w-3 lg:h-3" />
+                )}
+                <span className="hidden sm:inline">{t('agent.attach.btnLabel')}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -3323,7 +3758,7 @@ export function AgentPane({
                       setVoiceMenuOpen(false);
                       textareaRef.current?.focus();
                     }}
-                    className={`w-full min-w-0 text-left px-2 py-1.5 rounded-lg border-[1.5px] transition-all cursor-pointer flex items-start justify-between gap-1.5 ${
+                    className={`w-full min-w-0 text-left px-2 py-1.5 rounded-lg border-[1.5px] transition-colors cursor-pointer flex items-start justify-between gap-1.5 ${
                       active
                         ? `border-current ${opt.fill} shadow-[1.5px_1.5px_0_var(--shadow-ink)]`
                         : 'border-transparent hover:border-current/45 hover:bg-[var(--bg-muted)]'

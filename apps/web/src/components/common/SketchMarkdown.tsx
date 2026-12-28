@@ -1,7 +1,10 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import 'katex/dist/katex.min.css';
 import { Check, Copy } from 'lucide-react';
 import type { AppLocale } from '@learning-os/shared';
 import { tOs, useOsI18n } from '../../lib/i18n';
@@ -14,6 +17,329 @@ export interface SketchMarkdownProps {
 
 const CITATION_RE = /\[(\d{1,2})\s*[:：]\s*([^\]]{1,90})\]/g;
 const HIGHLIGHT_MARKER_RE = /(?<![=!])==(?!=)/g;
+const REMARK_PLUGINS = [remarkGfm, remarkMath];
+const REHYPE_PLUGINS = [[rehypeKatex, { strict: false, throwOnError: false }]] as const;
+
+const KATEX_CLASS_RE = /\b(?:katex(?:-[\w-]+)?|math-inline|math-display)\b/;
+const PROTECTED_MATH_TAGS = new Set([
+  'math',
+  'semantics',
+  'mrow',
+  'mi',
+  'mn',
+  'mo',
+  'msup',
+  'msub',
+  'msubsup',
+  'mfrac',
+  'msqrt',
+  'mroot',
+  'mtable',
+  'mtr',
+  'mtd',
+  'mtext',
+  'mspace',
+  'mover',
+  'munder',
+  'munderover',
+  'mstyle',
+  'mpadded',
+  'mphantom',
+  'mfenced',
+  'menclose',
+  'mglyph',
+  'mlabeledtr',
+  'mmultiscripts',
+  'mprescripts',
+  'none',
+  'annotation',
+  'annotation-xml',
+  'svg',
+  'path',
+]);
+
+function hasEvenPrecedingBackslashes(src: string, index: number): boolean {
+  let count = 0;
+  let p = index - 1;
+  while (p >= 0 && src[p] === '\\') {
+    count += 1;
+    p -= 1;
+  }
+  return count % 2 === 0;
+}
+
+function trimMathInner(raw: string): string {
+  const leadTrimmed = raw.replace(/^\s+/, '');
+  // Preserve backslash-escaped trailing space (e.g. `\ `)
+  return leadTrimmed.replace(/(?<!\\)\s+$/, '');
+}
+
+function getLinePrefixAt(src: string, index: number): {
+  lineStart: number;
+  beforeOnLine: string;
+  blockquotePrefix: string;
+  inTableRow: boolean;
+} {
+  const lastNl = src.lastIndexOf('\n', Math.max(0, index - 1));
+  const lineStart = lastNl === -1 ? 0 : lastNl + 1;
+  const beforeOnLine = src.slice(lineStart, index);
+  const bqMatch = /^([ \t]*(?:>[ \t]*)+)/.exec(beforeOnLine);
+  const blockquotePrefix = bqMatch ? bqMatch[1] : '';
+  const inTableRow = beforeOnLine.includes('|');
+  return { lineStart, beforeOnLine, blockquotePrefix, inTableRow };
+}
+
+function normalizeMathSegment(segment: string): string {
+  // First promote standalone single-line `$$...$$` display equations (outside code spans)
+  // to multiline `$$\n...\n$$` so remark-math renders centered `.katex-display` blocks.
+  let out = '';
+  let i = 0;
+  const n = segment.length;
+
+  while (i < n) {
+    const ch = segment[i];
+
+    // 1. Preserve inline code spans (`...`, ``...``, etc.) verbatim
+    if (ch === '`') {
+      let tickCount = 1;
+      while (i + tickCount < n && segment[i + tickCount] === '`') {
+        tickCount += 1;
+      }
+      const fence = '`'.repeat(tickCount);
+      let closeIdx = segment.indexOf(fence, i + tickCount);
+      while (
+        closeIdx !== -1 &&
+        ((closeIdx > 0 && segment[closeIdx - 1] === '`') ||
+          segment[closeIdx + tickCount] === '`')
+      ) {
+        closeIdx = segment.indexOf(fence, closeIdx + 1);
+      }
+      if (closeIdx !== -1) {
+        out += segment.slice(i, closeIdx + tickCount);
+        i = closeIdx + tickCount;
+        continue;
+      }
+      out += fence;
+      i += tickCount;
+      continue;
+    }
+
+    // 2. Display math \[ ... \] -> $$\n...\n$$ (or inline $$...$$ inside table rows)
+    if (ch === '\\' && segment[i + 1] === '[' && hasEvenPrecedingBackslashes(segment, i)) {
+      let endIdx = -1;
+      let search = i + 2;
+      while (search < n - 1) {
+        const idx = segment.indexOf('\\]', search);
+        if (idx === -1) break;
+        if (hasEvenPrecedingBackslashes(segment, idx)) {
+          endIdx = idx;
+          break;
+        }
+        search = idx + 2;
+      }
+      if (endIdx !== -1) {
+        const inner = segment.slice(i + 2, endIdx);
+        const trimmed = trimMathInner(inner);
+        if (trimmed.length > 0) {
+          const { beforeOnLine, blockquotePrefix, inTableRow } = getLinePrefixAt(segment, i);
+          if (inTableRow) {
+            const singleLine = trimmed.replace(/\s*\n\s*/g, ' ');
+            out += `$$${singleLine}$$`;
+          } else {
+            const prefix = blockquotePrefix;
+            const formattedInner = prefix
+              ? trimmed
+                  .split('\n')
+                  .map((line) => {
+                    const stripped = line.replace(/^[ \t]*(?:>[ \t]*)*/, '');
+                    return `${prefix}${stripped}`;
+                  })
+                  .join('\n')
+              : trimmed;
+            const needLeadingNewline =
+              beforeOnLine.trim().length > 0 && beforeOnLine !== prefix;
+            const afterChar = segment[endIdx + 2];
+            const needTrailingNewline = afterChar !== undefined && afterChar !== '\n';
+            out += `${needLeadingNewline ? `\n${prefix}` : ''}$$\n${formattedInner}\n${prefix}$$${
+              needTrailingNewline ? `\n${prefix}` : ''
+            }`;
+          }
+          i = endIdx + 2;
+          continue;
+        }
+      }
+    }
+
+    // 3. Inline math \( ... \) -> $...$ (within same paragraph)
+    if (ch === '\\' && segment[i + 1] === '(' && hasEvenPrecedingBackslashes(segment, i)) {
+      let endIdx = -1;
+      let search = i + 2;
+      const paraBreak = segment.indexOf('\n\n', i + 2);
+      const limit = paraBreak === -1 ? n : paraBreak;
+      while (search < limit - 1) {
+        const idx = segment.indexOf('\\)', search);
+        if (idx === -1 || idx >= limit) break;
+        if (hasEvenPrecedingBackslashes(segment, idx)) {
+          endIdx = idx;
+          break;
+        }
+        search = idx + 2;
+      }
+      if (endIdx !== -1) {
+        const trimmed = trimMathInner(segment.slice(i + 2, endIdx));
+        if (trimmed.length > 0) {
+          out += `$${trimmed}$`;
+          i = endIdx + 2;
+          continue;
+        }
+      }
+    }
+
+    // 4. Existing $$ ... $$ display/double-dollar math
+    if (ch === '$' && segment[i + 1] === '$' && hasEvenPrecedingBackslashes(segment, i)) {
+      let endIdx = -1;
+      let search = i + 2;
+      while (search < n - 1) {
+        const idx = segment.indexOf('$$', search);
+        if (idx === -1) break;
+        if (hasEvenPrecedingBackslashes(segment, idx)) {
+          endIdx = idx;
+          break;
+        }
+        search = idx + 2;
+      }
+      if (endIdx !== -1) {
+        const rawBlock = segment.slice(i, endIdx + 2);
+        const inner = segment.slice(i + 2, endIdx);
+        const { beforeOnLine, blockquotePrefix, inTableRow } = getLinePrefixAt(segment, i);
+        const nextNl = segment.indexOf('\n', endIdx + 2);
+        const afterOnLine = segment.slice(endIdx + 2, nextNl === -1 ? n : nextNl);
+        const isStandaloneSingleLine =
+          !inner.includes('\n') &&
+          !inTableRow &&
+          inner.trim().length > 0 &&
+          beforeOnLine.replace(/^[ \t]*(?:>[ \t]*)*$/, '') === '' &&
+          afterOnLine.trim() === '';
+        if (isStandaloneSingleLine) {
+          out += `$$\n${blockquotePrefix}${trimMathInner(inner)}\n${blockquotePrefix}$$`;
+        } else {
+          out += rawBlock;
+        }
+        i = endIdx + 2;
+        continue;
+      }
+    }
+
+    // 5. Existing single-$ inline math vs literal currency prices ($5 and $10)
+    if (ch === '$' && segment[i + 1] !== '$' && hasEvenPrecedingBackslashes(segment, i)) {
+      const nextChar = segment[i + 1] ?? '';
+      const paraBreak = segment.indexOf('\n\n', i + 1);
+      const limit = paraBreak === -1 ? n : paraBreak;
+
+      // Find next unescaped single-$ within the same paragraph (stopping before code backticks)
+      let closeIdx = -1;
+      let p = i + 1;
+      while (p < limit) {
+        if (segment[p] === '`') break;
+        if (segment[p] === '$' && hasEvenPrecedingBackslashes(segment, p)) {
+          if (segment[p + 1] === '$') {
+            break;
+          }
+          closeIdx = p;
+          break;
+        }
+        p += 1;
+      }
+
+      if (/[0-9]/.test(nextChar)) {
+        // Currency guard: a closing $ preceded by whitespace or followed by a digit (e.g. "$5 and $10", "$5-$10")
+        // is a currency price, not an inline math delimiter.
+        const prevOfClose = closeIdx > i + 1 ? segment[closeIdx - 1] : '';
+        const afterClose = closeIdx !== -1 ? (segment[closeIdx + 1] ?? '') : '';
+        const looksLikeCurrency =
+          closeIdx === -1 ||
+          /\s/.test(prevOfClose) ||
+          /[0-9]/.test(afterClose);
+        if (looksLikeCurrency) {
+          out += '\\$';
+          i += 1;
+          continue;
+        }
+      }
+
+      if (closeIdx !== -1) {
+        out += segment.slice(i, closeIdx + 1);
+        i = closeIdx + 1;
+        continue;
+      }
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+/**
+ * Normalizes standard LaTeX delimiters (`\[...\]` -> `$$...$$`, `\(...\)` -> `$...$`)
+ * and promotes standalone single-line `$$...$$` to display math while leaving fenced
+ * code blocks, inline code spans, and literal `$` prices completely untouched.
+ */
+export function normalizeLatexMath(markdown: string): string {
+  if (!markdown) return markdown;
+  if (
+    !markdown.includes('\\(') &&
+    !markdown.includes('\\[') &&
+    !markdown.includes('$')
+  ) {
+    return markdown;
+  }
+
+  const lines = markdown.split('\n');
+  const outParts: string[] = [];
+  let textBuf: string[] = [];
+  let activeFence: { char: '`' | '~'; len: number } | null = null;
+
+  const flushTextBuf = () => {
+    if (textBuf.length === 0) return;
+    outParts.push(normalizeMathSegment(textBuf.join('\n')));
+    textBuf = [];
+  };
+
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx];
+    const fenceMatch = /^[ ]{0,3}(?:>[ ]*)*(`{3,}|~{3,})(.*)$/.exec(line);
+
+    if (!activeFence) {
+      if (fenceMatch) {
+        const marker = fenceMatch[1];
+        const info = fenceMatch[2] ?? '';
+        // Backtick info strings cannot contain backticks in CommonMark
+        if (marker[0] === '~' || !info.includes('`')) {
+          flushTextBuf();
+          activeFence = { char: marker[0] as '`' | '~', len: marker.length };
+          outParts.push(line);
+          continue;
+        }
+      }
+      textBuf.push(line);
+    } else {
+      outParts.push(line);
+      const closeMatch = /^[ ]{0,3}(?:>[ ]*)*(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (
+        closeMatch &&
+        closeMatch[1][0] === activeFence.char &&
+        closeMatch[1].length >= activeFence.len
+      ) {
+        activeFence = null;
+      }
+    }
+  }
+
+  flushTextBuf();
+  return outParts.join('\n');
+}
 
 function extractPlainText(node: React.ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') return String(node);
@@ -132,12 +458,26 @@ type InlineToken =
   | { kind: 'node'; node: React.ReactNode };
 
 function isProtectedCodeElement(node: React.ReactElement): boolean {
-  return (
+  if (
     node.type === 'code' ||
     node.type === 'pre' ||
     node.type === InlineCode ||
     node.type === SketchCodeBlock
-  );
+  ) {
+    return true;
+  }
+  if (typeof node.type === 'string' && PROTECTED_MATH_TAGS.has(node.type.toLowerCase())) {
+    return true;
+  }
+  const props = node.props as { className?: unknown } | null | undefined;
+  const cls = props?.className;
+  if (typeof cls === 'string' && KATEX_CLASS_RE.test(cls)) {
+    return true;
+  }
+  if (Array.isArray(cls) && cls.some((c) => typeof c === 'string' && KATEX_CLASS_RE.test(c))) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -383,11 +723,16 @@ export function SketchMarkdown({
   const components = compact
     ? COMPONENTS_CACHE[locale].compact
     : COMPONENTS_CACHE[locale].normal;
+  const normalizedContent = useMemo(() => normalizeLatexMath(content), [content]);
 
   return (
     <div className={`min-w-0 space-y-1.5 break-words ${className}`}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-        {content}
+      <ReactMarkdown
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS as unknown as React.ComponentProps<typeof ReactMarkdown>['rehypePlugins']}
+        components={components}
+      >
+        {normalizedContent}
       </ReactMarkdown>
     </div>
   );

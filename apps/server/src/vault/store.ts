@@ -3,48 +3,58 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createEmptyCard, fsrs, Rating, State, type Card, type Grade } from 'ts-fsrs';
-import type {
-  AccentToken,
-  AppLocale,
-  AppSettings,
-  CardHighlight,
-  CardRevision,
-  ChatChoiceOption,
-  ChatChoicePrompt,
-  ChatMessage,
-  ChatSessionRecord,
-  ChatSessionSummary,
-  CustomToolDefinition,
-  DesktopCloseBehavior,
-  DiagnosticErrorEntry,
-  FSRSCardState,
-  HighlightStyle,
-  InkAnnotationDoc,
-  InkStroke,
-  KnowledgeCard,
-  KnowledgePluginManifest,
-  KnowledgePluginWithCards,
-  LearnerMemoryDoc,
-  McpServerConfig,
-  ModelEndpointConfig,
-  PluginChatSessionGroup,
-  PluginChatSessionsResponse,
-  PluginIconKind,
-  ProviderKind,
-  PublicMcpServerConfig,
-  PublicSettings,
-  RemoteAccessConfig,
-  StickyNote,
-  StudyPlanItem,
-  SyncChangesResponse,
-  SyncEntityKind,
-  SyncPushRequest,
-  SyncPushResponse,
-  SyncSnapshotResponse,
-  SyncTombstone,
-  TranscriptionConfig,
-  UIPreferences,
+import {
+  MAX_ANNOTATION_STROKES,
+  OPENCODE_DEFAULT_BASE_URL,
+  createInitialFsrsState,
+  isIncomingNewerOrEqual,
+  isTombstoneStrictlyNewer,
+  mergeAnnotationDocs,
+  scheduleFsrsReview,
+  type AccentToken,
+  type AppLocale,
+  type AppSettings,
+  type CardHighlight,
+  type CardOriginChat,
+  type CardRevision,
+  type ChatChoiceOption,
+  type ChatChoicePrompt,
+  type ChatMessage,
+  type ChatSessionRecord,
+  type ChatSessionSummary,
+  type CustomToolDefinition,
+  type DesktopCloseBehavior,
+  type DiagnosticErrorEntry,
+  type HighlightStyle,
+  type InkAnnotationDoc,
+  type InkStroke,
+  type KnowledgeCard,
+  type KnowledgePluginManifest,
+  type KnowledgePluginWithCards,
+  type LearnerMemoryDoc,
+  type McpServerConfig,
+  type ModelEndpointConfig,
+  type PluginChatSessionGroup,
+  type PluginChatSessionsResponse,
+  type PluginIconKind,
+  type ProviderKind,
+  type PublicMcpServerConfig,
+  type PublicSettings,
+  type RemoteAccessConfig,
+  type StickyNote,
+  type StudyPlanItem,
+  type SyncCatalogPluginItem,
+  type SyncCatalogResponse,
+  type SyncChangesResponse,
+  type SyncEntityKind,
+  type SyncFilterOptions,
+  type SyncPushRequest,
+  type SyncPushResponse,
+  type SyncSnapshotResponse,
+  type SyncTombstone,
+  type TranscriptionConfig,
+  type UIPreferences,
+  type VideoHighlightNote,
 } from '@learning-os/shared';
 import { createStarterSeed } from '../data/seed.js';
 
@@ -195,20 +205,34 @@ const STARTER_PLUGIN_ORDER: Record<string, number> = {
 };
 
 const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,119}$/;
+const SAFE_FRAME_ASSET_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/;
 const SAFE_TARGET_KEY_RE = /^[a-zA-Z0-9._:-]{1,160}$/;
 const SAFE_TOOL_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_-]{1,63}$/;
-const MAX_ANNOTATION_STROKES = 2000;
 const SAFE_EXT_RE = /^\.[a-z0-9]{1,12}$/;
 const CLEAR_KEY_SENTINEL = '__CLEAR__';
-const OPENCODE_DEFAULT_BASE_URL = 'https://opencode.ai/zen/go/v1';
+
+const FRAME_DATA_URL_RE = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i;
+const FRAME_EXT_BY_MIME: Record<string, { ext: '.jpg' | '.png' | '.webp'; mimeType: string }> = {
+  'image/jpeg': { ext: '.jpg', mimeType: 'image/jpeg' },
+  'image/jpg': { ext: '.jpg', mimeType: 'image/jpeg' },
+  'image/png': { ext: '.png', mimeType: 'image/png' },
+  'image/webp': { ext: '.webp', mimeType: 'image/webp' },
+};
+const FRAME_CANDIDATE_EXTS: Array<{ ext: '.jpg' | '.png' | '.webp'; mimeType: string }> = [
+  { ext: '.jpg', mimeType: 'image/jpeg' },
+  { ext: '.png', mimeType: 'image/png' },
+  { ext: '.webp', mimeType: 'image/webp' },
+];
 
 const SUPPORTED_LINKED_EXTS = new Set([
   '.pdf',
   '.epub',
   '.docx',
+  '.pptx',
   '.xlsx',
   '.xls',
   '.csv',
+  '.tsv',
   '.html',
   '.htm',
   '.md',
@@ -216,6 +240,37 @@ const SUPPORTED_LINKED_EXTS = new Set([
   '.srt',
   '.vtt',
   '.json',
+  '.ipynb',
+  '.tex',
+  '.bib',
+  '.yaml',
+  '.yml',
+  '.toml',
+  '.xml',
+  '.sql',
+  '.log',
+  '.parquet',
+  '.h5',
+  '.npz',
+  '.mat',
+  '.c',
+  '.h',
+  '.cpp',
+  '.hpp',
+  '.rs',
+  '.go',
+  '.java',
+  '.py',
+  '.ts',
+  '.tsx',
+  '.js',
+  '.jsx',
+  '.css',
+  '.r',
+  '.m',
+  '.sh',
+  '.ps1',
+  '.svg',
   '.png',
   '.jpg',
   '.jpeg',
@@ -365,25 +420,72 @@ function syncEntityKey(kind: SyncEntityKind, id: string, pluginId?: string): str
   return `${kind}:${id}`;
 }
 
-function parseIsoMs(iso?: string): number {
-  if (!iso || typeof iso !== 'string') return Number.NaN;
-  return Date.parse(iso);
+function normalizeOriginChat(raw: unknown): CardOriginChat | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as { scopeId?: unknown; sessionId?: unknown; label?: unknown };
+  const scopeId = typeof obj.scopeId === 'string' ? obj.scopeId.trim() : '';
+  if (!scopeId || scopeId.length > 160) return undefined;
+  const sessionId =
+    typeof obj.sessionId === 'string' && obj.sessionId.trim()
+      ? obj.sessionId.trim().slice(0, 160)
+      : undefined;
+  const label =
+    typeof obj.label === 'string' && obj.label.trim()
+      ? obj.label.trim().slice(0, 120)
+      : undefined;
+  return {
+    scopeId,
+    ...(sessionId ? { sessionId } : {}),
+    ...(label ? { label } : {}),
+  };
 }
 
-function isIncomingNewerOrEqual(incomingIso?: string, existingIso?: string): boolean {
-  const existMs = parseIsoMs(existingIso);
-  if (!Number.isFinite(existMs)) return true;
-  const incMs = parseIsoMs(incomingIso);
-  if (!Number.isFinite(incMs)) return false;
-  return incMs >= existMs;
+function stripVideoFramesFromCard(card: KnowledgeCard): KnowledgeCard {
+  const notes = card.videoMeta?.notes;
+  if (!notes || notes.length === 0) return card;
+  const hasInlineFrame = notes.some((n) => n && n.frameDataUrl !== undefined);
+  if (!hasInlineFrame) return card;
+  return {
+    ...card,
+    videoMeta: {
+      ...card.videoMeta!,
+      notes: notes.map((note) => {
+        if (note.frameDataUrl === undefined) return note;
+        const { frameDataUrl: _dropped, ...rest } = note;
+        return rest;
+      }),
+    },
+  };
 }
 
-function isTombstoneStrictlyNewer(tombstoneDeletedAt?: string, incomingIso?: string): boolean {
-  const tombMs = parseIsoMs(tombstoneDeletedAt);
-  if (!Number.isFinite(tombMs)) return false;
-  const incMs = parseIsoMs(incomingIso);
-  if (!Number.isFinite(incMs)) return true;
-  return tombMs > incMs;
+function normalizeSelectedPluginIds(pluginIds?: string[]): Set<string> | null {
+  if (!Array.isArray(pluginIds)) return null;
+  const nonEmpty = pluginIds
+    .filter((id): id is string => typeof id === 'string')
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0);
+  if (nonEmpty.length === 0) return null;
+  return new Set(nonEmpty.filter((id) => SAFE_ID_RE.test(id)));
+}
+
+function writeBufferFileAtomic(filePath: string, payload: Buffer): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(
+    dir,
+    `.${path.basename(filePath)}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`,
+  );
+  try {
+    fs.writeFileSync(tmpPath, payload);
+    fs.renameSync(tmpPath, filePath);
+  } catch {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // Ignore cleanup error.
+    }
+    fs.writeFileSync(filePath, payload);
+  }
 }
 
 const DEFAULT_UI_PREFERENCES: UIPreferences = {
@@ -520,15 +622,6 @@ function isRealPathInsideDir(targetPath: string, baseDir: string): boolean {
   }
 }
 
-const fsrsScheduler = fsrs();
-
-const RATING_MAP: Record<1 | 2 | 3 | 4, Grade> = {
-  1: Rating.Again,
-  2: Rating.Hard,
-  3: Rating.Good,
-  4: Rating.Easy,
-};
-
 function defaultVaultDir(): string {
   const envDir =
     process.env.LEARNING_OS_VAULT_DIR?.trim() || process.env.VAULT_DIR?.trim();
@@ -580,58 +673,6 @@ function generateId(prefix: string): string {
   const ts = Date.now().toString(36);
   const rand = crypto.randomBytes(3).toString('hex');
   return `${prefix}-${ts}-${rand}`;
-}
-
-function createInitialFsrsState(now = new Date()): FSRSCardState {
-  const empty = createEmptyCard(now);
-  return {
-    due: empty.due.toISOString(),
-    stability: empty.stability,
-    difficulty: empty.difficulty,
-    elapsedDays: empty.elapsed_days,
-    scheduledDays: empty.scheduled_days,
-    reps: empty.reps,
-    lapses: empty.lapses,
-    state: Number(empty.state),
-  };
-}
-
-function toFsrsLibCard(state: FSRSCardState): Card {
-  const dueDate = state.due ? new Date(state.due) : new Date();
-  const base = createEmptyCard(Number.isNaN(dueDate.getTime()) ? new Date() : dueDate);
-  return {
-    ...base,
-    due: base.due,
-    stability: Number.isFinite(state.stability) ? state.stability : base.stability,
-    difficulty: Number.isFinite(state.difficulty) ? state.difficulty : base.difficulty,
-    elapsed_days: Number.isFinite(state.elapsedDays) ? state.elapsedDays : base.elapsed_days,
-    scheduled_days: Number.isFinite(state.scheduledDays) ? state.scheduledDays : base.scheduled_days,
-    reps: Number.isFinite(state.reps) ? state.reps : base.reps,
-    lapses: Number.isFinite(state.lapses) ? state.lapses : base.lapses,
-    state: (Number.isFinite(state.state) ? state.state : State.New) as State,
-    last_review: state.lastReview ? new Date(state.lastReview) : undefined,
-  };
-}
-
-function fromFsrsLibCard(card: Card): FSRSCardState {
-  const dueIso = card.due instanceof Date ? card.due.toISOString() : new Date(card.due).toISOString();
-  const result: FSRSCardState = {
-    due: dueIso,
-    stability: card.stability,
-    difficulty: card.difficulty,
-    elapsedDays: card.elapsed_days,
-    scheduledDays: card.scheduled_days,
-    reps: card.reps,
-    lapses: card.lapses,
-    state: Number(card.state),
-  };
-  if (card.last_review) {
-    result.lastReview =
-      card.last_review instanceof Date
-        ? card.last_review.toISOString()
-        : new Date(card.last_review).toISOString();
-  }
-  return result;
 }
 
 function extractSearchableText(card: KnowledgeCard): string {
@@ -743,6 +784,7 @@ export class VaultStore {
   private readonly revisionsDir: string;
   private readonly annotationsDir: string;
   private readonly referencesDir: string;
+  private readonly mediaFramesDir: string;
   private readonly toolsDir: string;
   private readonly plansFile: string;
   private readonly stickiesFile: string;
@@ -774,6 +816,7 @@ export class VaultStore {
     this.revisionsDir = path.join(this.vaultDir, 'revisions');
     this.annotationsDir = path.join(this.vaultDir, 'annotations');
     this.referencesDir = path.join(this.vaultDir, 'references');
+    this.mediaFramesDir = path.join(this.vaultDir, 'media', 'frames');
     this.toolsDir = path.join(this.vaultDir, 'tools');
     this.plansFile = path.join(this.vaultDir, 'plans.json');
     this.stickiesFile = path.join(this.vaultDir, 'stickies.json');
@@ -848,6 +891,10 @@ export class VaultStore {
 
   private indexCard(card: KnowledgeCard): void {
     if (!this.db) return;
+    if (card.deletedAt) {
+      this.removeCardFromIndex(card.id);
+      return;
+    }
     const searchableContent = extractSearchableText(card);
     try {
       this.db
@@ -1051,37 +1098,7 @@ export class VaultStore {
 
   // -------------------- Plugins --------------------
 
-  listPlugins(): KnowledgePluginWithCards[] {
-    if (!fs.existsSync(this.pluginsDir)) return [];
-    const entries = fs.readdirSync(this.pluginsDir, { withFileTypes: true });
-    const plugins: KnowledgePluginWithCards[] = [];
-
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      if (!SAFE_ID_RE.test(entry.name)) continue;
-      const plugin = this.getPlugin(entry.name);
-      if (plugin) plugins.push(plugin);
-    }
-
-    plugins.sort((a, b) => {
-      const rankA = STARTER_PLUGIN_ORDER[a.id];
-      const rankB = STARTER_PLUGIN_ORDER[b.id];
-      if (rankA !== undefined && rankB !== undefined) return rankA - rankB;
-      if (rankA !== undefined) return -1;
-      if (rankB !== undefined) return 1;
-      return (a.createdAt || '').localeCompare(b.createdAt || '');
-    });
-
-    return plugins;
-  }
-
-  getPlugin(pluginId: string): KnowledgePluginWithCards | null {
-    if (!SAFE_ID_RE.test(pluginId.trim())) return null;
-    const manifest = readJsonFile<KnowledgePluginManifest>(this.pluginManifestPath(pluginId));
-    if (!manifest || typeof manifest.id !== 'string' || typeof manifest.name !== 'string') {
-      return null;
-    }
-
+  private readAllCardsForPlugin(pluginId: string): KnowledgeCard[] {
     const cardsDir = this.pluginCardsDir(pluginId);
     const cards: KnowledgeCard[] = [];
     if (fs.existsSync(cardsDir)) {
@@ -1100,11 +1117,68 @@ export class VaultStore {
       if (orderDiff !== 0) return orderDiff;
       return (a.createdAt || '').localeCompare(b.createdAt || '');
     });
+    return cards;
+  }
+
+  private getPluginWithAllCards(pluginId: string): KnowledgePluginWithCards | null {
+    if (!SAFE_ID_RE.test(pluginId.trim())) return null;
+    const manifest = readJsonFile<KnowledgePluginManifest>(this.pluginManifestPath(pluginId));
+    if (!manifest || typeof manifest.id !== 'string' || typeof manifest.name !== 'string') {
+      return null;
+    }
 
     return {
       ...manifest,
-      cards,
+      cards: this.readAllCardsForPlugin(pluginId),
     };
+  }
+
+  private listPluginsIncludingTrashed(): KnowledgePluginWithCards[] {
+    if (!fs.existsSync(this.pluginsDir)) return [];
+    const entries = fs.readdirSync(this.pluginsDir, { withFileTypes: true });
+    const plugins: KnowledgePluginWithCards[] = [];
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (!SAFE_ID_RE.test(entry.name)) continue;
+      const plugin = this.getPluginWithAllCards(entry.name);
+      if (plugin) plugins.push(plugin);
+    }
+
+    plugins.sort((a, b) => {
+      const rankA = STARTER_PLUGIN_ORDER[a.id];
+      const rankB = STARTER_PLUGIN_ORDER[b.id];
+      if (rankA !== undefined && rankB !== undefined) return rankA - rankB;
+      if (rankA !== undefined) return -1;
+      if (rankB !== undefined) return 1;
+      return (a.createdAt || '').localeCompare(b.createdAt || '');
+    });
+
+    return plugins;
+  }
+
+  listPlugins(): KnowledgePluginWithCards[] {
+    return this.listPluginsIncludingTrashed().map((plugin) => ({
+      ...plugin,
+      cards: plugin.cards.filter((c) => !c.deletedAt),
+    }));
+  }
+
+  getPlugin(pluginId: string): KnowledgePluginWithCards | null {
+    const full = this.getPluginWithAllCards(pluginId);
+    if (!full) return null;
+    return {
+      ...full,
+      cards: full.cards.filter((c) => !c.deletedAt),
+    };
+  }
+
+  listTrashedCards(pluginId: string): KnowledgeCard[] {
+    if (!SAFE_ID_RE.test((pluginId || '').trim())) return [];
+    if (!fs.existsSync(this.pluginManifestPath(pluginId.trim()))) return [];
+    return this.readAllCardsForPlugin(pluginId.trim())
+      .filter((c) => Boolean(c.deletedAt))
+      .sort((a, b) => (b.deletedAt || '').localeCompare(a.deletedAt || ''));
   }
 
   createPlugin(
@@ -1184,8 +1258,9 @@ export class VaultStore {
   private cleanupPluginData(existing: KnowledgePluginWithCards, deletedAt?: string): void {
     const safePluginId = existing.id;
     const pluginScopeId = `plugin-${safePluginId}`;
+    const allCards = this.readAllCardsForPlugin(safePluginId);
 
-    for (const c of existing.cards) {
+    for (const c of allCards) {
       this.removeCardFromIndex(c.id);
       try {
         this.deleteAnnotationDoc(`card:${c.id}`);
@@ -1229,6 +1304,15 @@ export class VaultStore {
       // Fail-soft on revision directory cleanup.
     }
 
+    try {
+      const pluginFramesDir = path.join(this.mediaFramesDir, safePluginId);
+      if (isPathInsideDir(pluginFramesDir, this.mediaFramesDir) && fs.existsSync(pluginFramesDir)) {
+        fs.rmSync(pluginFramesDir, { recursive: true, force: true });
+      }
+    } catch {
+      // Fail-soft on video frames directory cleanup.
+    }
+
     const pluginDir = path.join(this.pluginsDir, safePluginId);
     if (isPathInsideDir(pluginDir, this.pluginsDir) && fs.existsSync(pluginDir)) {
       fs.rmSync(pluginDir, { recursive: true, force: true });
@@ -1255,6 +1339,167 @@ export class VaultStore {
     return card;
   }
 
+  private cardFramesDir(pluginId: string, cardId: string): string {
+    const safePluginId = assertSafeId(pluginId, 'pluginId');
+    const safeCardId = assertSafeId(cardId, 'cardId');
+    return path.join(this.mediaFramesDir, safePluginId, safeCardId);
+  }
+
+  private externalizeCardVideoFrames(
+    pluginId: string,
+    cardId: string,
+    videoMeta: KnowledgeCard['videoMeta'],
+  ): KnowledgeCard['videoMeta'] {
+    if (!videoMeta || !Array.isArray(videoMeta.notes) || videoMeta.notes.length === 0) {
+      return videoMeta;
+    }
+
+    const framesDir = this.cardFramesDir(pluginId, cardId);
+    if (!isPathInsideDir(framesDir, this.mediaFramesDir)) {
+      return videoMeta;
+    }
+
+    let changed = false;
+    const nextNotes: VideoHighlightNote[] = videoMeta.notes.map((note) => {
+      if (!note || typeof note.frameDataUrl !== 'string') return note;
+      const trimmed = note.frameDataUrl.trim();
+      if (!trimmed) {
+        const { frameDataUrl: _empty, ...rest } = note;
+        changed = true;
+        return rest;
+      }
+      const match = FRAME_DATA_URL_RE.exec(trimmed);
+      if (!match) return note;
+
+      const mimeKey = match[1].toLowerCase();
+      const format = FRAME_EXT_BY_MIME[mimeKey];
+      if (!format) return note;
+
+      const base64Payload = match[2].replace(/\s+/g, '');
+      if (!base64Payload) return note;
+
+      const buf = Buffer.from(base64Payload, 'base64');
+      if (buf.byteLength === 0) return note;
+
+      const hash = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
+      const assetId = `frm-${hash}`;
+      const targetPath = path.join(framesDir, `${assetId}${format.ext}`);
+      if (!isPathInsideDir(targetPath, this.mediaFramesDir)) return note;
+
+      if (!fs.existsSync(targetPath)) {
+        writeBufferFileAtomic(targetPath, buf);
+      }
+
+      const { frameDataUrl: _inline, ...rest } = note;
+      changed = true;
+      return {
+        ...rest,
+        frameAssetId: assetId,
+      };
+    });
+
+    if (!changed) return videoMeta;
+    return {
+      ...videoMeta,
+      notes: nextNotes,
+    };
+  }
+
+  private pruneOrphanedCardFrames(
+    pluginId: string,
+    cardId: string,
+    videoMeta: KnowledgeCard['videoMeta'],
+  ): void {
+    try {
+      const framesDir = this.cardFramesDir(pluginId, cardId);
+      if (!isPathInsideDir(framesDir, this.mediaFramesDir) || !fs.existsSync(framesDir)) {
+        return;
+      }
+
+      const activeAssetIds = new Set<string>();
+      for (const note of videoMeta?.notes ?? []) {
+        if (typeof note?.frameAssetId === 'string' && SAFE_FRAME_ASSET_ID_RE.test(note.frameAssetId.trim())) {
+          activeAssetIds.add(note.frameAssetId.trim());
+        }
+      }
+
+      const entries = fs.readdirSync(framesDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile() || entry.isSymbolicLink()) continue;
+        const ext = path.extname(entry.name).toLowerCase();
+        if (ext !== '.jpg' && ext !== '.png' && ext !== '.webp') continue;
+        const stem = entry.name.slice(0, -ext.length);
+        if (!activeAssetIds.has(stem)) {
+          const fp = path.join(framesDir, entry.name);
+          if (isPathInsideDir(fp, framesDir)) {
+            fs.unlinkSync(fp);
+          }
+        }
+      }
+
+      const remaining = fs.readdirSync(framesDir);
+      if (remaining.length === 0) {
+        fs.rmdirSync(framesDir);
+      }
+    } catch {
+      // Fail-soft on orphaned video frame cleanup.
+    }
+  }
+
+  private deleteCardFramesDir(pluginId: string, cardId: string): void {
+    try {
+      const framesDir = this.cardFramesDir(pluginId, cardId);
+      if (isPathInsideDir(framesDir, this.mediaFramesDir) && fs.existsSync(framesDir)) {
+        fs.rmSync(framesDir, { recursive: true, force: true });
+      }
+    } catch {
+      // Fail-soft on video frame directory cleanup.
+    }
+  }
+
+  getVideoFrameFile(
+    pluginId: string,
+    cardId: string,
+    assetId: string,
+  ): { absPath: string; mimeType: string; size: number } | null {
+    const cleanPluginId = (pluginId || '').trim();
+    const cleanCardId = (cardId || '').trim();
+    const rawAssetId = (assetId || '').trim();
+    if (!SAFE_ID_RE.test(cleanPluginId) || !SAFE_ID_RE.test(cleanCardId) || !rawAssetId) {
+      return null;
+    }
+
+    const strippedAssetId = rawAssetId.replace(/\.(?:jpg|jpeg|png|webp)$/i, '');
+    if (!SAFE_FRAME_ASSET_ID_RE.test(strippedAssetId)) {
+      return null;
+    }
+
+    const framesDir = path.join(this.mediaFramesDir, cleanPluginId, cleanCardId);
+    if (!isPathInsideDir(framesDir, this.mediaFramesDir) || !fs.existsSync(framesDir)) {
+      return null;
+    }
+
+    for (const candidate of FRAME_CANDIDATE_EXTS) {
+      const candidatePath = path.join(framesDir, `${strippedAssetId}${candidate.ext}`);
+      if (!fs.existsSync(candidatePath)) continue;
+      if (!isRealPathInsideDir(candidatePath, framesDir)) continue;
+      try {
+        const stat = fs.statSync(candidatePath);
+        if (stat.isFile()) {
+          return {
+            absPath: candidatePath,
+            mimeType: candidate.mimeType,
+            size: stat.size,
+          };
+        }
+      } catch {
+        continue;
+      }
+    }
+
+    return null;
+  }
+
   createCard(
     pluginId: string,
     input: Omit<KnowledgeCard, 'id' | 'pluginId' | 'fsrs' | 'order' | 'createdAt' | 'updatedAt'> & {
@@ -1270,6 +1515,16 @@ export class VaultStore {
     const id = input.id ? assertSafeId(input.id, 'cardId') : generateId('card');
     const maxOrder = plugin.cards.reduce((max, c) => Math.max(max, c.order), -1);
     const now = new Date().toISOString();
+    const normalizedVideoMeta =
+      input.videoMeta !== undefined
+        ? this.externalizeCardVideoFrames(safePluginId, id, input.videoMeta)
+        : undefined;
+
+    const normalizedOriginChat = normalizeOriginChat(input.originChat);
+    const normalizedDeletedAt =
+      typeof input.deletedAt === 'string' && input.deletedAt.trim()
+        ? input.deletedAt.trim()
+        : undefined;
 
     const card: KnowledgeCard = {
       id,
@@ -1283,8 +1538,10 @@ export class VaultStore {
       renderKind: input.renderKind,
       content: input.content,
       ...(input.highlights !== undefined ? { highlights: input.highlights } : {}),
-      ...(input.videoMeta !== undefined ? { videoMeta: input.videoMeta } : {}),
+      ...(normalizedVideoMeta !== undefined ? { videoMeta: normalizedVideoMeta } : {}),
       ...(input.pdfMeta !== undefined ? { pdfMeta: input.pdfMeta } : {}),
+      ...(normalizedOriginChat ? { originChat: normalizedOriginChat } : {}),
+      ...(normalizedDeletedAt ? { deletedAt: normalizedDeletedAt } : {}),
       ...(input.pinned !== undefined ? { pinned: Boolean(input.pinned) } : {}),
       fsrs: createInitialFsrsState(),
       order: maxOrder + 1,
@@ -1403,16 +1660,35 @@ export class VaultStore {
     }
 
     const now = new Date().toISOString();
+    const mergedVideoMeta =
+      patch.videoMeta !== undefined
+        ? this.externalizeCardVideoFrames(existing.pluginId, existing.id, patch.videoMeta)
+        : existing.videoMeta;
+    const normalizedOriginChat =
+      patch.originChat !== undefined
+        ? normalizeOriginChat(patch.originChat)
+        : existing.originChat;
     const updated: KnowledgeCard = {
       ...existing,
       ...patch,
+      ...(mergedVideoMeta !== undefined ? { videoMeta: mergedVideoMeta } : {}),
+      ...(normalizedOriginChat ? { originChat: normalizedOriginChat } : {}),
       id: existing.id,
       pluginId: existing.pluginId,
       createdAt: existing.createdAt,
       updatedAt: now,
     };
+    if (patch.originChat !== undefined && !normalizedOriginChat) {
+      delete updated.originChat;
+    }
+    if (patch.deletedAt !== undefined && (!patch.deletedAt || !String(patch.deletedAt).trim())) {
+      delete updated.deletedAt;
+    }
 
     writeJsonFile(this.cardFilePath(existing.pluginId, existing.id), updated);
+    if (patch.videoMeta !== undefined) {
+      this.pruneOrphanedCardFrames(existing.pluginId, existing.id, updated.videoMeta);
+    }
     this.touchPluginUpdatedAt(existing.pluginId, now);
     this.indexCard(updated);
     this.recordSyncMutation('card', existing.id, existing.pluginId);
@@ -1559,15 +1835,8 @@ export class VaultStore {
     const existing = this.getCard(pluginId, cardId);
     if (!existing) return null;
 
-    const grade = RATING_MAP[rating];
-    if (!grade) {
-      throw new Error(`Invalid FSRS rating: ${String(rating)}`);
-    }
-
     const now = new Date();
-    const libCard = toFsrsLibCard(existing.fsrs);
-    const scheduling = fsrsScheduler.repeat(libCard, now);
-    const nextFsrs = fromFsrsLibCard(scheduling[grade].card);
+    const nextFsrs = scheduleFsrsReview(existing.fsrs, rating, now);
 
     const updated: KnowledgeCard = {
       ...existing,
@@ -1580,7 +1849,43 @@ export class VaultStore {
     return updated;
   }
 
-  deleteCard(pluginId: string, cardId: string): boolean {
+  trashCard(pluginId: string, cardId: string): KnowledgeCard | null {
+    const existing = this.getCard(pluginId, cardId);
+    if (!existing) return null;
+
+    const now = new Date().toISOString();
+    const trashed: KnowledgeCard = {
+      ...existing,
+      deletedAt: existing.deletedAt || now,
+      updatedAt: now,
+    };
+
+    writeJsonFile(this.cardFilePath(existing.pluginId, existing.id), trashed);
+    this.removeCardFromIndex(existing.id);
+    this.touchPluginUpdatedAt(existing.pluginId, now);
+    this.recordSyncMutation('card', existing.id, existing.pluginId);
+    return trashed;
+  }
+
+  restoreCard(pluginId: string, cardId: string): KnowledgeCard | null {
+    const existing = this.getCard(pluginId, cardId);
+    if (!existing) return null;
+
+    const now = new Date().toISOString();
+    const { deletedAt: _cleared, ...rest } = existing;
+    const restored: KnowledgeCard = {
+      ...rest,
+      updatedAt: now,
+    };
+
+    writeJsonFile(this.cardFilePath(existing.pluginId, existing.id), restored);
+    this.indexCard(restored);
+    this.touchPluginUpdatedAt(existing.pluginId, now);
+    this.recordSyncMutation('card', existing.id, existing.pluginId);
+    return restored;
+  }
+
+  permanentlyDeleteCard(pluginId: string, cardId: string): boolean {
     const existing = this.getCard(pluginId, cardId);
     if (!existing) return false;
 
@@ -1590,6 +1895,7 @@ export class VaultStore {
       fs.unlinkSync(filePath);
     }
     this.removeCardFromIndex(existing.id);
+    this.deleteCardFramesDir(existing.pluginId, existing.id);
     try {
       this.deleteAnnotationDoc(`card:${existing.id}`);
       const pageDocs = this.listAnnotationDocsByPrefix(`pdf:${existing.id}:`);
@@ -1600,12 +1906,36 @@ export class VaultStore {
       if (fs.existsSync(sessionsFile)) {
         fs.unlinkSync(sessionsFile);
       }
+      const chatFile = this.chatFilePath(existing.id);
+      if (fs.existsSync(chatFile)) {
+        fs.unlinkSync(chatFile);
+        this.recordSyncDeletion('chat', existing.id);
+      }
+      const revisionsFile = this.cardRevisionsPath(existing.pluginId, existing.id);
+      if (fs.existsSync(revisionsFile)) {
+        fs.unlinkSync(revisionsFile);
+      }
     } catch {
-      // Fail-soft on optional annotation/session cleanup.
+      // Fail-soft on optional annotation/session/chat/revision cleanup.
     }
     this.touchPluginUpdatedAt(existing.pluginId, new Date().toISOString());
     this.recordSyncDeletion('card', existing.id, existing.pluginId);
     return true;
+  }
+
+  emptyTrash(pluginId: string): number {
+    const trashed = this.listTrashedCards(pluginId);
+    let purged = 0;
+    for (const card of trashed) {
+      if (this.permanentlyDeleteCard(card.pluginId, card.id)) {
+        purged += 1;
+      }
+    }
+    return purged;
+  }
+
+  deleteCard(pluginId: string, cardId: string): boolean {
+    return this.permanentlyDeleteCard(pluginId, cardId);
   }
 
   // -------------------- Vector Ink Annotations (vault/annotations/) --------------------
@@ -1791,7 +2121,7 @@ export class VaultStore {
         const results: KnowledgeCard[] = [];
         for (const ref of matchedRefs) {
           const card = this.getCard(ref.pluginId, ref.cardId);
-          if (card) results.push(card);
+          if (card && !card.deletedAt) results.push(card);
         }
         return results;
       }
@@ -2553,7 +2883,7 @@ export class VaultStore {
     // Bootstrap sync-meta cleanly for upgraded pre-Phase-3 vaults without mutating existing entity files
     const entityRevs: Record<string, number> = {};
     let hasAny = false;
-    for (const plugin of this.listPlugins()) {
+    for (const plugin of this.listPluginsIncludingTrashed()) {
       entityRevs[syncEntityKey('plugin', plugin.id)] = 1;
       hasAny = true;
       for (const card of plugin.cards) {
@@ -2687,20 +3017,219 @@ export class VaultStore {
     );
   }
 
-  getSyncSnapshot(): SyncSnapshotResponse {
+  private collectSelectedRefNames(selectedPluginIds: Set<string>): Set<string> {
+    const names = new Set<string>();
+    for (const pluginId of selectedPluginIds) {
+      try {
+        for (const ref of this.listReferences(pluginId)) {
+          if (ref.name) names.add(ref.name);
+        }
+      } catch {
+        // Ignore missing reference dirs.
+      }
+    }
+    return names;
+  }
+
+  private doesAnnotationMatchSelection(
+    targetKey: string,
+    selectedPluginIds: Set<string>,
+    selectedCardIds: Set<string>,
+    deletedCardToPlugin?: Map<string, string>,
+    getSelectedRefNames?: () => Set<string>,
+  ): boolean {
+    const matchesCardId = (cid: string): boolean => {
+      if (!cid) return false;
+      if (selectedCardIds.has(cid)) return true;
+      const deletedPluginId = deletedCardToPlugin?.get(cid);
+      return Boolean(deletedPluginId && selectedPluginIds.has(deletedPluginId));
+    };
+
+    if (targetKey.startsWith('card:')) {
+      const rest = targetKey.slice('card:'.length);
+      const colonIdx = rest.indexOf(':');
+      const cid = colonIdx === -1 ? rest : rest.slice(0, colonIdx);
+      return matchesCardId(cid);
+    }
+    if (targetKey.startsWith('pdf:') || targetKey.startsWith('frame:')) {
+      const firstColon = targetKey.indexOf(':');
+      const rest = targetKey.slice(firstColon + 1);
+      const secondColon = rest.indexOf(':');
+      const cid = secondColon === -1 ? rest : rest.slice(0, secondColon);
+      return matchesCardId(cid);
+    }
+    if (targetKey.startsWith('plugin:')) {
+      const rest = targetKey.slice('plugin:'.length);
+      const colonIdx = rest.indexOf(':');
+      const pid = colonIdx === -1 ? rest : rest.slice(0, colonIdx);
+      return selectedPluginIds.has(pid);
+    }
+    if (targetKey.startsWith('ref:')) {
+      const rest = targetKey.slice('ref:'.length);
+      const colonIdx = rest.indexOf(':');
+      if (colonIdx !== -1) {
+        const maybePluginId = rest.slice(0, colonIdx);
+        if (selectedPluginIds.has(maybePluginId)) return true;
+      }
+      if (getSelectedRefNames) {
+        const refNames = getSelectedRefNames();
+        if (refNames.has(rest)) return true;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  private doesChatScopeMatchSelection(
+    scopeId: string,
+    selectedPluginIds: Set<string>,
+    selectedCardIds: Set<string>,
+    deletedCardToPlugin?: Map<string, string>,
+  ): boolean {
+    if (scopeId === 'os-home' || scopeId === '__os_home__') return true;
+    if (selectedCardIds.has(scopeId)) return true;
+    if (scopeId.startsWith('plugin-')) {
+      return selectedPluginIds.has(scopeId.slice('plugin-'.length));
+    }
+    const deletedPluginId = deletedCardToPlugin?.get(scopeId);
+    return Boolean(deletedPluginId && selectedPluginIds.has(deletedPluginId));
+  }
+
+  getSyncCatalog(): SyncCatalogResponse {
     const meta = this.readSyncMeta();
+    const plugins = this.listPlugins();
+    const allChats = this.listAllChatsByCard();
+    const allAnnotations = this.listAllAnnotationDocs();
+    const plans = this.listPlans();
+    const stickies = this.listStickies();
+
+    const catalogPlugins: SyncCatalogPluginItem[] = plugins.map((plugin) => {
+      const { cards, ...manifest } = plugin;
+      const pluginIdSet = new Set([plugin.id]);
+      const cardIdSet = new Set(cards.map((c) => c.id));
+      let cachedRefNames: Set<string> | null = null;
+      const getRefNames = () => {
+        if (!cachedRefNames) {
+          cachedRefNames = this.collectSelectedRefNames(pluginIdSet);
+        }
+        return cachedRefNames;
+      };
+
+      let approxBytes = Buffer.byteLength(JSON.stringify(manifest), 'utf8');
+      for (const card of cards) {
+        approxBytes += Buffer.byteLength(JSON.stringify(card), 'utf8');
+      }
+
+      const pluginScopeId = `plugin-${plugin.id}`;
+      if (allChats[pluginScopeId]) {
+        approxBytes += Buffer.byteLength(JSON.stringify(allChats[pluginScopeId]), 'utf8');
+      }
+      for (const cardId of cardIdSet) {
+        if (allChats[cardId]) {
+          approxBytes += Buffer.byteLength(JSON.stringify(allChats[cardId]), 'utf8');
+        }
+      }
+
+      for (const [targetKey, doc] of Object.entries(allAnnotations)) {
+        if (this.doesAnnotationMatchSelection(targetKey, pluginIdSet, cardIdSet, undefined, getRefNames)) {
+          approxBytes += Buffer.byteLength(JSON.stringify(doc), 'utf8');
+        }
+      }
+
+      return {
+        id: plugin.id,
+        name: plugin.name,
+        shortName: plugin.shortName,
+        tagline: plugin.tagline,
+        icon: plugin.icon,
+        accent: plugin.accent,
+        cardCount: cards.length,
+        approxBytes,
+        updatedAt: plugin.updatedAt,
+      };
+    });
+
     return {
       serverRev: meta.rev,
       generatedAt: new Date().toISOString(),
-      plugins: this.listPlugins(),
-      plans: this.listPlans(),
-      stickies: this.listStickies(),
-      chatsByCard: this.listAllChatsByCard(),
-      annotations: this.listAllAnnotationDocs(),
+      plugins: catalogPlugins,
+      planCount: plans.length,
+      stickyCount: stickies.length,
     };
   }
 
-  getSyncChanges(sinceRev: number): SyncChangesResponse {
+  getSyncSnapshot(opts?: SyncFilterOptions): SyncSnapshotResponse {
+    const meta = this.readSyncMeta();
+    const selectedPluginIds = normalizeSelectedPluginIds(opts?.pluginIds);
+    const stripFrames = Boolean(opts?.stripVideoFrames);
+
+    const allPlugins = this.listPluginsIncludingTrashed();
+    const filteredPlugins = selectedPluginIds
+      ? allPlugins.filter((p) => selectedPluginIds.has(p.id))
+      : allPlugins;
+    const outputPlugins = stripFrames
+      ? filteredPlugins.map((p) => ({
+          ...p,
+          cards: p.cards.map(stripVideoFramesFromCard),
+        }))
+      : filteredPlugins;
+
+    const allChats = this.listAllChatsByCard();
+    const allAnnotations = this.listAllAnnotationDocs();
+
+    let chatsByCard = allChats;
+    let annotations = allAnnotations;
+
+    if (selectedPluginIds) {
+      const selectedCardIds = new Set<string>();
+      for (const plugin of filteredPlugins) {
+        for (const card of plugin.cards) {
+          selectedCardIds.add(card.id);
+        }
+      }
+      let cachedRefNames: Set<string> | null = null;
+      const getRefNames = () => {
+        if (!cachedRefNames) {
+          cachedRefNames = this.collectSelectedRefNames(selectedPluginIds);
+        }
+        return cachedRefNames;
+      };
+
+      chatsByCard = {};
+      for (const [scopeId, messages] of Object.entries(allChats)) {
+        if (this.doesChatScopeMatchSelection(scopeId, selectedPluginIds, selectedCardIds)) {
+          chatsByCard[scopeId] = messages;
+        }
+      }
+
+      annotations = {};
+      for (const [targetKey, doc] of Object.entries(allAnnotations)) {
+        if (
+          this.doesAnnotationMatchSelection(
+            targetKey,
+            selectedPluginIds,
+            selectedCardIds,
+            undefined,
+            getRefNames,
+          )
+        ) {
+          annotations[targetKey] = doc;
+        }
+      }
+    }
+
+    return {
+      serverRev: meta.rev,
+      generatedAt: new Date().toISOString(),
+      plugins: outputPlugins,
+      plans: this.listPlans(),
+      stickies: this.listStickies(),
+      chatsByCard,
+      annotations,
+    };
+  }
+
+  getSyncChanges(sinceRev: number, opts?: SyncFilterOptions): SyncChangesResponse {
     const meta = this.readSyncMeta();
     const safeSince = Number.isFinite(sinceRev) ? Math.floor(sinceRev) : -1;
 
@@ -2719,9 +3248,38 @@ export class VaultStore {
       };
     }
 
+    const selectedPluginIds = normalizeSelectedPluginIds(opts?.pluginIds);
+    const stripFrames = Boolean(opts?.stripVideoFrames);
+
+    const allPlugins = this.listPluginsIncludingTrashed();
+    const selectedCardIds = new Set<string>();
+    const deletedCardToPlugin = new Map<string, string>();
+    if (selectedPluginIds) {
+      for (const plugin of allPlugins) {
+        if (!selectedPluginIds.has(plugin.id)) continue;
+        for (const card of plugin.cards) {
+          selectedCardIds.add(card.id);
+        }
+      }
+      for (const tomb of meta.tombstones) {
+        if (tomb.kind === 'card' && tomb.pluginId) {
+          deletedCardToPlugin.set(tomb.id, tomb.pluginId);
+        }
+      }
+    }
+
+    let cachedRefNames: Set<string> | null = null;
+    const getRefNames = () => {
+      if (!cachedRefNames) {
+        cachedRefNames = selectedPluginIds ? this.collectSelectedRefNames(selectedPluginIds) : new Set();
+      }
+      return cachedRefNames;
+    };
+
     const plugins: KnowledgePluginManifest[] = [];
     const cards: KnowledgeCard[] = [];
-    for (const plugin of this.listPlugins()) {
+    for (const plugin of allPlugins) {
+      if (selectedPluginIds && !selectedPluginIds.has(plugin.id)) continue;
       const pRev = meta.entityRevs[syncEntityKey('plugin', plugin.id)] ?? 0;
       if (pRev > safeSince) {
         const { cards: _cards, ...manifest } = plugin;
@@ -2730,7 +3288,7 @@ export class VaultStore {
       for (const card of plugin.cards) {
         const cRev = meta.entityRevs[syncEntityKey('card', card.id, plugin.id)] ?? 0;
         if (cRev > safeSince) {
-          cards.push(card);
+          cards.push(stripFrames ? stripVideoFramesFromCard(card) : card);
         }
       }
     }
@@ -2745,9 +3303,19 @@ export class VaultStore {
 
     const chatsByCard: Record<string, ChatMessage[]> = {};
     const allChats = this.listAllChatsByCard();
-    for (const [cardId, messages] of Object.entries(allChats)) {
-      if ((meta.entityRevs[syncEntityKey('chat', cardId)] ?? 0) > safeSince) {
-        chatsByCard[cardId] = messages;
+    for (const [scopeId, messages] of Object.entries(allChats)) {
+      if ((meta.entityRevs[syncEntityKey('chat', scopeId)] ?? 0) > safeSince) {
+        if (
+          !selectedPluginIds ||
+          this.doesChatScopeMatchSelection(
+            scopeId,
+            selectedPluginIds,
+            selectedCardIds,
+            deletedCardToPlugin,
+          )
+        ) {
+          chatsByCard[scopeId] = messages;
+        }
       }
     }
 
@@ -2755,11 +3323,48 @@ export class VaultStore {
     const allAnnotations = this.listAllAnnotationDocs();
     for (const [targetKey, doc] of Object.entries(allAnnotations)) {
       if ((meta.entityRevs[syncEntityKey('annotation', targetKey)] ?? 0) > safeSince) {
-        annotations[targetKey] = doc;
+        if (
+          !selectedPluginIds ||
+          this.doesAnnotationMatchSelection(
+            targetKey,
+            selectedPluginIds,
+            selectedCardIds,
+            deletedCardToPlugin,
+            getRefNames,
+          )
+        ) {
+          annotations[targetKey] = doc;
+        }
       }
     }
 
-    const tombstones = meta.tombstones.filter((t) => t.rev > safeSince);
+    const tombstones = meta.tombstones.filter((t) => {
+      if (t.rev <= safeSince) return false;
+      if (!selectedPluginIds) return true;
+      if (t.kind === 'plugin') return selectedPluginIds.has(t.id);
+      if (t.kind === 'card') {
+        return t.pluginId ? selectedPluginIds.has(t.pluginId) : selectedCardIds.has(t.id);
+      }
+      if (t.kind === 'plan' || t.kind === 'sticky') return true;
+      if (t.kind === 'chat') {
+        return this.doesChatScopeMatchSelection(
+          t.id,
+          selectedPluginIds,
+          selectedCardIds,
+          deletedCardToPlugin,
+        );
+      }
+      if (t.kind === 'annotation') {
+        return this.doesAnnotationMatchSelection(
+          t.id,
+          selectedPluginIds,
+          selectedCardIds,
+          deletedCardToPlugin,
+          getRefNames,
+        );
+      }
+      return false;
+    });
 
     return {
       serverRev: meta.rev,
@@ -2808,15 +3413,35 @@ export class VaultStore {
           skippedStale += 1;
           continue;
         }
+        const normalizedName =
+          typeof incoming.name === 'string' && incoming.name.trim()
+            ? incoming.name.trim()
+            : existing?.name || safeId;
         const manifest: KnowledgePluginManifest = {
           id: safeId,
-          name: incoming.name,
-          shortName: incoming.shortName,
-          tagline: incoming.tagline,
-          icon: incoming.icon,
-          accent: incoming.accent,
-          tutorPersona: incoming.tutorPersona,
-          systemPrompt: incoming.systemPrompt,
+          name: normalizedName,
+          shortName:
+            typeof incoming.shortName === 'string' && incoming.shortName.trim()
+              ? incoming.shortName.trim()
+              : existing?.shortName || normalizedName.slice(0, 12),
+          tagline:
+            typeof incoming.tagline === 'string' ? incoming.tagline : existing?.tagline || '',
+          icon:
+            typeof incoming.icon === 'string' && VALID_PLUGIN_ICONS.has(incoming.icon as PluginIconKind)
+              ? (incoming.icon as PluginIconKind)
+              : existing?.icon || 'spark',
+          accent:
+            typeof incoming.accent === 'string' && VALID_ACCENT_TOKENS.has(incoming.accent as AccentToken)
+              ? (incoming.accent as AccentToken)
+              : existing?.accent || 'cream',
+          tutorPersona:
+            typeof incoming.tutorPersona === 'string'
+              ? incoming.tutorPersona
+              : existing?.tutorPersona || '',
+          systemPrompt:
+            typeof incoming.systemPrompt === 'string'
+              ? incoming.systemPrompt
+              : existing?.systemPrompt || '',
           createdAt: existing?.createdAt || incoming.createdAt || nowIso,
           updatedAt: incoming.updatedAt || nowIso,
         };
@@ -2862,15 +3487,40 @@ export class VaultStore {
             this.saveCardRevision(safePluginId, safeCardId, '同步更新前自动备份');
           }
         }
+        const normalizedVideoMeta =
+          incoming.videoMeta !== undefined
+            ? this.externalizeCardVideoFrames(safePluginId, safeCardId, incoming.videoMeta)
+            : existing?.videoMeta;
+        const normalizedOriginChat =
+          incoming.originChat !== undefined
+            ? normalizeOriginChat(incoming.originChat)
+            : existing?.originChat;
+        const normalizedDeletedAt =
+          typeof incoming.deletedAt === 'string' && incoming.deletedAt.trim()
+            ? incoming.deletedAt.trim()
+            : undefined;
         const nextCard: KnowledgeCard = {
           ...incoming,
+          ...(normalizedVideoMeta !== undefined ? { videoMeta: normalizedVideoMeta } : {}),
+          ...(normalizedOriginChat ? { originChat: normalizedOriginChat } : {}),
           id: safeCardId,
           pluginId: safePluginId,
           fsrs: incoming.fsrs || existing?.fsrs || createInitialFsrsState(),
           createdAt: existing?.createdAt || incoming.createdAt || nowIso,
           updatedAt: incoming.updatedAt || nowIso,
         };
+        if (!normalizedOriginChat) {
+          delete nextCard.originChat;
+        }
+        if (normalizedDeletedAt) {
+          nextCard.deletedAt = normalizedDeletedAt;
+        } else {
+          delete nextCard.deletedAt;
+        }
         writeJsonFile(this.cardFilePath(safePluginId, safeCardId), nextCard);
+        if (incoming.videoMeta !== undefined) {
+          this.pruneOrphanedCardFrames(safePluginId, safeCardId, nextCard.videoMeta);
+        }
         this.indexCard(nextCard);
         this.recordSyncMutation('card', safeCardId, safePluginId);
         applied.cards += 1;
@@ -3053,31 +3703,14 @@ export class VaultStore {
         }
 
         const existing = this.getAnnotationDoc(safeKey);
-        const byStrokeId = new Map<string, InkStroke>();
-        for (const s of existing.strokes) {
-          if (s && typeof s.id === 'string' && Array.isArray(s.points)) {
-            byStrokeId.set(s.id, s);
-          }
-        }
-        for (const s of Array.isArray(incoming.strokes) ? incoming.strokes : []) {
-          if (s && typeof s.id === 'string' && Array.isArray(s.points) && !byStrokeId.has(s.id)) {
-            byStrokeId.set(s.id, s);
-          }
-        }
-
-        const mergedStrokes = Array.from(byStrokeId.values())
-          .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''))
-          .slice(-MAX_ANNOTATION_STROKES);
-
-        const nextUpdatedAt = isIncomingNewerOrEqual(incoming.updatedAt, existing.updatedAt)
-          ? incoming.updatedAt || nowIso
-          : existing.updatedAt || nowIso;
-
-        const mergedDoc: InkAnnotationDoc = {
-          targetKey: safeKey,
-          strokes: mergedStrokes,
-          updatedAt: nextUpdatedAt,
-        };
+        const mergedDoc = mergeAnnotationDocs(
+          existing,
+          {
+            ...incoming,
+            targetKey: safeKey,
+          },
+          nowIso,
+        );
         writeJsonFile(this.annotationFilePath(safeKey), mergedDoc);
         this.recordSyncMutation('annotation', safeKey);
         mergedAnnotations[safeKey] = mergedDoc;
@@ -3127,6 +3760,7 @@ export class VaultStore {
             const fp = this.cardFilePath(pluginId, delId);
             if (fs.existsSync(fp)) fs.unlinkSync(fp);
             this.removeCardFromIndex(delId);
+            this.deleteCardFramesDir(pluginId, delId);
             try {
               this.deleteAnnotationDoc(`card:${delId}`);
               for (const pageDoc of this.listAnnotationDocsByPrefix(`pdf:${delId}:`)) {
@@ -3757,17 +4391,28 @@ export class VaultStore {
     const refDir = this.pluginReferencesDir(safePluginId);
     fs.mkdirSync(refDir, { recursive: true });
 
+    const rawName = String(filename || '');
+    if (rawName.includes('\0')) {
+      throw new Error(`Invalid reference filename: "${filename}"`);
+    }
+
     const baseName = path
-      .basename(filename || 'reference.bin')
+      .basename(rawName.replace(/\\/g, '/') || 'reference.bin')
       .replace(/[\r\n\0]/g, '')
       .trim();
-    const cleanFilename = baseName || 'reference.bin';
+    if (!baseName || baseName === '.' || baseName === '..') {
+      throw new Error(`Invalid reference filename: "${filename}"`);
+    }
+    const cleanFilename = baseName;
     const rawExt = path.extname(cleanFilename).toLowerCase();
     const ext = SAFE_EXT_RE.test(rawExt) ? rawExt : '';
 
     const id = generateId('ref');
     const storedName = `${id}${ext}`;
     const diskPath = path.join(refDir, storedName);
+    if (!isPathInsideDir(diskPath, refDir)) {
+      throw new Error(`Invalid reference path for "${filename}"`);
+    }
     fs.writeFileSync(diskPath, data);
 
     const uploadedAt = new Date().toISOString();
@@ -4909,4 +5554,26 @@ export function createVaultStore(dirOrOptions?: string | VaultStoreOptions): Vau
   return new VaultStore(dirOrOptions);
 }
 
-export const vaultStore = createVaultStore();
+let defaultVaultStoreInstance: VaultStore | null = null;
+
+export function getDefaultVaultStore(): VaultStore {
+  if (!defaultVaultStoreInstance) {
+    defaultVaultStoreInstance = createVaultStore();
+  }
+  return defaultVaultStoreInstance;
+}
+
+/**
+ * Lazily instantiated default VaultStore singleton so importing `store.ts` or `index.ts`
+ * (e.g. from Electron `startServer({ vaultDir })`) never constructs a throwaway store on import.
+ */
+export const vaultStore: VaultStore = new Proxy({} as VaultStore, {
+  get(_target, prop) {
+    const inst = getDefaultVaultStore();
+    const val = Reflect.get(inst, prop, inst);
+    return typeof val === 'function' ? val.bind(inst) : val;
+  },
+  getPrototypeOf() {
+    return VaultStore.prototype;
+  },
+});

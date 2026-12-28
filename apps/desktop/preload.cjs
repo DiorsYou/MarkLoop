@@ -15,8 +15,10 @@ contextBridge.exposeInMainWorld('learningOSDesktop', {
   floatSticky: (sticky) => ipcRenderer.invoke('desktop:float-sticky', sticky),
   listCaptureSources: () => ipcRenderer.invoke('desktop:list-capture-sources'),
   selectCaptureSource: (sourceId) => ipcRenderer.invoke('desktop:select-capture-source', sourceId),
+  captureCurrentView: () => ipcRenderer.invoke('desktop:capture-app-view'),
   getCloseBehavior: () => ipcRenderer.invoke('desktop:get-close-behavior'),
   setCloseBehavior: (behavior) => ipcRenderer.invoke('desktop:set-close-behavior', behavior),
+  setWindowBackgroundColor: (hex) => ipcRenderer.invoke('desktop:set-window-bg', hex),
   onCloseRequested: (handler) => {
     if (typeof handler !== 'function') return () => {};
     const listener = () => {

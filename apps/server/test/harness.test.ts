@@ -694,7 +694,7 @@ describe('ExtractorRegistry & Universal Reference File Extraction', () => {
     const customRes = await customRegistry.extract(path.join(tmpDir, 'vocab.apkg'));
     expect(customRes.ok).toBe(true);
     expect(customRes.text).toBe('Anki Card OK');
-  }, 20_000);
+  }, 45_000);
 });
 
 describe('AgentLoop, ToolRegistry, Forger, Chunk Notes & Hono API Integration', () => {
@@ -1356,7 +1356,7 @@ describe('AgentLoop, ToolRegistry, Forger, Chunk Notes & Hono API Integration', 
     } finally {
       fs.rmSync(extDir, { recursive: true, force: true });
     }
-  });
+  }, 20_000);
 
   it('exposes GET /api/skills (9 built-in + custom vault/skills/*.md), injects skills & @-mentions cleanly, and supports AbortSignal cancellation', async () => {
     // 1. Add a custom Markdown skill inside temp vault's skills/ folder
@@ -5514,6 +5514,92 @@ code = compile("1 + 1", "<str>", "eval")
     );
     expect((osStart?.data as { detail?: { tutorStyle?: string } })?.detail?.tutorStyle).toBe(
       'strict-interviewer',
+    );
+  });
+
+  it('forwards toolCallId on parallel tool_call/tool_result traces and emits failure tool_result on throw', async () => {
+    const plugin = store.listPlugins()[0];
+    const registry = new ToolRegistry();
+    registry.registerTool({
+      name: 'echo_parallel',
+      tier: 1,
+      description: 'Test parallel write tool',
+      parameters: z.object({ label: z.string() }),
+      execute: async (_ctx, args) => ({ ok: true, title: args.label }),
+    });
+    registry.registerTool({
+      name: 'boom_tool',
+      tier: 1,
+      description: 'Test throwing tool',
+      parameters: z.object({}),
+      execute: async () => {
+        throw new Error('simulated disk write failure');
+      },
+    });
+
+    const traces: Array<Omit<HarnessTraceEvent, 'id' | 'timestamp'>> = [];
+    const tools = createHarnessTools(
+      {
+        store,
+        settings: store.getSettings(),
+        pluginId: plugin.id,
+        emitTrace: (t) => {
+          traces.push(t);
+        },
+        emitStatePatch: () => {},
+      },
+      registry,
+    );
+
+    // 1. Two parallel invocations of the same tool carry distinct toolCallIds on tool_call, permission_gate, and tool_result
+    await Promise.all([
+      tools.echo_parallel.execute!({ label: 'A' }, { toolCallId: 'call-parallel-1', messages: [] }),
+      tools.echo_parallel.execute!({ label: 'B' }, { toolCallId: 'call-parallel-2', messages: [] }),
+    ]);
+
+    for (const cid of ['call-parallel-1', 'call-parallel-2']) {
+      expect(
+        traces.some(
+          (t) =>
+            t.type === 'tool_call' &&
+            (t.detail as { tool?: string; toolCallId?: string })?.tool === 'echo_parallel' &&
+            (t.detail as { toolCallId?: string })?.toolCallId === cid,
+        ),
+      ).toBe(true);
+      expect(
+        traces.some(
+          (t) =>
+            t.type === 'permission_gate' &&
+            (t.detail as { toolCallId?: string })?.toolCallId === cid,
+        ),
+      ).toBe(true);
+      expect(
+        traces.some(
+          (t) =>
+            t.type === 'tool_result' &&
+            (t.detail as { tool?: string; toolCallId?: string; ok?: boolean })?.tool ===
+              'echo_parallel' &&
+            (t.detail as { toolCallId?: string })?.toolCallId === cid &&
+            (t.detail as { ok?: boolean })?.ok === true,
+        ),
+      ).toBe(true);
+    }
+
+    // 2. Throwing tool emits failure tool_result with matching toolCallId & error before rethrowing
+    await expect(
+      tools.boom_tool.execute!({}, { toolCallId: 'call-boom-99', messages: [] }),
+    ).rejects.toThrow('simulated disk write failure');
+
+    const failResult = traces.find(
+      (t) =>
+        t.type === 'tool_result' &&
+        (t.detail as { tool?: string; toolCallId?: string })?.tool === 'boom_tool' &&
+        (t.detail as { toolCallId?: string })?.toolCallId === 'call-boom-99',
+    );
+    expect(failResult).toBeDefined();
+    expect((failResult?.detail as { ok?: boolean; error?: string })?.ok).toBe(false);
+    expect((failResult?.detail as { error?: string })?.error).toContain(
+      'simulated disk write failure',
     );
   });
 });

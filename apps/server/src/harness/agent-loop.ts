@@ -685,11 +685,14 @@ export async function runAgentLoop(
       const activeMcpManager = callbacks.mcpManager ?? defaultMcpClientManager;
       await activeMcpManager.syncFromStore(store).catch(() => {});
 
+      const activeSessionId = store.listChatSessions(chatScopeId).activeSessionId ?? undefined;
       const tools = toolRegistry.toAiSdkTools({
         store,
         settings,
         pluginId: req.pluginId,
         cardId: req.cardId,
+        chatScopeId,
+        sessionId: activeSessionId,
         enabledRefNames,
         mcpManager: activeMcpManager,
         recentTraces: recentTraceBuffer.list(30),
@@ -1134,11 +1137,14 @@ export async function runOSHarnessLoop(
       const activeMcpManager = callbacks.mcpManager ?? defaultMcpClientManager;
       await activeMcpManager.syncFromStore(store).catch(() => {});
 
+      const osActiveSessionId = store.listChatSessions(osChatScopeId).activeSessionId ?? undefined;
       const tools = toolRegistry.toAiSdkTools({
         store,
         settings,
         pluginId: req.pluginId,
         cardId: req.cardId,
+        chatScopeId: osChatScopeId,
+        sessionId: osActiveSessionId,
         mcpManager: activeMcpManager,
         recentTraces: recentTraceBuffer.list(30),
         onChoicePrompt: (prompt) => {

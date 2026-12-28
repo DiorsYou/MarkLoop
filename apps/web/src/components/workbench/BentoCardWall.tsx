@@ -22,6 +22,7 @@ import {
   Paperclip,
   Pin,
   Plus,
+  RotateCcw,
   RotateCw,
   Trash2,
   Upload,
@@ -76,7 +77,61 @@ interface BentoCardWallProps {
 }
 
 const REFERENCE_ACCEPT =
-  '.pdf,.docx,.xlsx,.csv,.epub,.html,.htm,.md,.txt,.srt,.vtt,.json,.png,.jpg,.jpeg,.webp,.gif,.mp3,.wav,.m4a,.ogg,.flac,.mp4,.avi,.mkv,.mov,.webm';
+  '.pdf,.docx,.xlsx,.pptx,.csv,.epub,.html,.htm,.md,.txt,.srt,.vtt,.json,.yaml,.yml,.toml,.xml,.sql,.log,.ipynb,.tex,.bib,.py,.ts,.tsx,.js,.jsx,.c,.h,.cpp,.rs,.go,.java,.r,.m,.sh,.ps1,.svg,.png,.jpg,.jpeg,.webp,.gif,.mp3,.wav,.m4a,.ogg,.flac,.mp4,.avi,.mkv,.mov,.webm';
+
+function formatDeletedRelativeTime(
+  deletedAt: string | undefined,
+  t: ReturnType<typeof useWorkbenchI18n>['t']
+): string {
+  if (!deletedAt) return t('wall.trash.deletedJustNow');
+  const ms = Date.parse(deletedAt);
+  if (Number.isNaN(ms)) return t('wall.trash.deletedJustNow');
+  const diffMin = Math.max(0, Math.floor((Date.now() - ms) / 60_000));
+  if (diffMin < 1) return t('wall.trash.deletedJustNow');
+  if (diffMin < 60) return t('wall.trash.deletedMinsAgo', { mins: diffMin });
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return t('wall.trash.deletedHoursAgo', { hours: diffHours });
+  const diffDays = Math.floor(diffHours / 24);
+  return t('wall.trash.deletedDaysAgo', { days: diffDays });
+}
+
+function CardTrashDropZone({
+  draggingCardPinned,
+}: {
+  draggingCardPinned: boolean;
+}) {
+  const { t } = useWorkbenchI18n();
+  const { setNodeRef, isOver } = useDroppable({
+    id: 'card-trash-dropzone',
+    disabled: draggingCardPinned,
+  });
+
+  return (
+    <div
+      ref={setNodeRef}
+      data-testid="card-trash-dropzone"
+      className={`shrink-0 rounded-xl border-2 px-3 py-2 flex items-center justify-center gap-2 text-xs font-black transition-[background-color,border-color,color,transform] select-none ${
+        draggingCardPinned
+          ? 'border-dashed border-current/45 bg-[var(--bg-muted)] text-[var(--ink-muted)]'
+          : isOver
+            ? 'border-solid border-[#1E1D1B] bg-[#C82829] text-white shadow-[3px_3px_0_var(--shadow-ink)] scale-[1.01]'
+            : 'border-dashed border-[#C82829] fill-coral text-[#8F1D1D]'
+      }`}
+    >
+      {draggingCardPinned ? (
+        <>
+          <Lock className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">{t('wall.trash.dropZonePinnedLocked')}</span>
+        </>
+      ) : (
+        <>
+          <Trash2 className="w-4 h-4 shrink-0" />
+          <span className="truncate">{t('wall.trash.dropZoneLabel')}</span>
+        </>
+      )}
+    </div>
+  );
+}
 
 function notifyRefsChanged(pluginId: string): void {
   if (typeof window === 'undefined') return;
@@ -190,7 +245,7 @@ function BentoCardTile({
           onSelect();
         }
       }}
-      className={`${spanClasses} ink-card fill-${card.accent} p-2 flex flex-col justify-between gap-1 text-left select-none relative hover:z-10 group cursor-grab active:cursor-grabbing ${
+      className={`${spanClasses} ink-card fill-${card.accent} p-2 flex flex-col justify-between gap-1 text-left select-none relative overflow-hidden hover:z-10 group cursor-grab active:cursor-grabbing ${
         isDragging ? 'opacity-30 border-dashed scale-[0.98]' : ''
       } ${
         showSwapOverlay
@@ -205,7 +260,7 @@ function BentoCardTile({
       }`}
     >
       {/* Top Row: Non-Overlapping Meta <-> Action Swap Slot (zero shift even on 1×1 / 1×2 cards) */}
-      <div className="min-h-[24px] flex items-center min-w-0">
+      <div className="min-h-[24px] shrink-0 flex items-center min-w-0">
         {mobileLayout ? (
           <div className="flex items-center justify-between gap-1 w-full min-w-0">
             {!confirmDelete && (
@@ -413,7 +468,7 @@ function BentoCardTile({
       </div>
 
       {/* Middle: Heavy Bold Title + Summary (scales nicely for 1×1, 2×1, 1×2, 2×2 without vertical clipping) */}
-      <div className="min-w-0 flex-1 flex flex-col justify-start pt-0.5 overflow-hidden">
+      <div className="min-w-0 min-h-0 flex-1 flex flex-col justify-start pt-0.5 overflow-hidden">
         <div
           className={`font-black tracking-[-0.015em] leading-[1.3] ${
             card.bentoSpan === 'feature'
@@ -441,7 +496,7 @@ function BentoCardTile({
       </div>
 
       {/* Bottom Row: Tag + Status / Quick Compare + Drag Grip */}
-      <div className="flex items-center justify-between gap-1 pt-0.5 min-w-0">
+      <div className="shrink-0 flex items-center justify-between gap-1 pt-0.5 min-w-0">
         <div className="flex items-center gap-1 min-w-0">
           <span className="text-[10px] font-extrabold opacity-75 truncate">
             #{card.tag || t('wall.tile.defaultTag')}
@@ -480,7 +535,7 @@ function BentoCardTile({
                 onCompare();
               }}
               title={t('wall.tile.compareTitle')}
-              className="p-0.5 rounded-md border border-current/50 fill-paper hover:bg-[var(--fill-lilac)] opacity-80 group-hover:opacity-100 transition-all cursor-pointer"
+              className="p-0.5 rounded-md border border-current/50 fill-paper hover:bg-[var(--fill-lilac)] opacity-80 group-hover:opacity-100 transition-[background-color,opacity] cursor-pointer"
             >
               <Link2 className="w-2.5 h-2.5" />
             </button>
@@ -555,13 +610,17 @@ export function BentoCardWall({
   const [importingUrl, setImportingUrl] = useState(false);
   const [reindexing, setReindexing] = useState(false);
   const [togglingRefName, setTogglingRefName] = useState<string | null>(null);
+  const [deletingRefName, setDeletingRefName] = useState<string | null>(null);
   const [localPathInput, setLocalPathInput] = useState('');
   const [linkingLocal, setLinkingLocal] = useState(false);
   const [unlinkingId, setUnlinkingId] = useState<string | null>(null);
   const [importingHtml, setImportingHtml] = useState(false);
 
-  // Card grid state: inline 2-click delete confirmation + auto-pack toast
+  // Card grid state: Trash drawer + auto-pack toast
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [confirmPurgeId, setConfirmPurgeId] = useState<string | null>(null);
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
   const [packing, setPacking] = useState(false);
   const [packToast, setPackToast] = useState<string | null>(null);
 
@@ -570,13 +629,23 @@ export function BentoCardWall({
   const [uploadingRef, setUploadingRef] = useState(false);
   const [refNotice, setRefNotice] = useState<string | null>(null);
 
+  const runtimeCapabilities = useOSStore((s) => s.runtimeCapabilities);
+  const trashedCardsByPlugin = useOSStore((s) => s.trashedCardsByPlugin);
+  const loadTrashedCards = useOSStore((s) => s.loadTrashedCards);
+  const trashCard = useOSStore((s) => s.trashCard);
+  const restoreCard = useOSStore((s) => s.restoreCard);
+  const permanentlyDeleteCard = useOSStore((s) => s.permanentlyDeleteCard);
+  const emptyTrash = useOSStore((s) => s.emptyTrash);
+  const deleteReferenceFile = useOSStore((s) => s.deleteReferenceFile);
   const addCard = useOSStore((s) => s.addCard);
   const updateCard = useOSStore((s) => s.updateCard);
-  const removeCard = useOSStore((s) => s.removeCard);
   const reorderCards = useOSStore((s) => s.reorderCards);
   const sendAgentMessage = useOSStore((s) => s.sendAgentMessage);
   const streamingCardId = useOSStore((s) => s.streamingCardId);
   const referencesRevision = useOSStore((s) => s.referencesRevision);
+
+  const canMountLocalDir = runtimeCapabilities.canMountLocalDir;
+  const trashedCards = trashedCardsByPlugin[plugin.id] ?? [];
 
   useEffect(() => {
     return () => {
@@ -593,8 +662,12 @@ export function BentoCardWall({
     let cancelled = false;
     setRefNotice(null);
     setConfirmDeleteId(null);
+    setTrashOpen(false);
+    setConfirmPurgeId(null);
+    setConfirmEmptyTrash(false);
     setImportMenuOpen(false);
     setRefPanelExpanded(false);
+    void loadTrashedCards(plugin.id);
     void listPluginReferences(plugin.id)
       .then((res) => {
         if (!cancelled) {
@@ -611,7 +684,7 @@ export function BentoCardWall({
     return () => {
       cancelled = true;
     };
-  }, [plugin.id]);
+  }, [plugin.id, loadTrashedCards]);
 
   // Live refresh reference library whenever AI imports a web URL or links a local source
   useEffect(() => {
@@ -635,24 +708,34 @@ export function BentoCardWall({
     [plugin.cards]
   );
 
+  // Safe & reversible Apple-style soft-delete into Trash Bin (with 6s Undo toast)
   const handleCardDeleteClick = async (card: KnowledgeCard) => {
-    if (confirmDeleteId === card.id) {
-      if (deleteTimerRef.current !== null) {
-        window.clearTimeout(deleteTimerRef.current);
-        deleteTimerRef.current = null;
-      }
-      setConfirmDeleteId(null);
-      await removeCard(plugin.id, card.id);
-      return;
-    }
-
-    setConfirmDeleteId(card.id);
     if (deleteTimerRef.current !== null) {
       window.clearTimeout(deleteTimerRef.current);
+      deleteTimerRef.current = null;
     }
-    deleteTimerRef.current = window.setTimeout(() => {
-      setConfirmDeleteId((curr) => (curr === card.id ? null : curr));
-    }, 3000);
+    setConfirmDeleteId(null);
+    await trashCard(plugin.id, card.id);
+  };
+
+  const handleDeleteReference = async (ref: ReferenceFileItem) => {
+    const refName = ref.name || ref.filename;
+    if (!refName || deletingRefName === refName) return;
+    setDeletingRefName(refName);
+    setRefNotice(null);
+    try {
+      await deleteReferenceFile(plugin.id, refName);
+      setReferences((prev) =>
+        prev.filter((item) => (item.name || item.filename) !== refName)
+      );
+      notifyRefsChanged(plugin.id);
+      setRefNotice(t('wall.refDeletedNotice', { name: refName }));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setRefNotice(t('wall.refDeleteFailed', { error: msg }));
+    } finally {
+      setDeletingRefName(null);
+    }
   };
 
   const handleAutoPackGrid = async () => {
@@ -1122,6 +1205,34 @@ export function BentoCardWall({
 
             <button
               type="button"
+              data-testid="wall-trash-btn"
+              onClick={() => {
+                setTrashOpen((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    setConfirmPurgeId(null);
+                    setConfirmEmptyTrash(false);
+                    void loadTrashedCards(plugin.id);
+                  }
+                  return next;
+                });
+              }}
+              title={t('wall.trash.btnTitle')}
+              className={`ink-btn px-2 py-1.5 text-[11px] font-black inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+                trashOpen ? 'fill-coral' : 'fill-paper'
+              }`}
+            >
+              <Trash2 className="w-3 h-3 shrink-0" />
+              <span className="hidden sm:inline">{t('wall.trash.btn')}</span>
+              {trashedCards.length > 0 && (
+                <span className="px-1 rounded-full border border-current fill-cream text-[9.5px] font-mono font-black leading-tight">
+                  {trashedCards.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => openCreatorModal('ai-extract')}
               className="ink-btn fill-mint px-2.5 py-1.5 text-xs font-black inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
             >
@@ -1134,7 +1245,7 @@ export function BentoCardWall({
         {/* Collapsible Import Ribbon (hidden by default so header stays 1 clean ~52px row) */}
         {importMenuOpen && (
           <div className="mt-2 pt-1.5 border-t border-dashed border-current/25 flex flex-wrap items-center gap-1.5">
-            {desktopMode ? (
+            {desktopMode && canMountLocalDir ? (
               <>
                 <button
                   type="button"
@@ -1159,21 +1270,23 @@ export function BentoCardWall({
               </>
             ) : (
               <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLinkPopoverOpen((v) => !v);
-                    setUrlPopoverOpen(false);
-                    setCreateOpen(false);
-                  }}
-                  title={t('wall.linkPathTitle')}
-                  className={`ink-btn px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
-                    linkPopoverOpen ? 'fill-coral' : 'fill-cream'
-                  }`}
-                >
-                  <HardDrive className="w-3 h-3 shrink-0" />
-                  {t('wall.linkPath')}
-                </button>
+                {canMountLocalDir && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLinkPopoverOpen((v) => !v);
+                      setUrlPopoverOpen(false);
+                      setCreateOpen(false);
+                    }}
+                    title={t('wall.linkPathTitle')}
+                    className={`ink-btn px-2 py-1 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
+                      linkPopoverOpen ? 'fill-coral' : 'fill-cream'
+                    }`}
+                  >
+                    <HardDrive className="w-3 h-3 shrink-0" />
+                    {t('wall.linkPath')}
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -1296,7 +1409,7 @@ export function BentoCardWall({
       )}
 
       {/* Inline Browser-Mode Local Path Popover */}
-      {linkPopoverOpen && (
+      {linkPopoverOpen && canMountLocalDir && (
         <form
           onSubmit={(e) => void handleLinkLocalReferenceSubmit(e)}
           className="ink-box fill-cream p-2.5 flex flex-col gap-2 shrink-0"
@@ -1341,19 +1454,135 @@ export function BentoCardWall({
         </form>
       )}
 
+      {/* Apple-Style Trash Bin Recovery Drawer */}
+      {trashOpen && (
+        <div
+          data-testid="wall-trash-drawer"
+          className="ink-box fill-paper p-2.5 flex flex-col gap-2 shrink-0 max-h-[260px] overflow-hidden"
+        >
+          <div className="flex items-center justify-between gap-2 shrink-0">
+            <span className="text-xs font-black inline-flex items-center gap-1.5 min-w-0 truncate">
+              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                {t('wall.trash.drawerTitle', { count: trashedCards.length })}
+              </span>
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {trashedCards.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="wall-trash-empty-btn"
+                  onClick={() => {
+                    if (confirmEmptyTrash) {
+                      setConfirmEmptyTrash(false);
+                      void emptyTrash(plugin.id);
+                    } else {
+                      setConfirmEmptyTrash(true);
+                    }
+                  }}
+                  className={`px-2 py-0.5 rounded-lg border border-current text-[10.5px] font-black cursor-pointer ${
+                    confirmEmptyTrash
+                      ? 'bg-[#C82829] text-white border-[#1E1D1B]'
+                      : 'fill-coral hover:brightness-95'
+                  }`}
+                >
+                  {confirmEmptyTrash
+                    ? t('wall.trash.emptyAllConfirmBtn')
+                    : t('wall.trash.emptyAllBtn')}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setTrashOpen(false)}
+                aria-label={t('wall.close')}
+                className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto ink-scroll space-y-1.5 pr-0.5">
+            {trashedCards.length === 0 ? (
+              <div className="py-4 px-2 text-center text-[11px] font-bold opacity-70">
+                {t('wall.trash.empty')}
+              </div>
+            ) : (
+              trashedCards.map((card) => {
+                const isConfirmPurge = confirmPurgeId === card.id;
+                return (
+                  <div
+                    key={card.id}
+                    className="rounded-xl border-[1.5px] border-current/65 bg-[var(--bg-muted)] px-2.5 py-1.5 flex items-start justify-between gap-2 min-w-0"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-black truncate">{card.title}</div>
+                      {card.summary && (
+                        <p className="m-0 text-[10.5px] font-semibold opacity-75 truncate">
+                          {card.summary}
+                        </p>
+                      )}
+                      <div className="text-[9.5px] font-bold opacity-65 mt-0.5">
+                        {formatDeletedRelativeTime(card.deletedAt, t)}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmPurgeId(null);
+                          void restoreCard(plugin.id, card.id);
+                        }}
+                        className="px-2 py-0.5 rounded-lg border border-current fill-mint hover:brightness-95 text-[10.5px] font-black inline-flex items-center gap-0.5 cursor-pointer"
+                      >
+                        <RotateCcw className="w-2.5 h-2.5 shrink-0" />
+                        {t('wall.trash.restoreBtn')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isConfirmPurge) {
+                            setConfirmPurgeId(null);
+                            void permanentlyDeleteCard(plugin.id, card.id);
+                          } else {
+                            setConfirmPurgeId(card.id);
+                          }
+                        }}
+                        className={`px-2 py-0.5 rounded-lg border border-current text-[10.5px] font-black cursor-pointer ${
+                          isConfirmPurge
+                            ? 'bg-[#C82829] text-white border-[#1E1D1B]'
+                            : 'fill-paper hover:bg-[var(--fill-coral)]'
+                        }`}
+                      >
+                        {isConfirmPurge
+                          ? t('wall.trash.purgeConfirmBtn')
+                          : t('wall.trash.purgeBtn')}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Modular Unified Reference Library Panel (Collapsed by Default, Zero Duplicate Lists) */}
       <ReferenceLibraryPanel
         references={references}
         linkedRefs={linkedRefs}
         desktopMode={desktopMode}
+        canMountLocalDir={canMountLocalDir}
         refNotice={refNotice}
         expanded={refPanelExpanded}
         onToggleExpanded={() => setRefPanelExpanded((v) => !v)}
         togglingRefName={togglingRefName}
+        deletingRefName={deletingRefName}
         unlinkingId={unlinkingId}
         reindexing={reindexing}
         streamingActive={streamingCardId !== null}
         onToggleSource={(ref) => void handleToggleSourceEnabled(ref)}
+        onDeleteSource={(ref) => void handleDeleteReference(ref)}
         onUnlink={(link) => void handleUnlinkReference(link)}
         onRevealPath={(localPath) => void revealDesktopPath(localPath)}
         onReindex={() => void handleReindexLibrary()}
@@ -1361,6 +1590,11 @@ export function BentoCardWall({
         onAskAgentDigest={handleAskAgentToDigestRefs}
         onOpenVideoCompanion={(ref) => void handleOpenVideoCompanion(ref)}
         onOpenPdfReader={(ref) => void handleOpenPdfReader(ref)}
+        onTriggerUpload={() => refFileInputRef.current?.click()}
+        onOpenUrlImport={() => {
+          setUrlPopoverOpen(true);
+          setImportMenuOpen(false);
+        }}
       />
 
       {/* Spacious Centered Card Creator Modal (Zero Column Cramping) */}
@@ -1456,6 +1690,11 @@ export function BentoCardWall({
           </div>
         )}
       </div>
+
+      {/* Slide-in Drop-to-Trash Bar while dragging any card */}
+      {Boolean(draggingCardId) && !mobileLayout && (
+        <CardTrashDropZone draggingCardPinned={draggingCardPinned} />
+      )}
     </div>
   );
 }

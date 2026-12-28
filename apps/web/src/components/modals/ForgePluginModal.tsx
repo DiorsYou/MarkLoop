@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AppLocale, ForgePluginRequest, PluginIconKind } from '@learning-os/shared';
+import * as api from '../../lib/api';
 import {
   isDesktopApp,
   pickDesktopFiles,
@@ -43,20 +44,45 @@ const QUICK_TOPIC_KEYS: Array<{
 ];
 
 const ACCEPT_EXTENSIONS =
-  '.pdf,.epub,.docx,.xlsx,.xls,.csv,.html,.htm,.md,.txt,.srt,.vtt,.json';
+  '.pdf,.epub,.docx,.xlsx,.xls,.csv,.html,.htm,.md,.markdown,.txt,.srt,.vtt,.json,.yaml,.yml,.xml,.toml,.tex,.bib,.py,.ts,.tsx,.js,.jsx,.rs,.go,.java,.c,.cpp,.h,.sql,.sh,.ps1,.png,.jpg,.jpeg,.webp,.gif,.svg';
 
 const TEXT_EXTENSIONS = new Set([
   '.md',
+  '.markdown',
   '.txt',
   '.html',
   '.htm',
   '.csv',
+  '.tsv',
   '.srt',
   '.vtt',
   '.json',
+  '.yaml',
+  '.yml',
+  '.xml',
+  '.toml',
+  '.tex',
+  '.bib',
+  '.py',
+  '.ts',
+  '.tsx',
+  '.js',
+  '.jsx',
+  '.rs',
+  '.go',
+  '.java',
+  '.c',
+  '.cpp',
+  '.h',
+  '.sql',
+  '.sh',
+  '.ps1',
+  '.log',
 ]);
 
-const MAX_INLINE_UPLOAD_BYTES = 15 * 1024 * 1024; // 15MB safety cap for JSON upload
+const MAX_INLINE_UPLOAD_BYTES = 15 * 1024 * 1024; // 15MB safety cap for JSON upload in server mode
+const MAX_STANDALONE_UPLOAD_BYTES = 50 * 1024 * 1024; // 50MB direct local File import in standalone mode
+const MAX_STANDALONE_INLINE_TEXT_BYTES = 2 * 1024 * 1024; // Read small text inline; store larger files directly via raw File
 
 interface AttachedUpload {
   id: string;
@@ -64,6 +90,7 @@ interface AttachedUpload {
   size: number;
   contentText?: string;
   contentBase64?: string;
+  rawFile?: File;
 }
 
 function getPathLeaf(p: string): string {
@@ -118,11 +145,22 @@ function getUrlLabel(url: string): string {
 export function ForgePluginModal() {
   const { locale, t } = useOsI18n();
   const forgeOpen = useOSStore((s) => s.forgeOpen);
+  const runtimeMode = useOSStore((s) => s.runtimeMode);
+  const runtimeCapabilities = useOSStore((s) => s.runtimeCapabilities);
   const setForgeOpen = useOSStore((s) => s.setForgeOpen);
   const forgeNewPlugin = useOSStore((s) => s.forgeNewPlugin);
+  const extractCardsFromReferences = useOSStore((s) => s.extractCardsFromReferences);
+  const refreshVault = useOSStore((s) => s.refreshVault);
+  const refreshOutboxCount = useOSStore((s) => s.refreshOutboxCount);
+  const refreshStorageBreakdown = useOSStore((s) => s.refreshStorageBreakdown);
+  const openPlugin = useOSStore((s) => s.openPlugin);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const desktopMode = isDesktopApp();
+  const canMountLocalDir = runtimeCapabilities.canMountLocalDir;
+  const isStandalone = runtimeMode === 'standalone';
+  const showDesktopPickers = desktopMode && canMountLocalDir;
+  const showManualPathInput = !desktopMode && canMountLocalDir;
 
   const [localPaths, setLocalPaths] = useState<string[]>([]);
   const [uploadedFiles, setUploadedFiles] = useState<AttachedUpload[]>([]);
@@ -138,11 +176,13 @@ export function ForgePluginModal() {
   const [icon, setIcon] = useState<PluginIconKind>('spark');
 
   const [submittingMode, setSubmittingMode] = useState<'ai-extract' | 'blank' | null>(null);
+  const [uploadingCount, setUploadingCount] = useState(0);
   const [localError, setLocalError] = useState<string | null>(null);
 
-  const totalRefs = localPaths.length + uploadedFiles.length + webUrls.length;
+  const effectiveLocalPathsCount = canMountLocalDir ? localPaths.length : 0;
+  const totalRefs = effectiveLocalPathsCount + uploadedFiles.length + webUrls.length;
   const hasPendingDraftRef =
-    urlDraft.trim().length > 0 || (!desktopMode && manualPath.trim().length > 0);
+    urlDraft.trim().length > 0 || (showManualPathInput && manualPath.trim().length > 0);
   const submitting = submittingMode !== null;
   const canSubmit =
     !submitting && (topic.trim().length > 0 || totalRefs > 0 || hasPendingDraftRef);
@@ -237,9 +277,10 @@ export function ForgePluginModal() {
 
     const nextItems: AttachedUpload[] = [];
     const oversized: string[] = [];
+    const maxBytes = isStandalone ? MAX_STANDALONE_UPLOAD_BYTES : MAX_INLINE_UPLOAD_BYTES;
 
     for (const file of files) {
-      if (file.size > MAX_INLINE_UPLOAD_BYTES) {
+      if (file.size > maxBytes) {
         oversized.push(`${file.name} (${formatBytes(file.size)})`);
         continue;
       }
@@ -247,7 +288,25 @@ export function ForgePluginModal() {
         ? `.${file.name.split('.').pop()?.toLowerCase() ?? ''}`
         : '';
       try {
-        if (TEXT_EXTENSIONS.has(ext)) {
+        if (isStandalone) {
+          // Keep binary/large PDFs & images as raw File objects (zero bloated base64 JSON!)
+          if (TEXT_EXTENSIONS.has(ext) && file.size <= MAX_STANDALONE_INLINE_TEXT_BYTES) {
+            const contentText = await file.text();
+            nextItems.push({
+              id: `${file.name}-${file.size}-${Date.now()}-${Math.random()}`,
+              name: file.name,
+              size: file.size,
+              contentText,
+            });
+          } else {
+            nextItems.push({
+              id: `${file.name}-${file.size}-${Date.now()}-${Math.random()}`,
+              name: file.name,
+              size: file.size,
+              rawFile: file,
+            });
+          }
+        } else if (TEXT_EXTENSIONS.has(ext)) {
           const contentText = await file.text();
           nextItems.push({
             id: `${file.name}-${file.size}-${Date.now()}-${Math.random()}`,
@@ -275,7 +334,10 @@ export function ForgePluginModal() {
 
     if (oversized.length > 0) {
       setLocalError(
-        t('forge.errOversized', { files: oversized.join(', ') }),
+        t(
+          isStandalone ? 'forge.errOversizedStandalone' : 'forge.errOversized',
+          { files: oversized.join(', ') },
+        ),
       );
     }
 
@@ -299,9 +361,9 @@ export function ForgePluginModal() {
   };
 
   const submitWithMode = async (mode: 'ai-extract' | 'blank') => {
-    // Auto-include any pending manual path or URL still sitting in the input box
-    let effectiveLocalPaths = [...localPaths];
-    if (!desktopMode && manualPath.trim()) {
+    // Auto-include any pending manual path (only when local directory mounting is supported) or URL
+    let effectiveLocalPaths = canMountLocalDir ? [...localPaths] : [];
+    if (showManualPathInput && manualPath.trim()) {
       const cleaned = manualPath.trim().replace(/^["']|["']$/g, '');
       if (
         cleaned &&
@@ -344,30 +406,93 @@ export function ForgePluginModal() {
     setSubmittingMode(mode);
     setLocalError(null);
 
-    const payload: ForgePluginRequest = {
-      topic: topic.trim(),
-      goal: goal.trim() || undefined,
-      dailyMinutes,
-      icon,
-      mode,
-      localPaths: effectiveLocalPaths.length > 0 ? effectiveLocalPaths : undefined,
-      uploadedFiles:
-        uploadedFiles.length > 0
-          ? uploadedFiles.map((f) => ({
-              name: f.name,
-              contentText: f.contentText,
-              contentBase64: f.contentBase64,
-            }))
-          : undefined,
-      webUrls: effectiveWebUrls.length > 0 ? effectiveWebUrls : undefined,
-    };
+    const rawFileUploads = uploadedFiles.filter((f) => Boolean(f.rawFile));
+    const inlineUploads = uploadedFiles.filter((f) => !f.rawFile);
 
     try {
+      if (isStandalone && rawFileUploads.length > 0) {
+        // Standalone direct raw-File import path (supports up to 50MB PDFs without base64 bloat)
+        const derivedTopic =
+          topic.trim() ||
+          rawFileUploads[0]?.name.replace(/\.[^.]+$/, '') ||
+          inlineUploads[0]?.name.replace(/\.[^.]+$/, '') ||
+          '';
+
+        const forged = await api.forgePlugin({
+          topic: derivedTopic,
+          goal: goal.trim() || undefined,
+          dailyMinutes,
+          icon,
+          mode: 'blank',
+          locale,
+          uploadedFiles:
+            inlineUploads.length > 0
+              ? inlineUploads.map((f) => ({
+                  name: f.name,
+                  contentText: f.contentText,
+                  contentBase64: f.contentBase64,
+                }))
+              : undefined,
+          webUrls: effectiveWebUrls.length > 0 ? effectiveWebUrls : undefined,
+        });
+
+        const pluginId = forged.plugin.id;
+        setUploadingCount(rawFileUploads.length);
+        try {
+          for (const item of rawFileUploads) {
+            if (item.rawFile) {
+              await api.uploadReferenceFile(pluginId, item.rawFile);
+            }
+          }
+        } finally {
+          setUploadingCount(0);
+        }
+
+        await refreshVault();
+        void refreshOutboxCount();
+        void refreshStorageBreakdown();
+
+        if (mode === 'ai-extract') {
+          try {
+            await extractCardsFromReferences(pluginId, {
+              focusPrompt: goal.trim() || undefined,
+              maxCards: 3,
+            });
+          } catch {
+            // Keep created library & imported local files intact even if extraction had no text
+          }
+        }
+
+        setForgeOpen(false);
+        resetForm();
+        await openPlugin(pluginId);
+        return;
+      }
+
+      const payload: ForgePluginRequest = {
+        topic: topic.trim(),
+        goal: goal.trim() || undefined,
+        dailyMinutes,
+        icon,
+        mode,
+        localPaths: effectiveLocalPaths.length > 0 ? effectiveLocalPaths : undefined,
+        uploadedFiles:
+          inlineUploads.length > 0
+            ? inlineUploads.map((f) => ({
+                name: f.name,
+                contentText: f.contentText,
+                contentBase64: f.contentBase64,
+              }))
+            : undefined,
+        webUrls: effectiveWebUrls.length > 0 ? effectiveWebUrls : undefined,
+      };
+
       await forgeNewPlugin(payload);
       resetForm();
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : t('forge.errFailed'));
     } finally {
+      setUploadingCount(0);
       setSubmittingMode(null);
     }
   };
@@ -439,9 +564,13 @@ export function ForgePluginModal() {
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-black">{t('forge.step1Title')}</h3>
+                    <h3 className="text-sm font-black">
+                      {canMountLocalDir ? t('forge.step1Title') : t('forge.step1TitleStandalone')}
+                    </h3>
                     <p className="text-[11px] font-bold text-[var(--ink-soft)]">
-                      {t('forge.step1Subtitle')}
+                      {canMountLocalDir
+                        ? t('forge.step1Subtitle')
+                        : t('forge.step1SubtitleStandalone')}
                     </p>
                   </div>
                   {totalRefs > 0 && (
@@ -451,9 +580,9 @@ export function ForgePluginModal() {
                   )}
                 </div>
 
-                {/* Native Desktop Pickers OR Upload Action Row */}
+                {/* Native Desktop Pickers (when canMountLocalDir) OR First-Class Local File Import */}
                 <div className="flex flex-wrap items-center gap-2">
-                  {desktopMode && (
+                  {showDesktopPickers && (
                     <>
                       <button
                         type="button"
@@ -493,17 +622,23 @@ export function ForgePluginModal() {
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
                     disabled={submitting}
-                    className="ink-btn bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs"
+                    className={`ink-btn px-3 py-1.5 text-xs ${
+                      canMountLocalDir ? 'bg-[var(--bg-surface)]' : 'fill-cream'
+                    }`}
                   >
-                    <Upload className="w-3.5 h-3.5" />
+                    <Upload className="w-3.5 h-3.5 shrink-0" />
                     <span>
-                      {desktopMode ? t('forge.uploadSmallBtn') : t('forge.selectDropBtn')}
+                      {!canMountLocalDir
+                        ? t('forge.importLocalBtnStandalone')
+                        : desktopMode
+                          ? t('forge.uploadSmallBtn')
+                          : t('forge.selectDropBtn')}
                     </span>
                   </button>
                 </div>
 
-                {/* Manual Local Path Fallback (always helpful in browser mode) */}
-                {!desktopMode && (
+                {/* Manual Local Path Fallback (ONLY when local directory mounting is supported in browser server mode) */}
+                {showManualPathInput && (
                   <div className="flex items-center gap-1.5">
                     <div className="relative flex-1">
                       <input
@@ -572,30 +707,31 @@ export function ForgePluginModal() {
                 {/* Attached Chips List */}
                 {totalRefs > 0 ? (
                   <div className="flex flex-wrap gap-1.5 pt-0.5">
-                    {localPaths.map((p) => (
-                      <span
-                        key={p}
-                        title={p}
-                        className="inline-flex items-center gap-1.5 rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-2 py-1 text-xs font-extrabold max-w-full"
-                      >
-                        <HardDrive className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate max-w-[180px]">{getPathLeaf(p)}</span>
-                        <span className="rounded border border-[var(--ink)] fill-mint px-1 py-0 text-[10px] font-black shrink-0">
-                          {t('forge.localLinkBadge')}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={submitting}
-                          onClick={() =>
-                            setLocalPaths((prev) => prev.filter((item) => item !== p))
-                          }
-                          aria-label={t('forge.removeItemAria', { name: p })}
-                          className="hover:text-[var(--em-red)] transition-colors"
+                    {canMountLocalDir &&
+                      localPaths.map((p) => (
+                        <span
+                          key={p}
+                          title={p}
+                          className="inline-flex items-center gap-1.5 rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-2 py-1 text-xs font-extrabold max-w-full"
                         >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </span>
-                    ))}
+                          <HardDrive className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate max-w-[180px]">{getPathLeaf(p)}</span>
+                          <span className="rounded border border-[var(--ink)] fill-mint px-1 py-0 text-[10px] font-black shrink-0">
+                            {t('forge.localLinkBadge')}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() =>
+                              setLocalPaths((prev) => prev.filter((item) => item !== p))
+                            }
+                            aria-label={t('forge.removeItemAria', { name: p })}
+                            className="hover:text-[var(--em-red)] transition-colors"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </span>
+                      ))}
 
                     {uploadedFiles.map((file) => (
                       <span
@@ -607,8 +743,14 @@ export function ForgePluginModal() {
                         <span className="text-[10px] font-bold text-[var(--ink-muted)] shrink-0">
                           {formatBytes(file.size)}
                         </span>
-                        <span className="rounded border border-[var(--ink)] fill-cream px-1 py-0 text-[10px] font-black shrink-0">
-                          {t('forge.uploadedBadge')}
+                        <span
+                          className={`rounded border border-[var(--ink)] px-1 py-0 text-[10px] font-black shrink-0 ${
+                            file.rawFile ? 'fill-mint' : 'fill-cream'
+                          }`}
+                        >
+                          {file.rawFile
+                            ? t('forge.standaloneDirectBadge')
+                            : t('forge.uploadedBadge')}
                         </span>
                         <button
                           type="button"
@@ -654,7 +796,7 @@ export function ForgePluginModal() {
                   </div>
                 ) : (
                   <p className="text-[11px] font-bold text-[var(--ink-soft)] border border-dashed border-[var(--ink)]/50 rounded-lg px-2.5 py-1.5 bg-[var(--bg-surface)]/75">
-                    {t('forge.dropHint')}
+                    {canMountLocalDir ? t('forge.dropHint') : t('forge.dropHintStandalone')}
                   </p>
                 )}
               </div>
@@ -753,7 +895,7 @@ export function ForgePluginModal() {
                           type="button"
                           onClick={() => setIcon(item.kind)}
                           title={t(item.labelKey)}
-                          className={`rounded-xl border-2 p-0.5 transition-all ${
+                          className={`rounded-xl border-2 p-0.5 transition-transform ${
                             icon === item.kind
                               ? 'border-[var(--ink)] fill-cream -translate-y-0.5 shadow-[2px_2px_0_var(--shadow-ink)]'
                               : 'border-transparent hover:border-[var(--ink-muted)]'
@@ -793,7 +935,11 @@ export function ForgePluginModal() {
                     {submittingMode === 'blank' ? (
                       <>
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>{t('forge.creatingEmptyBtn')}</span>
+                        <span>
+                          {uploadingCount > 0
+                            ? t('forge.uploadingLocalFiles', { count: uploadingCount })
+                            : t('forge.creatingEmptyBtn')}
+                        </span>
                       </>
                     ) : (
                       <span>{t('forge.createEmptyBtn')}</span>
@@ -807,7 +953,11 @@ export function ForgePluginModal() {
                     {submittingMode === 'ai-extract' ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>{t('forge.extractingBtn')}</span>
+                        <span>
+                          {uploadingCount > 0
+                            ? t('forge.uploadingLocalFiles', { count: uploadingCount })
+                            : t('forge.extractingBtn')}
+                        </span>
                       </>
                     ) : (
                       <>

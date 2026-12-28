@@ -194,11 +194,11 @@ function FloatingStickyCard({
 
   return (
     <div
-      className={`rounded-xl border-2 border-[var(--ink)] p-2.5 shadow-[2px_2px_0_var(--shadow-ink)] space-y-1.5 ${stickyFillClass(
+      className={`rounded-xl border-2 border-[var(--ink)] p-2.5 shadow-[2px_2px_0_var(--shadow-ink)] space-y-1.5 overflow-hidden min-w-0 ${stickyFillClass(
         sticky.accent,
       )}`}
     >
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-1 min-w-0">
         <input
           value={title}
           onChange={(e) => setTitle(e.target.value)}
@@ -208,7 +208,7 @@ function FloatingStickyCard({
           }}
           aria-label={t('sticky.titleAria')}
           placeholder={t('sticky.titlePlaceholder')}
-          className="w-full bg-transparent text-xs font-black tracking-tight text-[var(--ink)] outline-none placeholder:text-[var(--ink-muted)]"
+          className="w-0 flex-1 min-w-0 bg-transparent text-xs font-black tracking-tight text-[var(--ink)] outline-none placeholder:text-[var(--ink-muted)]"
         />
         <button
           type="button"
@@ -242,7 +242,7 @@ function FloatingStickyCard({
         {isPinned ? (
           <span
             title={t('sticky.pinnedLocked')}
-            className="inline-flex items-center justify-center p-0.5 text-[var(--ink-soft)]"
+            className="inline-flex shrink-0 items-center justify-center p-0.5 text-[var(--ink-soft)]"
           >
             <Lock className="w-3 h-3" />
           </span>
@@ -251,7 +251,7 @@ function FloatingStickyCard({
             type="button"
             onClick={() => void onRemove(sticky.id)}
             title={t('sticky.deleteTitle')}
-            className="p-0.5 text-[var(--ink-soft)] hover:text-[var(--em-red)] transition-colors"
+            className="shrink-0 p-0.5 text-[var(--ink-soft)] hover:text-[var(--em-red)] transition-colors"
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
@@ -338,12 +338,12 @@ function FloatingStickyCard({
         />
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-1 pt-0.5">
-        <div className="flex items-center gap-1">
+      <div className="flex flex-wrap items-center justify-between gap-1 pt-0.5 min-w-0">
+        <div className="flex items-center gap-1 min-w-0">
           <button
             type="button"
             onClick={() => void handleFloat()}
-            className={`inline-flex items-center gap-1 rounded-md border-[1.5px] border-[var(--ink)] px-1.5 py-0.5 text-[10.5px] font-black hover:-translate-y-0.5 transition-all ${
+            className={`inline-flex items-center gap-1 rounded-md border-[1.5px] border-[var(--ink)] px-1.5 py-0.5 text-[10.5px] font-black hover:-translate-y-0.5 transition-colors ${
               floated ? 'fill-mint' : 'bg-[var(--bg-surface)] hover:bg-[var(--fill-sky)]'
             }`}
             title={t('sticky.floatTitle')}
@@ -363,7 +363,7 @@ function FloatingStickyCard({
           <button
             type="button"
             onClick={() => setLinkPickerOpen((v) => !v)}
-            className={`inline-flex items-center gap-0.5 rounded-md border-[1.5px] border-[var(--ink)] px-1.5 py-0.5 text-[10.5px] font-black hover:-translate-y-0.5 transition-all ${
+            className={`inline-flex items-center gap-0.5 rounded-md border-[1.5px] border-[var(--ink)] px-1.5 py-0.5 text-[10.5px] font-black hover:-translate-y-0.5 transition-colors ${
               linkPickerOpen ? 'fill-sky' : 'bg-[var(--bg-surface)] hover:bg-[var(--fill-cream)]'
             }`}
           >
@@ -376,10 +376,12 @@ function FloatingStickyCard({
           <button
             type="button"
             onClick={onJump}
-            className="inline-flex items-center gap-0.5 rounded-md border-[1.5px] border-[var(--ink)] fill-mint px-1.5 py-0.5 text-[10.5px] font-black hover:-translate-y-0.5 transition-transform"
+            className="inline-flex items-center gap-0.5 rounded-md border-[1.5px] border-[var(--ink)] fill-mint px-1.5 py-0.5 text-[10.5px] font-black hover:-translate-y-0.5 transition-transform max-w-full min-w-0"
           >
-            <span>{pluginShortName ?? t('common.open')}</span>
-            <ArrowUpRight className="w-3 h-3" />
+            <span className="max-w-[96px] truncate">
+              {pluginShortName ?? t('common.open')}
+            </span>
+            <ArrowUpRight className="w-3 h-3 shrink-0" />
           </button>
         )}
       </div>
@@ -412,7 +414,14 @@ const XRayTopButton = React.memo(function XRayTopButton() {
 const SyncStatusPill = React.memo(function SyncStatusPill() {
   const { t } = useOsI18n();
   const syncState = useOSStore((s) => s.syncState);
+  const runtimeMode = useOSStore((s) => s.runtimeMode);
+  const peerServerUrl = useOSStore((s) => s.peerSyncConfig.serverUrl);
   const syncNow = useOSStore((s) => s.syncNow);
+
+  // In pure standalone mode without a paired PC server, stay quiet (zero nagging badges)
+  if (runtimeMode === 'standalone' && !peerServerUrl.trim()) {
+    return null;
+  }
 
   const visible =
     syncState.status === 'offline' ||
@@ -467,6 +476,7 @@ const BatchJobsPill = React.memo(function BatchJobsPill() {
   const { t } = useOsI18n();
   const batchJobs = useOSStore((s) => s.batchJobs);
   const plugins = useOSStore((s) => s.plugins);
+  const runtimeMode = useOSStore((s) => s.runtimeMode);
   const refreshBatchJobs = useOSStore((s) => s.refreshBatchJobs);
   const cancelBatchJob = useOSStore((s) => s.cancelBatchJob);
   const dismissFinishedBatchJobs = useOSStore((s) => s.dismissFinishedBatchJobs);
@@ -484,11 +494,12 @@ const BatchJobsPill = React.memo(function BatchJobsPill() {
   const hasFinished = batchJobs.length > runningJobs.length;
   const hasFailed = batchJobs.some((j) => j.status === 'failed');
 
-  // Single safe initial fetch on connected boot
+  // Single safe initial fetch on connected server boot
   useEffect(() => {
+    if (runtimeMode === 'standalone') return;
     if (isCapacitorNativeApp() && !getStoredServerBaseUrl()) return;
     void refreshBatchJobs();
-  }, [refreshBatchJobs]);
+  }, [refreshBatchJobs, runtimeMode]);
 
   // Poll every 2.5s strictly while at least one batch job is running (zero idle polling!)
   useEffect(() => {
@@ -670,7 +681,7 @@ const BatchJobsPill = React.memo(function BatchJobsPill() {
                       <div className="h-2.5 w-full overflow-hidden rounded-full border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)]">
                         <div
                           style={{ width: `${pct}%` }}
-                          className={`h-full transition-all ${
+                          className={`h-full transition-colors ${
                             job.status === 'failed'
                               ? 'bg-[#FFA896]'
                               : job.status === 'completed'
@@ -855,6 +866,7 @@ export function App() {
   const clearError = useOSStore((s) => s.clearError);
   const level = useOSStore((s) => s.level);
   const theme = useOSStore((s) => s.theme);
+  const runtimeMode = useOSStore((s) => s.runtimeMode);
   const plugins = useOSStore((s) => s.plugins);
   const stickies = useOSStore((s) => s.stickies);
   const activePluginId = useOSStore((s) => s.activePluginId);
@@ -1107,11 +1119,21 @@ export function App() {
     syncDesktopPet,
   ]);
 
-  // Auto-sync on reconnect, tab resume, and periodic pull for mobile/tablet/web clients
+  // Auto-sync on reconnect, tab resume, and periodic pull for paired mobile/tablet/web clients
   useEffect(() => {
     const unsubAuto = setupAutoSync(() => {
-      if (isCapacitorNativeApp() && !getStoredServerBaseUrl()) return;
-      void useOSStore.getState().syncNow();
+      const state = useOSStore.getState();
+      if (state.runtimeMode === 'standalone' && !state.peerSyncConfig.serverUrl.trim()) {
+        return;
+      }
+      if (
+        state.runtimeMode === 'server' &&
+        isCapacitorNativeApp() &&
+        !getStoredServerBaseUrl()
+      ) {
+        return;
+      }
+      void state.syncNow();
     }, isDesktopApp());
     const onOutboxChanged = () => {
       void useOSStore.getState().refreshOutboxCount();
@@ -1436,7 +1458,11 @@ export function App() {
             className="ink-btn fill-mint px-2.5 py-1.5 lg:py-1 text-xs"
           >
             <Settings className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">{t('nav.settingsFull')}</span>
+            <span className="hidden lg:inline">
+              {runtimeMode === 'standalone'
+                ? t('nav.settingsStandaloneFull')
+                : t('nav.settingsFull')}
+            </span>
             <span className="lg:hidden">{t('nav.settingsShort')}</span>
             <span
               className={`h-2 w-2 rounded-full border border-[var(--ink)] ${

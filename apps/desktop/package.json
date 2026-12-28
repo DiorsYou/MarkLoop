@@ -1,7 +1,7 @@
 {
   "name": "markloop-desktop",
   "productName": "圈圈划划",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "author": "MarkLoop",
   "private": true,
   "description": "圈圈划划 (MarkLoop) — Standalone desktop application",
@@ -27,11 +27,16 @@
       "output": "release"
     },
     "asar": true,
+    "electronLanguages": [
+      "en-US",
+      "zh-CN"
+    ],
     "files": [
       "main.cjs",
       "preload.cjs",
       "sticky-preload.cjs",
       "pet-preload.cjs",
+      "lib/**/*.cjs",
       "assets/**/*",
       "package.json"
     ],
@@ -62,7 +67,7 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "圈圈划划",
-      "artifactName": "MarkLoop-Windows-Setup.exe"
+      "artifactName": "MarkLoop-v${version}-Windows-Setup.${ext}"
     }
   }
 }

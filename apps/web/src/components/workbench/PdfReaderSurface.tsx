@@ -32,6 +32,12 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import {
+  GlobalWorkerOptions,
+  getDocument,
+  type PDFDocumentLoadingTask,
+} from 'pdfjs-dist';
+import * as api from '../../lib/api';
 import { getReferenceRawUrl, listPluginReferences } from '../../lib/api';
 import { isDesktopApp, revealDesktopPath } from '../../lib/desktop';
 import {
@@ -43,6 +49,7 @@ import {
   Util,
   extractPdfOutline,
   loadPdfDocument,
+  pdfWorkerUrl,
   type PDFDocumentProxy,
   type PdfOutlineItem,
   type RenderTask,
@@ -76,8 +83,27 @@ interface PdfTextLine {
   text: string;
   leftPct: number;
   topPct: number;
-  fontSizePx: number;
+  fontSizeRatio: number;
   angleRad: number;
+}
+
+const PDF_RESIZE_RASTER_DEBOUNCE_MS = 160;
+
+function openPdfLoadingTask(url: string): PDFDocumentLoadingTask {
+  if (url.startsWith('blob:') || url.startsWith('data:')) {
+    if (GlobalWorkerOptions.workerSrc !== pdfWorkerUrl) {
+      GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+    }
+    return getDocument({
+      url,
+      disableRange: true,
+      disableStream: true,
+      disableAutoFetch: false,
+      useSystemFonts: true,
+      isEvalSupported: false,
+    });
+  }
+  return loadPdfDocument(url);
 }
 
 interface PdfPageEntry {
@@ -193,7 +219,7 @@ function buildPdfTextLines(
       text,
       leftPct: clamp((minX / viewportWidth) * 100, 0, 99),
       topPct: clamp((minY / viewportHeight) * 100, 0, 99),
-      fontSizePx: clamp(avgFont, 6, 48),
+      fontSizeRatio: clamp(avgFont / viewportWidth, 0.005, 0.14),
       angleRad: Math.abs(first.angle) > 0.05 ? first.angle : 0,
     });
     currGroup = [];
@@ -226,6 +252,7 @@ interface PdfPageViewProps {
   pageNumber: number;
   shouldRender: boolean;
   displayWidth: number;
+  rasterWidth: number;
   defaultAspectRatio: number;
   inkSession: InkToolSession;
   pageStrokeCount: number;
@@ -246,6 +273,7 @@ const PdfPageView = memo(function PdfPageView({
   pageNumber,
   shouldRender,
   displayWidth,
+  rasterWidth,
   defaultAspectRatio,
   inkSession,
   pageStrokeCount,
@@ -255,29 +283,49 @@ const PdfPageView = memo(function PdfPageView({
 }: PdfPageViewProps) {
   const { t } = useWorkbenchI18n();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hasRenderedRef = useRef(false);
+  const textLoadedDocRef = useRef<PDFDocumentProxy | null>(null);
   const [aspectRatio, setAspectRatio] = useState<number>(defaultAspectRatio);
   const [textLines, setTextLines] = useState<PdfTextLine[]>([]);
-  const [rendering, setRendering] = useState(false);
+  const [initialRendering, setInitialRendering] = useState(false);
 
-  const safeWidth = Math.max(220, Math.round(displayWidth));
-  const safeHeight = Math.max(260, Math.round(safeWidth / Math.max(0.3, aspectRatio)));
+  const safeDisplayWidth = Math.max(220, Math.round(displayWidth));
+  const safeDisplayHeight = Math.max(
+    260,
+    Math.round(safeDisplayWidth / Math.max(0.3, aspectRatio))
+  );
+  const safeRasterWidth = Math.max(220, Math.round(rasterWidth));
 
-  // Lazy high-DPI PDF canvas + text layer rendering; releases canvas cleanly off-screen
+  // Reset rendered bitmap flag whenever document/page identity changes
+  useEffect(() => {
+    hasRenderedRef.current = false;
+    textLoadedDocRef.current = null;
+  }, [pdfDoc, pageNumber]);
+
+  // Double-buffered high-DPI PDF rasterization:
+  // Renders into an offscreen canvas and atomically blits onto the visible canvas
+  // so fast resize never blanks the page or flashes the white loading overlay.
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!shouldRender) {
+      hasRenderedRef.current = false;
+      textLoadedDocRef.current = null;
       if (canvas) {
         canvas.width = 0;
         canvas.height = 0;
       }
       setTextLines([]);
-      setRendering(false);
+      setInitialRendering(false);
       return;
     }
 
     let cancelled = false;
     let renderTask: RenderTask | null = null;
-    setRendering(true);
+    let offscreen: HTMLCanvasElement | null = null;
+
+    if (!hasRenderedRef.current) {
+      setInitialRendering(true);
+    }
 
     void pdfDoc
       .getPage(pageNumber)
@@ -291,42 +339,61 @@ const PdfPageView = memo(function PdfPageView({
           );
         }
 
-        const cssScale = baseVp.width > 0 ? safeWidth / baseVp.width : 1;
+        const cssScale = baseVp.width > 0 ? safeRasterWidth / baseVp.width : 1;
         const viewport = page.getViewport({ scale: cssScale });
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
-        const targetCanvas = canvasRef.current;
-        if (!targetCanvas || cancelled) return;
-        const ctx = targetCanvas.getContext('2d');
-        if (!ctx) return;
+        const targetW = Math.max(1, Math.floor(viewport.width * dpr));
+        const targetH = Math.max(1, Math.floor(viewport.height * dpr));
 
-        targetCanvas.width = Math.max(1, Math.floor(viewport.width * dpr));
-        targetCanvas.height = Math.max(1, Math.floor(viewport.height * dpr));
-        targetCanvas.style.width = `${Math.floor(viewport.width)}px`;
-        targetCanvas.style.height = `${Math.floor(viewport.height)}px`;
+        offscreen = document.createElement('canvas');
+        offscreen.width = targetW;
+        offscreen.height = targetH;
+        const offCtx = offscreen.getContext('2d');
+        if (!offCtx || cancelled) return;
 
         renderTask = page.render({
-          canvasContext: ctx,
+          canvasContext: offCtx,
           viewport,
           transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
         });
         await renderTask.promise;
         if (cancelled) return;
 
-        const textContent = await page.getTextContent();
-        if (cancelled) return;
-        const lines = buildPdfTextLines(
-          textContent.items,
-          viewport.transform,
-          viewport.width,
-          viewport.height
-        );
-        setTextLines(lines);
-        setRendering(false);
+        const targetCanvas = canvasRef.current;
+        if (targetCanvas) {
+          targetCanvas.width = targetW;
+          targetCanvas.height = targetH;
+          const targetCtx = targetCanvas.getContext('2d');
+          if (targetCtx) {
+            targetCtx.drawImage(offscreen, 0, 0);
+          }
+          hasRenderedRef.current = true;
+        }
+
+        // Release offscreen buffer immediately after atomic blit
+        offscreen.width = 0;
+        offscreen.height = 0;
+        offscreen = null;
+        setInitialRendering(false);
+
+        // Extract scale-invariant text lines once per rendered page/doc
+        if (textLoadedDocRef.current !== pdfDoc) {
+          const textContent = await page.getTextContent();
+          if (cancelled) return;
+          const lines = buildPdfTextLines(
+            textContent.items,
+            viewport.transform,
+            viewport.width,
+            viewport.height
+          );
+          textLoadedDocRef.current = pdfDoc;
+          setTextLines(lines);
+        }
       })
       .catch((err) => {
         if (cancelled || err instanceof RenderingCancelledException) return;
-        setRendering(false);
+        setInitialRendering(false);
       });
 
     return () => {
@@ -338,8 +405,13 @@ const PdfPageView = memo(function PdfPageView({
           // Ignore cancel error
         }
       }
+      if (offscreen) {
+        offscreen.width = 0;
+        offscreen.height = 0;
+        offscreen = null;
+      }
     };
-  }, [pdfDoc, pageNumber, safeWidth, shouldRender]);
+  }, [pdfDoc, pageNumber, safeRasterWidth, shouldRender]);
 
   const handleLocalPageActive = useCallback(
     (handle: InkPageActionHandle) => {
@@ -370,7 +442,7 @@ const PdfPageView = memo(function PdfPageView({
       ref={(el) => onRegisterEl(pageNumber, el)}
       data-pdf-page={pageNumber}
       className="mx-auto flex flex-col items-center gap-1"
-      style={{ width: safeWidth }}
+      style={{ width: safeDisplayWidth }}
     >
       {/* Page Number Header Strip */}
       <div
@@ -388,7 +460,7 @@ const PdfPageView = memo(function PdfPageView({
       {/* Exact Aspect-Ratio Page Container Wrapped in Lightweight Page-Scoped Ink Layer */}
       <div
         className="relative w-full rounded-xl border-2 border-current bg-white shadow-[3px_3px_0_var(--shadow-ink)] overflow-hidden"
-        style={{ width: safeWidth, height: safeHeight }}
+        style={{ width: safeDisplayWidth, height: safeDisplayHeight }}
       >
         {shouldRender ? (
           <InkAnnotationOverlay
@@ -403,10 +475,11 @@ const PdfPageView = memo(function PdfPageView({
             onStrokesUpdate={handleLocalStrokesUpdate}
             className="w-full h-full"
           >
-            {/* High-DPI Rendered PDF Canvas */}
+            {/* High-DPI Rendered PDF Canvas (CSS-scaled smoothly during resize drag) */}
             <canvas
               ref={canvasRef}
-              className="block w-full h-full bg-white select-none"
+              style={{ width: '100%', height: 'auto' }}
+              className="block w-full h-auto bg-white select-none"
             />
 
             {/* Aligned Transparent Selectable Text Layer (<p> lines for smooth selection + AI ink region context) */}
@@ -422,7 +495,7 @@ const PdfPageView = memo(function PdfPageView({
                     style={{
                       left: `${ln.leftPct}%`,
                       top: `${ln.topPct}%`,
-                      fontSize: `${ln.fontSizePx}px`,
+                      fontSize: `${clamp(ln.fontSizeRatio * safeDisplayWidth, 6, 72)}px`,
                       transform:
                         ln.angleRad !== 0
                           ? `rotate(${ln.angleRad}rad)`
@@ -436,7 +509,7 @@ const PdfPageView = memo(function PdfPageView({
               </div>
             )}
 
-            {rendering && (
+            {initialRendering && (
               <div
                 data-ink-overlay="true"
                 className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-white/75"
@@ -508,8 +581,10 @@ export function PdfReaderSurface({
   const [zoomMode, setZoomMode] = useState<'fit' | 'manual'>('fit');
   const [manualScale, setManualScale] = useState<number>(1);
   const [containerWidth, setContainerWidth] = useState<number>(640);
+  const [settledContainerWidth, setSettledContainerWidth] = useState<number>(640);
   const [viewportHeight, setViewportHeight] = useState<number>(520);
   const [localPdfPath, setLocalPdfPath] = useState<string | null>(null);
+  const hasInitialMeasureRef = useRef(false);
 
   // Shared dock active page state + per-page stroke badges
   const [dockActionState, setDockActionState] = useState<{
@@ -540,10 +615,6 @@ export function PdfReaderSurface({
   const setCardInkAwareness = useOSStore((s) => s.setCardInkAwareness);
 
   const sourceRefName = card.pdfMeta?.sourceRefName;
-  const pdfUrl = useMemo(
-    () => (sourceRefName ? getReferenceRawUrl(plugin.id, sourceRefName) : null),
-    [plugin.id, sourceRefName]
-  );
 
   const highlights = card.highlights ?? EMPTY_HIGHLIGHTS;
   const inspectedHighlightObj = useMemo(() => {
@@ -557,31 +628,54 @@ export function PdfReaderSurface({
     [pageStrokeCounts]
   );
 
-  // Measure available width & scrollport height for fit-width scaling + single magnetic dock
+  // Measure available width & scrollport height via rAF-coalesced ResizeObserver (no redundant window.resize)
   useEffect(() => {
     const host = surfaceHostRef.current;
     if (!host) return;
     const scrollParent = findScrollAncestor(host);
+    let rafId: number | null = null;
 
     const measure = () => {
       const w = Math.max(220, host.clientWidth - 12);
       setContainerWidth((prev) => (Math.abs(prev - w) > 2 ? w : prev));
+      if (!hasInitialMeasureRef.current) {
+        hasInitialMeasureRef.current = true;
+        setSettledContainerWidth(w);
+      }
       const visH = scrollParent
         ? Math.max(240, scrollParent.clientHeight - 24)
         : Math.max(240, host.clientHeight);
       setViewportHeight((prev) => (prev === visH ? prev : visH));
     };
 
+    const scheduleMeasure = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        measure();
+      });
+    };
+
     measure();
-    const ro = new ResizeObserver(measure);
+    const ro = new ResizeObserver(scheduleMeasure);
     ro.observe(host);
     if (scrollParent) ro.observe(scrollParent);
-    window.addEventListener('resize', measure);
     return () => {
       ro.disconnect();
-      window.removeEventListener('resize', measure);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
     };
   }, []);
+
+  // Trailing-debounce container width for offscreen canvas re-rasterization (~160ms)
+  useEffect(() => {
+    if (settledContainerWidth === containerWidth) return;
+    const timerId = window.setTimeout(() => {
+      setSettledContainerWidth(containerWidth);
+    }, PDF_RESIZE_RASTER_DEBOUNCE_MS);
+    return () => window.clearTimeout(timerId);
+  }, [containerWidth, settledContainerWidth]);
 
   // Resolve local disk path for Desktop "Open Source File" button
   useEffect(() => {
@@ -604,7 +698,7 @@ export function PdfReaderSurface({
     };
   }, [desktopMode, plugin.id, sourceRefName]);
 
-  // Load PDF document via local offline pdfjs-dist worker & HTTP Range streaming
+  // Load PDF document via local offline pdfjs-dist worker (HTTP Range or local blob: URL)
   useEffect(() => {
     pageInkMapRef.current.clear();
     pageHandlesRef.current.clear();
@@ -623,7 +717,7 @@ export function PdfReaderSurface({
     setInspectingHighlight(null);
     initialJumpDoneRef.current = null;
 
-    if (!pdfUrl) {
+    if (!sourceRefName) {
       setPdfDoc(null);
       setTotalPages(0);
       setLoading(false);
@@ -632,13 +726,36 @@ export function PdfReaderSurface({
     }
 
     let cancelled = false;
+    let loadingTask: PDFDocumentLoadingTask | null = null;
     let loadedDoc: PDFDocumentProxy | null = null;
     setLoading(true);
     setLoadError(null);
 
-    const loadingTask = loadPdfDocument(pdfUrl);
-    void loadingTask.promise
+    const resolveMediaUrl = (
+      api as {
+        resolveReferenceMediaUrl?: (
+          pId: string,
+          refName: string
+        ) => Promise<string>;
+      }
+    ).resolveReferenceMediaUrl;
+
+    void Promise.resolve()
+      .then(() =>
+        resolveMediaUrl
+          ? resolveMediaUrl(plugin.id, sourceRefName)
+          : getReferenceRawUrl(plugin.id, sourceRefName)
+      )
+      .then((resolvedUrl) => {
+        if (cancelled) return null;
+        if (!resolvedUrl) {
+          throw new Error(t('pdf.missingSource'));
+        }
+        loadingTask = openPdfLoadingTask(resolvedUrl);
+        return loadingTask.promise;
+      })
       .then(async (doc) => {
+        if (!doc) return;
         if (cancelled) {
           void doc.destroy().catch(() => {});
           return;
@@ -700,14 +817,16 @@ export function PdfReaderSurface({
 
     return () => {
       cancelled = true;
-      void loadingTask.destroy().catch(() => {});
+      if (loadingTask) {
+        void loadingTask.destroy().catch(() => {});
+      }
       if (loadedDoc) {
         void loadedDoc.destroy().catch(() => {});
       }
     };
-    // Intentionally keyed on pdfUrl, card.id, reloadTick so lastPage saves never reload the PDF
+    // Intentionally keyed on plugin.id, sourceRefName, card.id, reloadTick so lastPage saves never reload the PDF
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pdfUrl, card.id, reloadTick]);
+  }, [plugin.id, sourceRefName, card.id, reloadTick]);
 
   // Jump once to persisted lastPage after pages mount
   useEffect(() => {
@@ -1088,6 +1207,12 @@ export function PdfReaderSurface({
     return clamp(Math.round(fitW * manualScale), 220, 1480);
   }, [containerWidth, manualScale, zoomMode]);
 
+  const rasterPageWidth = useMemo(() => {
+    const fitW = clamp(settledContainerWidth, 220, 880);
+    if (zoomMode === 'fit') return fitW;
+    return clamp(Math.round(fitW * manualScale), 220, 1480);
+  }, [settledContainerWidth, manualScale, zoomMode]);
+
   const effectiveZoomPct =
     zoomMode === 'fit' ? 100 : Math.round(manualScale * 100);
 
@@ -1112,7 +1237,7 @@ export function PdfReaderSurface({
     dockActionState.pageNumber
   );
 
-  if (!sourceRefName || !pdfUrl) {
+  if (!sourceRefName) {
     return (
       <div className="flex-1 flex items-center justify-center p-6">
         <div className="ink-box fill-cream p-5 max-w-md text-center space-y-2">
@@ -1476,6 +1601,7 @@ export function PdfReaderSurface({
               pageNumber={pageNumber}
               shouldRender={renderPages.has(pageNumber)}
               displayWidth={displayPageWidth}
+              rasterWidth={rasterPageWidth}
               defaultAspectRatio={defaultAspectRatio}
               inkSession={inkSession}
               pageStrokeCount={pageStrokeCounts[pageNumber] ?? 0}

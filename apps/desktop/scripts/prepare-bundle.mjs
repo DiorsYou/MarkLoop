@@ -47,7 +47,7 @@ async function main() {
     tsconfig: serverTsconfig,
     external: ['node:*'],
     sourcemap: false,
-    minify: false,
+    minify: true,
     logLevel: 'info',
     banner: {
       js: [

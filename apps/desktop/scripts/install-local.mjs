@@ -48,7 +48,9 @@ fs.mkdirSync(targetDir, { recursive: true });
 const lockProbes = [
   path.join(targetDir, '圈圈划划.exe'),
   path.join(targetDir, 'd3dcompiler_47.dll'),
+  path.join(targetDir, 'ffmpeg.dll'),
   path.join(targetDir, 'resources', 'app.asar'),
+  path.join(targetDir, 'resources', 'app-bundle', 'server.mjs'),
 ];
 for (const probePath of lockProbes) {
   if (!fs.existsSync(probePath)) continue;

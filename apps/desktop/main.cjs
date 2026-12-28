@@ -9,21 +9,60 @@ const {
   ipcMain,
   Menu,
   nativeImage,
+  powerMonitor,
   screen,
   session,
   shell,
   Tray,
 } = require('electron');
-const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
-const http = require('node:http');
-const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
+const {
+  rotateBootLogIfNeeded,
+  detectWindowsOcApiKeyAsync,
+  pickServerPort,
+  httpGetJson,
+  httpPutJson,
+} = require('./lib/boot-utils.cjs');
+const {
+  normalizeHexColor,
+  isExactOriginMatch,
+  parseSafeExternalHttpUrl,
+  validateRevealPath,
+  isAllowedLocalPermission,
+} = require('./lib/security.cjs');
+const {
+  DEFAULT_BG_COLOR,
+  MIN_MAIN_WIDTH,
+  MIN_MAIN_HEIGHT,
+  atomicWriteJson,
+  resolveInitialMainWindowState,
+  writeMainWindowState,
+  ensureWindowOnVisibleDisplay,
+} = require('./lib/window-state.cjs');
+const {
+  STICKY_ACCENTS,
+  PET_WIN_WIDTH,
+  PET_WIN_HEIGHT,
+  buildSplashHtml,
+  buildStickyHtml,
+  buildDesktopPetHtml,
+} = require('./lib/templates.cjs');
+
 const IS_SMOKE_TEST = process.env.LEARNING_OS_SMOKE_TEST === '1';
 const PREFERRED_PORT = Number(process.env.LEARNING_OS_PORT || process.env.PORT || 3456);
+const APP_USER_MODEL_ID = 'com.diorsyou.markloop';
+
+if (typeof app.setAppUserModelId === 'function') {
+  try {
+    app.setAppUserModelId(APP_USER_MODEL_ID);
+  } catch {
+    // Ignore on platforms that do not support AppUserModelId
+  }
+}
 
 function safeStdout(text) {
   try {
@@ -45,10 +84,16 @@ function safeStderr(text) {
   }
 }
 
+let portableWriteFailure = null;
+
 /**
  * Resolve a guaranteed-writable `userData` directory using pure Node fs BEFORE
  * calling `app.getPath('userData')` (which can abort in Electron 35 if default
  * `%APPDATA%` is restricted/unwritable).
+ *
+ * When `portable.flag` (or `MarkLoopData/`) exists beside the packaged executable
+ * and is NOT writable, refuse to silently leak data into `%APPDATA%` and record
+ * `portableWriteFailure` so we can warn the user clearly once `app` is ready.
  */
 function resolveWritableUserDataDir() {
   const tryEnsureWritable = (dir) => {
@@ -84,9 +129,16 @@ function resolveWritableUserDataDir() {
     const exeDir = path.dirname(process.execPath);
     const portableFlag = path.join(exeDir, 'portable.flag');
     const portableDataDir = path.join(exeDir, 'MarkLoopData');
-    if (fs.existsSync(portableFlag) || fs.existsSync(portableDataDir)) {
+    const isPortable = fs.existsSync(portableFlag) || fs.existsSync(portableDataDir);
+    if (isPortable) {
       const ok = tryEnsureWritable(portableDataDir);
       if (ok) return ok;
+      portableWriteFailure = {
+        exeDir,
+        portableDataDir,
+        hasFlag: fs.existsSync(portableFlag),
+      };
+      return null;
     }
   }
 
@@ -121,6 +173,9 @@ const exeFallbackLogPath = app.isPackaged
   ? path.join(path.dirname(process.execPath), 'desktop-boot.log')
   : path.join(__dirname, 'desktop-boot.log');
 
+// Rotate oversized (>512 KB) boot log on startup before writing new entries
+rotateBootLogIfNeeded(bootLogPath || exeFallbackLogPath);
+
 function bootLog(tag, message) {
   const line = `${new Date().toISOString()} [${tag}] ${String(message || '')}\n`;
   if (bootLogPath) {
@@ -145,10 +200,15 @@ bootLog(
     packaged: app.isPackaged,
     smoke: IS_SMOKE_TEST,
     userData: resolvedUserDataDir,
+    portableBlocked: Boolean(portableWriteFailure),
     electron: process.versions.electron,
     node: process.versions.node,
   }),
 );
+
+if (portableWriteFailure) {
+  bootLog('PORTABLE_UNWRITABLE', JSON.stringify(portableWriteFailure));
+}
 
 function reportFatalError(kind, err) {
   const detail = err instanceof Error ? err.stack || err.message : String(err);
@@ -175,6 +235,9 @@ process.on('unhandledRejection', (reason) => {
 
 let mainWindow = null;
 const stickyWindows = new Map();
+const stickyReadyIds = new Set();
+const stickyPendingStates = new Map();
+const sessionPickedPaths = new Set();
 let petWindow = null;
 let petWindowReady = false;
 let currentPetState = null;
@@ -182,11 +245,17 @@ let petClosingSilently = false;
 let appTray = null;
 let embeddedServerHandle = null;
 let serverPort = PREFERRED_PORT;
+let activeLocalOrigin = null;
 let activeVaultDir = null;
 let currentCloseBehavior = 'ask';
+let currentWindowBgColor = DEFAULT_BG_COLOR;
+let mainWindowStateSaveTimer = null;
 let mainAppLoaded = false;
 let closeDialogPending = false;
+let recoveryDialogPending = false;
+let unresponsiveDialogPending = false;
 let isQuitting = false;
+let quitFinalized = false;
 let quitPromise = null;
 let isShuttingDown = false;
 let selectedCaptureSourceId = null;
@@ -226,30 +295,46 @@ function readLocaleFromDisk() {
   return prefs.locale === 'en' ? 'en' : 'zh-CN';
 }
 
-function writeCloseBehaviorToDisk(behavior) {
-  const normalized = normalizeCloseBehavior(behavior);
+function writeCloseBehaviorToDiskDirect(normalized) {
   const prefPath = getPreferencesFilePath();
   try {
-    fs.mkdirSync(path.dirname(prefPath), { recursive: true });
     const existing = readPreferencesFromDisk();
-    const next = { ...existing, closeBehavior: normalized };
-    const serialized = `${JSON.stringify(next, null, 2)}\n`;
-    const tmpPath = `${prefPath}.${process.pid}.${Date.now()}.tmp`;
-    try {
-      fs.writeFileSync(tmpPath, serialized, 'utf8');
-      fs.renameSync(tmpPath, prefPath);
-    } catch {
-      try {
-        fs.rmSync(tmpPath, { force: true });
-      } catch {
-        // Ignore temp cleanup error
-      }
-      fs.writeFileSync(prefPath, serialized, 'utf8');
-    }
+    atomicWriteJson(prefPath, { ...existing, closeBehavior: normalized });
   } catch (err) {
     bootLog('PREF_WRITE_ERR', err instanceof Error ? err.message : String(err));
   }
+}
+
+/**
+ * Single-source-of-truth closeBehavior writer:
+ * When the embedded server is running, routes persistence through local
+ * `PUT /api/preferences` so `VaultStore` remains the sole writer of
+ * `preferences.json` (eliminating dual-writer race conditions on Windows).
+ * Falls back to direct atomic disk write only when the server is not active.
+ */
+async function writeCloseBehavior(behavior) {
+  const normalized = normalizeCloseBehavior(behavior);
   currentCloseBehavior = normalized;
+  refreshTrayMenu();
+
+  if (embeddedServerHandle && Number.isInteger(serverPort) && serverPort > 0) {
+    try {
+      const res = await httpPutJson(
+        `http://127.0.0.1:${serverPort}/api/preferences`,
+        { closeBehavior: normalized },
+        2000,
+      );
+      if (res && res.statusCode >= 200 && res.statusCode < 300) {
+        refreshTrayMenu();
+        return normalized;
+      }
+      bootLog('PREF_HTTP_WARN', `PUT /api/preferences returned HTTP ${res ? res.statusCode : 0}`);
+    } catch (err) {
+      bootLog('PREF_HTTP_FALLBACK', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  writeCloseBehaviorToDiskDirect(normalized);
   refreshTrayMenu();
   return normalized;
 }
@@ -267,6 +352,47 @@ function notifyRendererCloseBehaviorChanged(behavior) {
     } catch {
       // Ignore send race during teardown
     }
+  }
+}
+
+function persistMainWindowState(win, immediate = false) {
+  if (IS_SMOKE_TEST || !resolvedUserDataDir || !win || win.isDestroyed()) return;
+
+  const commit = () => {
+    if (!win || win.isDestroyed()) return;
+    try {
+      const isMaximized = win.isMaximized();
+      const bounds =
+        typeof win.getNormalBounds === 'function' ? win.getNormalBounds() : win.getBounds();
+      writeMainWindowState(
+        resolvedUserDataDir,
+        {
+          x: Math.round(bounds.x),
+          y: Math.round(bounds.y),
+          width: Math.round(bounds.width),
+          height: Math.round(bounds.height),
+          isMaximized,
+          backgroundColor: currentWindowBgColor,
+        },
+        bootLog,
+      );
+    } catch {
+      // Ignore window teardown race
+    }
+  };
+
+  if (mainWindowStateSaveTimer) {
+    clearTimeout(mainWindowStateSaveTimer);
+    mainWindowStateSaveTimer = null;
+  }
+
+  if (immediate) {
+    commit();
+  } else {
+    mainWindowStateSaveTimer = setTimeout(() => {
+      mainWindowStateSaveTimer = null;
+      commit();
+    }, 300);
   }
 }
 
@@ -308,13 +434,14 @@ function createTrayIcon() {
 }
 
 function setCloseBehaviorFromTray(nextBehavior) {
-  const saved = writeCloseBehaviorToDisk(nextBehavior);
-  notifyRendererCloseBehaviorChanged(saved);
-  bootLog('TRAY_CLOSE_BEHAVIOR', saved);
+  void writeCloseBehavior(nextBehavior).then((saved) => {
+    notifyRendererCloseBehaviorChanged(saved);
+    bootLog('TRAY_CLOSE_BEHAVIOR', saved);
+  });
 }
 
 function buildTrayMenu() {
-  const behavior = readCloseBehaviorFromDisk();
+  const behavior = currentCloseBehavior || readCloseBehaviorFromDisk();
   const isEn = readLocaleFromDisk() === 'en';
   const stickyCount = stickyWindows.size;
   const template = [
@@ -378,7 +505,7 @@ function buildTrayMenu() {
     {
       label: isEn ? 'Quit MarkLoop' : '退出圈圈划划',
       click: () => {
-        performFullQuit();
+        void performFullQuit();
       },
     },
   );
@@ -433,6 +560,15 @@ function performFullQuit() {
   isQuitting = true;
   isShuttingDown = true;
   bootLog('APP_QUIT', 'Full application quit initiated.');
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    persistMainWindowState(mainWindow, true);
+  }
+  if (mainWindowStateSaveTimer) {
+    clearTimeout(mainWindowStateSaveTimer);
+    mainWindowStateSaveTimer = null;
+  }
+
   closeAllStickyWindows();
   closeDesktopPetWindow({ silent: true });
   destroyTray();
@@ -444,15 +580,17 @@ function performFullQuit() {
     }
     mainWindow = null;
   }
-  quitPromise = stopEmbeddedServerAsync()
+
+  quitPromise = stopEmbeddedServerAsync(3500)
     .catch(() => {})
     .finally(() => {
+      quitFinalized = true;
       app.quit();
     });
   return quitPromise;
 }
 
-function handleCloseDecision(decision) {
+async function handleCloseDecision(decision) {
   const action = decision && typeof decision.action === 'string' ? decision.action : 'cancel';
   const remember = Boolean(decision && decision.remember);
 
@@ -463,11 +601,12 @@ function handleCloseDecision(decision) {
 
   if (action === 'tray') {
     if (remember) {
-      const saved = writeCloseBehaviorToDisk('tray');
+      const saved = await writeCloseBehavior('tray');
       notifyRendererCloseBehaviorChanged(saved);
     }
     ensureTray();
     if (mainWindow && !mainWindow.isDestroyed()) {
+      persistMainWindowState(mainWindow, true);
       mainWindow.hide();
     }
     bootLog('WINDOW_HIDE_TO_TRAY', JSON.stringify({ remember, stickyCount: stickyWindows.size }));
@@ -476,10 +615,10 @@ function handleCloseDecision(decision) {
 
   if (action === 'quit') {
     if (remember) {
-      const saved = writeCloseBehaviorToDisk('quit');
+      const saved = await writeCloseBehavior('quit');
       notifyRendererCloseBehaviorChanged(saved);
     }
-    performFullQuit();
+    await performFullQuit();
   }
 }
 
@@ -507,7 +646,7 @@ async function showNativeCloseFallbackDialog(win) {
       checkboxChecked: false,
     });
     const action = result.response === 0 ? 'tray' : result.response === 1 ? 'quit' : 'cancel';
-    handleCloseDecision({ action, remember: Boolean(result.checkboxChecked) });
+    await handleCloseDecision({ action, remember: Boolean(result.checkboxChecked) });
   } catch (err) {
     bootLog('CLOSE_DIALOG_ERR', err instanceof Error ? err.message : String(err));
   } finally {
@@ -543,124 +682,25 @@ function resolveVaultDir() {
   return path.resolve(__dirname, '../../vault');
 }
 
-/**
- * Automatically read Windows Machine/User-scope `oc_api` ONLY when process env
- * does not already provide `oc_api` or `OC_API`. NEVER logs or prints the value.
- */
-function detectWindowsOcApiKey() {
-  if (process.env.oc_api && process.env.oc_api.trim()) return null;
-  if (process.env.OC_API && process.env.OC_API.trim()) return null;
-  if (process.platform !== 'win32') return null;
-
-  const regTargets = [
-    'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment',
-    'HKCU\\Environment',
-  ];
-
-  for (const keyPath of regTargets) {
-    try {
-      const stdout = execFileSync('reg', ['query', keyPath, '/v', 'oc_api'], {
-        encoding: 'utf8',
-        timeout: 1500,
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      });
-      const match = stdout.match(/^\s*oc_api\s+REG_(?:EXPAND_)?SZ\s+(.+)$/im);
-      if (match && match[1] && match[1].trim()) {
-        return match[1].trim();
-      }
-    } catch {
-      // Key not present in this hive
-    }
-  }
-
-  try {
-    const psOut = execFileSync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        "[Environment]::GetEnvironmentVariable('oc_api','Machine')",
-      ],
-      {
-        encoding: 'utf8',
-        timeout: 2500,
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      },
-    );
-    const trimmed = psOut.trim();
-    if (trimmed) return trimmed;
-  } catch {
-    // Best-effort lookup only
-  }
-
-  return null;
-}
-
-function tryBindPort(port) {
-  return new Promise((resolve) => {
-    const tester = net.createServer();
-    tester.unref();
-    tester.once('error', () => resolve(null));
-    tester.listen({ port, host: '0.0.0.0', exclusive: true }, () => {
-      const addr = tester.address();
-      const boundPort = addr && typeof addr === 'object' ? addr.port : port;
-      tester.close(() => resolve(boundPort));
-    });
-  });
-}
-
-async function pickServerPort(preferredPort) {
-  if (Number.isInteger(preferredPort) && preferredPort > 0 && preferredPort < 65536) {
-    const exact = await tryBindPort(preferredPort);
-    if (exact !== null) return exact;
-  }
-  const ephemeral = await tryBindPort(0);
-  if (ephemeral !== null) return ephemeral;
-  throw new Error('Unable to find an available local TCP port for MarkLoop server.');
-}
-
-function httpGetJson(url, timeoutMs = 2000) {
-  return new Promise((resolve, reject) => {
-    const req = http.get(url, { timeout: timeoutMs }, (res) => {
-      let body = '';
-      res.setEncoding('utf8');
-      res.on('data', (chunk) => {
-        body += chunk;
-      });
-      res.on('end', () => {
-        let json = null;
-        try {
-          json = JSON.parse(body);
-        } catch {
-          json = null;
-        }
-        resolve({ statusCode: res.statusCode || 0, body, json });
-      });
-    });
-    req.on('timeout', () => {
-      req.destroy(new Error('HTTP request timed out'));
-    });
-    req.on('error', reject);
-  });
-}
-
-async function stopEmbeddedServerAsync() {
+async function stopEmbeddedServerAsync(timeoutMs = 3000) {
   const handle = embeddedServerHandle;
   embeddedServerHandle = null;
   if (!handle || typeof handle.close !== 'function') {
     return;
   }
+  let timer = null;
   try {
     await Promise.race([
       handle.close(),
-      new Promise((resolve) => setTimeout(resolve, 1500)),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
     ]);
     bootLog('SERVER_STOPPED', 'In-process server closed cleanly.');
   } catch (err) {
     bootLog('SERVER_STOP_WARN', err instanceof Error ? err.message : String(err));
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -682,9 +722,19 @@ async function startInProcessServer() {
   activeVaultDir = vaultDir;
   currentCloseBehavior = readCloseBehaviorFromDisk();
   refreshTrayMenu();
-  serverPort = await pickServerPort(PREFERRED_PORT);
 
-  const detectedOcApi = detectWindowsOcApiKey();
+  // Run deterministic port probe & async Windows registry key lookup in parallel (non-blocking!)
+  const [pickedPort, detectedOcApi] = await Promise.all([
+    pickServerPort(PREFERRED_PORT),
+    detectWindowsOcApiKeyAsync(),
+  ]);
+  serverPort = pickedPort;
+  if (pickedPort !== PREFERRED_PORT) {
+    bootLog(
+      'SERVER_PORT_FALLBACK',
+      JSON.stringify({ preferredPort: PREFERRED_PORT, selectedPort: pickedPort }),
+    );
+  }
 
   const activeBootLogPath = bootLogPath || exeFallbackLogPath;
 
@@ -779,7 +829,13 @@ function registerIpcHandlers() {
         { name: '所有文件', extensions: ['*'] },
       ],
     });
-    return result.canceled ? [] : result.filePaths;
+    if (result.canceled || !Array.isArray(result.filePaths)) return [];
+    for (const p of result.filePaths) {
+      if (typeof p === 'string' && p.trim()) {
+        sessionPickedPaths.add(p.trim());
+      }
+    }
+    return result.filePaths;
   });
 
   ipcMain.handle('desktop:pick-folder', async () => {
@@ -791,18 +847,46 @@ function registerIpcHandlers() {
     if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
       return null;
     }
-    return result.filePaths[0];
+    const chosen = result.filePaths[0];
+    if (typeof chosen === 'string' && chosen.trim()) {
+      sessionPickedPaths.add(chosen.trim());
+    }
+    return chosen;
   });
 
-  ipcMain.handle('desktop:reveal', async (_event, localPath) => {
-    if (typeof localPath !== 'string' || !localPath.trim()) {
+  ipcMain.handle('desktop:reveal', async (event, localPath) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
       return;
     }
-    const resolved = path.resolve(localPath.trim());
-    if (!fs.existsSync(resolved)) {
+    const check = validateRevealPath(localPath, {
+      vaultDir: activeVaultDir || resolveVaultDir(),
+      userDataDir: resolvedUserDataDir,
+      pickedPaths: sessionPickedPaths,
+    });
+    if (!check.ok) {
+      bootLog('REVEAL_BLOCKED', JSON.stringify({ reason: check.reason }));
       return;
     }
-    shell.showItemInFolder(resolved);
+    shell.showItemInFolder(check.resolvedPath);
+  });
+
+  ipcMain.handle('desktop:set-window-bg', async (event, hex) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+      return { ok: false };
+    }
+    const normalized = normalizeHexColor(hex);
+    if (!normalized) {
+      return { ok: false };
+    }
+    try {
+      currentWindowBgColor = normalized;
+      mainWindow.setBackgroundColor(normalized);
+      persistMainWindowState(mainWindow, false);
+      return { ok: true, color: normalized };
+    } catch (err) {
+      bootLog('WIN_BG_ERR', err instanceof Error ? err.message : String(err));
+      return { ok: false };
+    }
   });
 
   ipcMain.handle('desktop:float-sticky', async (_event, rawSticky) => {
@@ -849,11 +933,11 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('desktop:set-close-behavior', async (_event, behavior) => {
-    return writeCloseBehaviorToDisk(behavior);
+    return writeCloseBehavior(behavior);
   });
 
   ipcMain.handle('desktop:respond-close-request', async (_event, decision) => {
-    handleCloseDecision(decision);
+    await handleCloseDecision(decision);
   });
 
   ipcMain.handle('desktop:pet-open', async (_event, rawPet) => {
@@ -873,6 +957,16 @@ function registerIpcHandlers() {
     return isDesktopPetOpen();
   });
 
+  ipcMain.on('desktop:pet-set-ignore-mouse', (event, ignore) => {
+    if (IS_SMOKE_TEST) return;
+    if (!petWindow || petWindow.isDestroyed() || event.sender !== petWindow.webContents) return;
+    try {
+      petWindow.setIgnoreMouseEvents(Boolean(ignore), { forward: true });
+    } catch {
+      // Ignore teardown race
+    }
+  });
+
   ipcMain.on('desktop:pet-set-position', (event, coords) => {
     if (!petWindow || petWindow.isDestroyed() || event.sender !== petWindow.webContents) return;
     if (!coords || typeof coords !== 'object') return;
@@ -881,14 +975,10 @@ function registerIpcHandlers() {
     if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) return;
     try {
       const clamped = clampPetDragPosition(rawX, rawY);
-      petWindow.setBounds({
-        x: clamped.x,
-        y: clamped.y,
-        width: PET_WIN_WIDTH,
-        height: PET_WIN_HEIGHT,
-      });
+      // Use setPosition instead of setBounds to avoid mixed-DPI width/height drift on Windows
+      petWindow.setPosition(clamped.x, clamped.y, false);
     } catch {
-      // Ignore rapid drag bounds errors
+      // Ignore rapid drag errors
     }
   });
 
@@ -923,12 +1013,7 @@ function registerIpcHandlers() {
     }
     const saved = savePetPosition(rawX, rawY);
     try {
-      petWindow.setBounds({
-        x: saved.x,
-        y: saved.y,
-        width: PET_WIN_WIDTH,
-        height: PET_WIN_HEIGHT,
-      });
+      petWindow.setPosition(saved.x, saved.y, false);
     } catch {
       // Ignore teardown race
     }
@@ -1017,12 +1102,82 @@ function registerIpcHandlers() {
     selectedCaptureSourceId =
       typeof sourceId === 'string' && sourceId.trim() ? sourceId.trim() : null;
   });
+
+  ipcMain.handle('desktop:capture-app-view', async (event) => {
+    if (
+      !mainWindow ||
+      mainWindow.isDestroyed() ||
+      !mainWindow.webContents ||
+      mainWindow.webContents.isDestroyed() ||
+      event.sender !== mainWindow.webContents
+    ) {
+      return { ok: false, error: 'Main window unavailable' };
+    }
+    try {
+      // Privacy-safe: strictly captures MarkLoop's own webContents viewport (never external OS windows)
+      let image = await mainWindow.webContents.capturePage();
+      if (!image || image.isEmpty()) {
+        return { ok: false, error: 'Captured image is empty' };
+      }
+      const size = image.getSize();
+      const MAX_CAPTURE_WIDTH = 1440;
+      if (size && size.width > MAX_CAPTURE_WIDTH) {
+        image = image.resize({ width: MAX_CAPTURE_WIDTH, quality: 'good' });
+      }
+      const jpegBuffer = image.toJPEG(82);
+      if (!jpegBuffer || jpegBuffer.length === 0) {
+        return { ok: false, error: 'Failed to encode capture' };
+      }
+      const finalSize = image.getSize();
+      return {
+        ok: true,
+        dataUrl: `data:image/jpeg;base64,${jpegBuffer.toString('base64')}`,
+        width: finalSize.width,
+        height: finalSize.height,
+      };
+    } catch (err) {
+      bootLog('CAPTURE_APP_VIEW_ERR', err instanceof Error ? err.message : String(err));
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+}
+
+function registerPermissionHandlers() {
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+    if (webContents && mainWindow && !mainWindow.isDestroyed() && webContents !== mainWindow.webContents) {
+      return false;
+    }
+    const candidateOrigin =
+      (typeof requestingOrigin === 'string' && requestingOrigin) ||
+      (webContents && !webContents.isDestroyed() ? webContents.getURL() : '');
+    return isAllowedLocalPermission(permission, candidateOrigin, activeLocalOrigin);
+  });
+
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    if (webContents && mainWindow && !mainWindow.isDestroyed() && webContents !== mainWindow.webContents) {
+      callback(false);
+      return;
+    }
+    const candidateOrigin =
+      (details && typeof details.requestingUrl === 'string' && details.requestingUrl) ||
+      (details && typeof details.securityOrigin === 'string' && details.securityOrigin) ||
+      (webContents && !webContents.isDestroyed() ? webContents.getURL() : '');
+    callback(isAllowedLocalPermission(permission, candidateOrigin, activeLocalOrigin));
+  });
 }
 
 function registerDisplayMediaHandler() {
   session.defaultSession.setDisplayMediaRequestHandler(
     async (request, callback) => {
       try {
+        const frameUrl =
+          request && request.frame && typeof request.frame.url === 'string'
+            ? request.frame.url
+            : '';
+        if (activeLocalOrigin && frameUrl && !isExactOriginMatch(frameUrl, activeLocalOrigin)) {
+          callback({});
+          return;
+        }
         const sources = await desktopCapturer.getSources({
           types: ['window', 'screen'],
           thumbnailSize: { width: 1, height: 1 },
@@ -1052,101 +1207,6 @@ function registerDisplayMediaHandler() {
     },
     { useSystemPicker: false },
   );
-}
-
-const STICKY_ACCENTS = {
-  cream: { bg: '#FDF0C4', header: '#F7E19C' },
-  mint: { bg: '#D4F3E4', header: '#B9EBD3' },
-  sky: { bg: '#D4ECFD', header: '#B8DFFA' },
-  lilac: { bg: '#E8DDFD', header: '#D7C4FB' },
-  coral: { bg: '#FCDFD8', header: '#F8C7BC' },
-  paper: { bg: '#FFFDF8', header: '#F2EAD9' },
-};
-
-function escapeHtml(text) {
-  return String(text || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function buildSplashHtml(subtitle, errorMessage) {
-  const safeSubtitle = escapeHtml(subtitle || '正在启动本地知识引擎...');
-  const safeError = errorMessage ? escapeHtml(errorMessage) : '';
-  return `<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="UTF-8" />
-<title>圈圈划划</title>
-<style>
-  * { box-sizing: border-box; }
-  html, body {
-    margin: 0;
-    width: 100%;
-    height: 100%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background-color: #FAF6EC;
-    background-image: radial-gradient(#CFC7B6 1px, transparent 1px);
-    background-size: 16px 16px;
-    color: #1E1D1B;
-    font-family: "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
-  }
-  .card {
-    width: min(460px, 88vw);
-    background: #FFFDF8;
-    border: 2.5px solid #1E1D1B;
-    border-radius: 16px;
-    box-shadow: 5px 5px 0 #1E1D1B;
-    padding: 26px 28px;
-  }
-  .pill {
-    display: inline-block;
-    padding: 4px 10px;
-    border: 2px solid #1E1D1B;
-    border-radius: 999px;
-    background: #FDF0C4;
-    font-size: 12px;
-    font-weight: 800;
-    margin-bottom: 12px;
-  }
-  h1 {
-    margin: 0 0 8px 0;
-    font-size: 24px;
-    font-weight: 900;
-    letter-spacing: -0.02em;
-  }
-  p {
-    margin: 0;
-    font-size: 14px;
-    color: #5A564E;
-    line-height: 1.55;
-  }
-  .err {
-    margin-top: 14px;
-    padding: 10px 12px;
-    background: #FCDFD8;
-    border: 2px solid #1E1D1B;
-    border-radius: 10px;
-    font-size: 12px;
-    white-space: pre-wrap;
-    word-break: break-word;
-    color: #1E1D1B;
-  }
-</style>
-</head>
-<body>
-  <div class="card">
-    <div class="pill">MarkLoop</div>
-    <h1>圈圈划划</h1>
-    <p>${safeSubtitle}</p>
-    ${safeError ? `<div class="err">${safeError}</div>` : ''}
-  </div>
-</body>
-</html>`;
 }
 
 const SAFE_MASCOT_BASENAME_RE = /^[a-z0-9-]+\.(webp|png|jpg)$/;
@@ -1212,327 +1272,6 @@ function normalizeStickyMascot(rawMascot) {
   return { name, quote, imageDataUri };
 }
 
-function buildStickyHtml(sticky) {
-  const palette = STICKY_ACCENTS[sticky.accent] || STICKY_ACCENTS.cream;
-  const isEn = sticky.locale === 'en';
-  const defaultTitle = isEn ? 'Floating Sticky' : '悬浮便签';
-  const safeTitle = escapeHtml(sticky.title || defaultTitle);
-  const safeBody = escapeHtml(sticky.text || '');
-  const htmlLang = isEn ? 'en' : 'zh-CN';
-  const badgeText = isEn ? 'Desktop Sticky' : '桌面便签';
-  const pinLabelOn = isEn ? '📌 Pinned' : '📌 已置顶';
-  const pinLabelOff = isEn ? '📌 Pin' : '📌 置顶';
-  const pinTitle = isEn ? 'Toggle Always on Top' : '切换窗口置顶状态';
-  const closeTitle = isEn ? 'Close floating sticky (Esc)' : '关闭悬浮便签 (Esc)';
-  const footerLeft = isEn ? 'MarkLoop' : '圈圈划划 · MarkLoop';
-  const footerRight = isEn ? 'Drag top bar · Esc close' : '拖动顶部移动 · Esc 关闭';
-  const mascot = sticky.mascot && sticky.mascot.imageDataUri ? sticky.mascot : null;
-  const mascotToggleHideTitle = isEn ? 'Hide mini mascot' : '隐藏角落小搭档';
-  const mascotToggleShowTitle = isEn ? 'Show mini mascot' : '显示角落小搭档';
-  const mascotTooltip = mascot
-    ? [mascot.name, mascot.quote].filter(Boolean).join(' · ') || (isEn ? 'Study Buddy' : '学习小搭档')
-    : '';
-
-  return `<!DOCTYPE html>
-<html lang="${htmlLang}">
-<head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>${safeTitle}</title>
-<style>
-  * { box-sizing: border-box; }
-  html, body {
-    margin: 0;
-    padding: 0;
-    width: 100%;
-    height: 100%;
-    overflow: hidden;
-    background: ${palette.bg};
-    color: #1E1D1B;
-    font-family: "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", system-ui, sans-serif;
-  }
-  .frame {
-    position: relative;
-    width: 100%;
-    height: 100%;
-    display: flex;
-    flex-direction: column;
-    border: 2px solid #1E1D1B;
-    background-color: ${palette.bg};
-    background-image: radial-gradient(rgba(30, 29, 27, 0.12) 1px, transparent 1px);
-    background-size: 14px 14px;
-  }
-  .tape-bar {
-    -webkit-app-region: drag;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 6px 9px;
-    background: ${palette.header};
-    border-bottom: 2px solid #1E1D1B;
-    user-select: none;
-    flex-shrink: 0;
-  }
-  .badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    font-size: 11px;
-    font-weight: 800;
-    letter-spacing: 0.02em;
-    color: #1E1D1B;
-    white-space: nowrap;
-  }
-  .controls {
-    -webkit-app-region: no-drag;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
-  }
-  .mascot-btn {
-    width: 24px;
-    height: 24px;
-    border-radius: 6px;
-    border: 1.5px solid #1E1D1B;
-    background: #FFFDF8;
-    color: #1E1D1B;
-    font-size: 12px;
-    line-height: 1;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    box-shadow: 1.5px 1.5px 0 #1E1D1B;
-    padding: 0;
-  }
-  .mascot-btn.off {
-    opacity: 0.55;
-    box-shadow: none;
-  }
-  .mascot-btn:hover {
-    background: #FDF0C4;
-  }
-  .pin-btn {
-    height: 24px;
-    padding: 0 7px;
-    border-radius: 6px;
-    border: 1.5px solid #1E1D1B;
-    background: #1E1D1B;
-    color: #FAF6EC;
-    font-size: 11px;
-    font-weight: 800;
-    line-height: 1;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    box-shadow: 1.5px 1.5px 0 rgba(30, 29, 27, 0.35);
-    white-space: nowrap;
-  }
-  .pin-btn.unpinned {
-    background: #FFFDF8;
-    color: #1E1D1B;
-    box-shadow: 1.5px 1.5px 0 #1E1D1B;
-  }
-  .pin-btn:hover {
-    opacity: 0.9;
-  }
-  .close-btn {
-    width: 24px;
-    height: 24px;
-    border-radius: 6px;
-    border: 1.5px solid #1E1D1B;
-    background: #FFFDF8;
-    color: #1E1D1B;
-    font-size: 15px;
-    font-weight: 900;
-    line-height: 1;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    box-shadow: 1.5px 1.5px 0 #1E1D1B;
-    padding: 0;
-  }
-  .close-btn:hover {
-    background: #1E1D1B;
-    color: #FAF6EC;
-  }
-  .body {
-    flex: 1;
-    overflow-y: auto;
-    padding: 12px 14px;
-  }
-  .body.has-mascot {
-    padding-bottom: 52px;
-  }
-  .frame.mascot-hidden .body.has-mascot {
-    padding-bottom: 12px;
-  }
-  .title {
-    margin: 0 0 8px 0;
-    font-size: 15px;
-    font-weight: 900;
-    line-height: 1.3;
-    letter-spacing: -0.01em;
-    word-break: break-word;
-  }
-  .text {
-    margin: 0;
-    font-size: 13px;
-    line-height: 1.6;
-    white-space: pre-wrap;
-    word-break: break-word;
-    color: #2A2825;
-  }
-  .mascot-badge {
-    position: absolute;
-    right: 10px;
-    bottom: 31px;
-    width: 42px;
-    height: 42px;
-    border-radius: 10px;
-    border: 2px solid #1E1D1B;
-    background: #FFFDF8;
-    box-shadow: 2px 2px 0 #1E1D1B;
-    overflow: hidden;
-    z-index: 5;
-    user-select: none;
-    transition: transform 120ms ease;
-  }
-  .mascot-badge:hover {
-    transform: translate(-1px, -1px);
-  }
-  .mascot-badge img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    display: block;
-    pointer-events: none;
-  }
-  .frame.mascot-hidden .mascot-badge {
-    display: none;
-  }
-  .footer {
-    padding: 5px 12px;
-    border-top: 1.5px dashed rgba(30, 29, 27, 0.25);
-    font-size: 10px;
-    font-weight: 700;
-    color: rgba(30, 29, 27, 0.65);
-    display: flex;
-    justify-content: space-between;
-    user-select: none;
-    flex-shrink: 0;
-  }
-</style>
-</head>
-<body>
-  <div id="stickyFrame" class="frame">
-    <div class="tape-bar">
-      <span class="badge">${escapeHtml(badgeText)}</span>
-      <div class="controls">
-        ${mascot ? `<button id="mascotToggleBtn" class="mascot-btn" type="button" title="${escapeHtml(mascotToggleHideTitle)}" aria-label="${escapeHtml(mascotToggleHideTitle)}" aria-pressed="true">🐾</button>` : ''}
-        <button id="pinBtn" class="pin-btn" type="button" title="${escapeHtml(pinTitle)}" aria-pressed="true">${escapeHtml(pinLabelOn)}</button>
-        <button id="closeBtn" class="close-btn" type="button" title="${escapeHtml(closeTitle)}" aria-label="${escapeHtml(closeTitle)}">×</button>
-      </div>
-    </div>
-    <div class="body${mascot ? ' has-mascot' : ''}">
-      <h1 class="title">${safeTitle}</h1>
-      <p class="text">${safeBody}</p>
-    </div>
-    ${mascot ? `<div id="mascotBadge" class="mascot-badge" title="${escapeHtml(mascotTooltip)}"><img src="${mascot.imageDataUri}" alt="${escapeHtml(mascot.name || 'Mascot')}" /></div>` : ''}
-    <div class="footer">
-      <span>${escapeHtml(footerLeft)}</span>
-      <span>${escapeHtml(footerRight)}</span>
-    </div>
-  </div>
-  <script>
-    (function () {
-      var pinned = true;
-      var mascotVisible = true;
-      var frameEl = document.getElementById('stickyFrame');
-      var mascotToggleBtn = document.getElementById('mascotToggleBtn');
-      var pinBtn = document.getElementById('pinBtn');
-      var closeBtn = document.getElementById('closeBtn');
-      var labelOn = ${JSON.stringify(pinLabelOn)};
-      var labelOff = ${JSON.stringify(pinLabelOff)};
-      var mascotHideTitle = ${JSON.stringify(mascotToggleHideTitle)};
-      var mascotShowTitle = ${JSON.stringify(mascotToggleShowTitle)};
-
-      function closeSelf() {
-        if (window.markloopSticky && typeof window.markloopSticky.close === 'function') {
-          window.markloopSticky.close().catch(function () { window.close(); });
-        } else {
-          window.close();
-        }
-      }
-
-      function renderPinState() {
-        if (!pinBtn) return;
-        pinBtn.textContent = pinned ? labelOn : labelOff;
-        pinBtn.setAttribute('aria-pressed', pinned ? 'true' : 'false');
-        if (pinned) {
-          pinBtn.classList.remove('unpinned');
-        } else {
-          pinBtn.classList.add('unpinned');
-        }
-      }
-
-      if (mascotToggleBtn && frameEl) {
-        mascotToggleBtn.addEventListener('click', function () {
-          mascotVisible = !mascotVisible;
-          if (mascotVisible) {
-            frameEl.classList.remove('mascot-hidden');
-            mascotToggleBtn.classList.remove('off');
-            mascotToggleBtn.setAttribute('aria-pressed', 'true');
-            mascotToggleBtn.setAttribute('title', mascotHideTitle);
-            mascotToggleBtn.setAttribute('aria-label', mascotHideTitle);
-          } else {
-            frameEl.classList.add('mascot-hidden');
-            mascotToggleBtn.classList.add('off');
-            mascotToggleBtn.setAttribute('aria-pressed', 'false');
-            mascotToggleBtn.setAttribute('title', mascotShowTitle);
-            mascotToggleBtn.setAttribute('aria-label', mascotShowTitle);
-          }
-        });
-      }
-
-      if (pinBtn) {
-        pinBtn.addEventListener('click', function () {
-          var next = !pinned;
-          if (window.markloopSticky && typeof window.markloopSticky.setAlwaysOnTop === 'function') {
-            window.markloopSticky.setAlwaysOnTop(next).then(function (res) {
-              pinned = res && typeof res.pinned === 'boolean' ? res.pinned : next;
-              renderPinState();
-            }).catch(function () {
-              pinned = next;
-              renderPinState();
-            });
-          } else {
-            pinned = next;
-            renderPinState();
-          }
-        });
-      }
-
-      if (closeBtn) {
-        closeBtn.addEventListener('click', closeSelf);
-      }
-
-      window.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          closeSelf();
-        }
-      });
-    })();
-  </script>
-</body>
-</html>`;
-}
-
 function openOrUpdateStickyWindow(rawSticky) {
   if (!rawSticky || typeof rawSticky !== 'object') {
     return { ok: false, windowCount: stickyWindows.size };
@@ -1558,10 +1297,10 @@ function openOrUpdateStickyWindow(rawSticky) {
         : 'cream',
     locale,
     mascot: normalizeStickyMascot(rawSticky.mascot),
+    pinned: true,
   };
 
   const palette = STICKY_ACCENTS[sticky.accent] || STICKY_ACCENTS.cream;
-  const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(buildStickyHtml(sticky))}`;
 
   try {
     const existing = stickyWindows.get(stickyId);
@@ -1569,9 +1308,12 @@ function openOrUpdateStickyWindow(rawSticky) {
       existing.setTitle(sticky.title);
       existing.setBackgroundColor(palette.bg);
       existing.setAlwaysOnTop(true, 'pop-up-menu');
-      existing.loadURL(dataUrl).catch((err) => {
-        bootLog('STICKY_ERR', `reload failed (${stickyId}): ${err instanceof Error ? err.message : String(err)}`);
-      });
+      if (stickyReadyIds.has(stickyId) && existing.webContents && !existing.webContents.isDestroyed()) {
+        // Update live via IPC without full data: URL reload flash
+        existing.webContents.send('desktop:sticky-update', sticky);
+      } else {
+        stickyPendingStates.set(stickyId, sticky);
+      }
       if (!IS_SMOKE_TEST) {
         if (existing.isMinimized()) existing.restore();
         existing.show();
@@ -1651,6 +1393,25 @@ function openOrUpdateStickyWindow(rawSticky) {
 
     stickyWin.setAlwaysOnTop(true, 'pop-up-menu');
     stickyWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    stickyWin.webContents.on('will-navigate', (event, url) => {
+      if (stickyReadyIds.has(stickyId) || !url.startsWith('data:text/html')) {
+        event.preventDefault();
+      }
+    });
+    stickyWin.webContents.once('did-finish-load', () => {
+      if (stickyWindows.get(stickyId) !== stickyWin || stickyWin.isDestroyed()) return;
+      stickyReadyIds.add(stickyId);
+      const pending = stickyPendingStates.get(stickyId);
+      if (pending) {
+        stickyPendingStates.delete(stickyId);
+        try {
+          stickyWin.webContents.send('desktop:sticky-update', pending);
+        } catch {
+          // Ignore teardown race
+        }
+      }
+    });
+
     attachContextMenu(stickyWin, { includeAiActions: false });
     stickyWindows.set(stickyId, stickyWin);
     refreshTrayMenu();
@@ -1689,6 +1450,7 @@ function openOrUpdateStickyWindow(rawSticky) {
       );
     }
 
+    const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(buildStickyHtml(sticky))}`;
     stickyWin.loadURL(dataUrl).catch((err) => {
       bootLog('STICKY_ERR', `loadURL failed (${stickyId}): ${err instanceof Error ? err.message : String(err)}`);
     });
@@ -1697,6 +1459,8 @@ function openOrUpdateStickyWindow(rawSticky) {
       if (stickyWindows.get(stickyId) === stickyWin) {
         stickyWindows.delete(stickyId);
       }
+      stickyReadyIds.delete(stickyId);
+      stickyPendingStates.delete(stickyId);
       refreshTrayMenu();
     });
 
@@ -1718,10 +1482,10 @@ function closeAllStickyWindows() {
     }
   }
   stickyWindows.clear();
+  stickyReadyIds.clear();
+  stickyPendingStates.clear();
 }
 
-const PET_WIN_WIDTH = 240;
-const PET_WIN_HEIGHT = 240;
 const VALID_PET_MOODS = new Set(['idle', 'thinking', 'celebrate', 'encourage', 'focus_done', 'error']);
 
 const DEFAULT_PET_PROFILE = {
@@ -1747,6 +1511,23 @@ function emitDesktopPetEvent(payload) {
   }
   try {
     mainWindow.webContents.send('desktop:pet-event', payload);
+  } catch {
+    // Ignore teardown race
+  }
+}
+
+function sendPetPowerState(paused) {
+  if (
+    !petWindow ||
+    petWindow.isDestroyed() ||
+    !petWindowReady ||
+    !petWindow.webContents ||
+    petWindow.webContents.isDestroyed()
+  ) {
+    return;
+  }
+  try {
+    petWindow.webContents.send('desktop:pet-power', { paused: Boolean(paused) });
   } catch {
     // Ignore teardown race
   }
@@ -1831,20 +1612,7 @@ function savePetPosition(x, y) {
   const clamped = clampPetPosition(x, y);
   const posPath = getDesktopPetPosFilePath();
   try {
-    fs.mkdirSync(path.dirname(posPath), { recursive: true });
-    const serialized = `${JSON.stringify({ x: clamped.x, y: clamped.y }, null, 2)}\n`;
-    const tmpPath = `${posPath}.${process.pid}.${Date.now()}.tmp`;
-    try {
-      fs.writeFileSync(tmpPath, serialized, 'utf8');
-      fs.renameSync(tmpPath, posPath);
-    } catch {
-      try {
-        fs.rmSync(tmpPath, { force: true });
-      } catch {
-        // Ignore temp cleanup race
-      }
-      fs.writeFileSync(posPath, serialized, 'utf8');
-    }
+    atomicWriteJson(posPath, { x: clamped.x, y: clamped.y });
   } catch (err) {
     bootLog('PET_POS_WRITE_ERR', err instanceof Error ? err.message : String(err));
   }
@@ -1946,564 +1714,6 @@ function normalizeDesktopPetPayload(raw) {
     focusTimerText,
     availableMascots,
   };
-}
-
-function safeInlineJson(obj) {
-  return JSON.stringify(obj)
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029');
-}
-
-function buildDesktopPetHtml(initialState) {
-  const isEn = initialState.locale === 'en';
-  const htmlLang = isEn ? 'en' : 'zh-CN';
-  const initialJson = safeInlineJson(initialState);
-
-  return `<!DOCTYPE html>
-<html lang="${htmlLang}">
-<head>
-<meta charset="UTF-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
-<title>${escapeHtml(initialState.name || 'MarkLoop Pet')}</title>
-<style>
-  * { box-sizing: border-box; }
-  html, body {
-    margin: 0;
-    padding: 0;
-    width: ${PET_WIN_WIDTH}px;
-    height: ${PET_WIN_HEIGHT}px;
-    background: transparent !important;
-    overflow: hidden;
-    user-select: none;
-    -webkit-user-select: none;
-    font-family: "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", system-ui, sans-serif;
-    color: #1E1D1B;
-  }
-  .pet-root {
-    position: relative;
-    width: 100%;
-    height: 100%;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: flex-end;
-    padding: 6px 8px 6px 8px;
-  }
-  .bubble-slot {
-    width: 100%;
-    min-height: 64px;
-    display: flex;
-    align-items: flex-end;
-    justify-content: center;
-    padding-bottom: 6px;
-    pointer-events: none;
-  }
-  .speech-bubble {
-    position: relative;
-    max-width: 214px;
-    padding: 6px 10px;
-    border-radius: 12px;
-    border: 2px solid #1E1D1B;
-    background: #FFFDF7;
-    box-shadow: 3px 3px 0 #1E1D1B;
-    font-size: 12px;
-    line-height: 1.36;
-    font-weight: 600;
-    color: #1E1D1B;
-    text-align: center;
-    cursor: pointer;
-    pointer-events: auto;
-    opacity: 0;
-    transform: translateY(6px) scale(0.92);
-    transition: opacity 180ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
-    visibility: hidden;
-    word-break: break-word;
-  }
-  .speech-bubble.visible {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-    visibility: visible;
-  }
-  .speech-bubble::before {
-    content: "";
-    position: absolute;
-    left: 50%;
-    bottom: -9px;
-    transform: translateX(-50%);
-    border-width: 8px 7px 0 7px;
-    border-style: solid;
-    border-color: #1E1D1B transparent transparent transparent;
-  }
-  .speech-bubble::after {
-    content: "";
-    position: absolute;
-    left: 50%;
-    bottom: -6px;
-    transform: translateX(-50%);
-    border-width: 6px 5px 0 5px;
-    border-style: solid;
-    border-color: #FFFDF7 transparent transparent transparent;
-  }
-  .bubble-text {
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
-  .pet-interactive {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: flex-end;
-  }
-  .pet-stage {
-    position: relative;
-    width: 128px;
-    height: 128px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    cursor: grab;
-    touch-action: none;
-  }
-  .pet-root.dragging .pet-stage {
-    cursor: grabbing;
-  }
-  .pet-avatar,
-  .pet-fallback {
-    width: 128px;
-    height: 128px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    pointer-events: none;
-    filter: drop-shadow(0 4px 6px rgba(30, 29, 27, 0.28));
-    animation: petFloat 3.2s ease-in-out infinite;
-    transform-origin: center bottom;
-    will-change: transform;
-  }
-  .pet-avatar {
-    object-fit: contain;
-    display: block;
-  }
-  .pet-avatar.hidden,
-  .pet-fallback.hidden {
-    display: none;
-  }
-  .pet-stage.poked .pet-avatar,
-  .pet-stage.poked .pet-fallback {
-    animation: petPoke 460ms cubic-bezier(0.22, 1, 0.36, 1) 1;
-  }
-  .mood-spark {
-    position: absolute;
-    top: 2px;
-    right: 4px;
-    font-size: 16px;
-    line-height: 1;
-    pointer-events: none;
-    opacity: 0;
-    transform: scale(0.7);
-    transition: opacity 180ms ease, transform 180ms ease;
-    filter: drop-shadow(0 1px 1px rgba(30, 29, 27, 0.35));
-  }
-  .mood-spark.visible {
-    opacity: 1;
-    transform: scale(1);
-  }
-  @keyframes petFloat {
-    0%, 100% { transform: translateY(0px); }
-    50% { transform: translateY(-4px); }
-  }
-  @keyframes petPoke {
-    0% { transform: scale(1, 1) translateY(0px); }
-    22% { transform: scale(1.12, 0.88) translateY(4px); }
-    52% { transform: scale(0.93, 1.09) translateY(-10px); }
-    78% { transform: scale(1.04, 0.96) translateY(1px); }
-    100% { transform: scale(1, 1) translateY(0px); }
-  }
-  .foot-strip {
-    position: relative;
-    height: 28px;
-    margin-top: 4px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 100%;
-  }
-  .timer-pill {
-    display: none;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 9px;
-    border-radius: 999px;
-    border: 1.5px solid #1E1D1B;
-    background: #FFFDF7;
-    box-shadow: 2px 2px 0 #1E1D1B;
-    font-size: 11px;
-    font-weight: 700;
-    font-variant-numeric: tabular-nums;
-    letter-spacing: 0.02em;
-    color: #1E1D1B;
-    white-space: nowrap;
-    transition: opacity 150ms ease;
-  }
-  .timer-pill.active {
-    display: inline-flex;
-  }
-  .hover-bar {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 5px;
-    opacity: 0;
-    pointer-events: none;
-    transform: translateY(4px);
-    transition: opacity 150ms ease, transform 150ms ease;
-  }
-  .pet-interactive:hover .hover-bar {
-    opacity: 1;
-    pointer-events: auto;
-    transform: translateY(0);
-  }
-  .pet-interactive:hover .timer-pill.active {
-    opacity: 0;
-    pointer-events: none;
-  }
-  .pet-root.dragging .hover-bar {
-    opacity: 0 !important;
-    pointer-events: none !important;
-  }
-  .pill-btn {
-    height: 22px;
-    padding: 0 8px;
-    border-radius: 999px;
-    border: 1.5px solid #1E1D1B;
-    background: #FFFDF7;
-    color: #1E1D1B;
-    font-size: 11px;
-    font-weight: 700;
-    line-height: 1;
-    cursor: pointer;
-    box-shadow: 1.5px 1.5px 0 #1E1D1B;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    transition: transform 90ms ease, background 120ms ease;
-    white-space: nowrap;
-  }
-  .pill-btn:hover {
-    background: #FDF0C4;
-    transform: translate(-0.5px, -0.5px);
-  }
-  .pill-btn:active {
-    transform: translate(1px, 1px);
-    box-shadow: none;
-  }
-  .pill-btn.hidden {
-    display: none;
-  }
-</style>
-</head>
-<body>
-  <div id="petRoot" class="pet-root">
-    <div class="bubble-slot">
-      <div id="speechBubble" class="speech-bubble" role="status" aria-live="polite">
-        <span id="bubbleText" class="bubble-text"></span>
-      </div>
-    </div>
-    <div class="pet-interactive">
-      <div id="petStage" class="pet-stage">
-        <span id="moodSpark" class="mood-spark" aria-hidden="true"></span>
-        <img id="petAvatar" class="pet-avatar${initialState.imageDataUri ? '' : ' hidden'}" draggable="false"${initialState.imageDataUri ? ` src="${initialState.imageDataUri}"` : ''} alt="${escapeHtml(initialState.name)}" />
-        <div id="petFallbackSvg" class="pet-fallback${initialState.imageDataUri ? ' hidden' : ''}" aria-hidden="true">
-          <svg width="108" height="108" viewBox="0 0 112 112" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <rect x="14" y="16" width="84" height="84" rx="28" fill="#1E1D1B" opacity="0.92" />
-            <rect x="10" y="12" width="84" height="84" rx="28" fill="#FFFDF7" stroke="#1E1D1B" stroke-width="3.5" />
-            <rect x="17" y="19" width="70" height="70" rx="22" stroke="#1E1D1B" stroke-width="1.5" stroke-dasharray="4 4" opacity="0.32" />
-            <path d="M52 24 C55 39 63 47 78 50 C63 53 55 61 52 76 C49 61 41 53 26 50 C41 47 49 39 52 24 Z" fill="#FDF0C4" stroke="#1E1D1B" stroke-width="3" stroke-linejoin="round" />
-            <circle cx="46" cy="49" r="2.6" fill="#1E1D1B" />
-            <circle cx="58" cy="49" r="2.6" fill="#1E1D1B" />
-            <path d="M49 55 Q52 58 55 55" stroke="#1E1D1B" stroke-width="2.2" stroke-linecap="round" fill="none" />
-            <circle cx="41.5" cy="53" r="2.6" fill="#F8C7BC" />
-            <circle cx="62.5" cy="53" r="2.6" fill="#F8C7BC" />
-            <path d="M77 25 L79 31 L85 33 L79 35 L77 41 L75 35 L69 33 L75 31 Z" fill="#E8DDFD" stroke="#1E1D1B" stroke-width="2" stroke-linejoin="round" />
-            <path d="M29 68 L30.5 72 L34.5 73.5 L30.5 75 L29 79 L27.5 75 L23.5 73.5 L27.5 72 Z" fill="#D4F3E4" stroke="#1E1D1B" stroke-width="1.8" stroke-linejoin="round" />
-          </svg>
-        </div>
-      </div>
-      <div class="foot-strip">
-        <span id="timerPill" class="timer-pill"></span>
-        <div id="hoverBar" class="hover-bar">
-          <button id="btnMain" class="pill-btn" type="button"></button>
-          <button id="btnSwap" class="pill-btn" type="button"></button>
-          <button id="btnHide" class="pill-btn" type="button"></button>
-        </div>
-      </div>
-    </div>
-  </div>
-  <script>
-    (function () {
-      var state = ${initialJson};
-      var rootEl = document.getElementById('petRoot');
-      var bubbleEl = document.getElementById('speechBubble');
-      var bubbleTextEl = document.getElementById('bubbleText');
-      var stageEl = document.getElementById('petStage');
-      var avatarEl = document.getElementById('petAvatar');
-      var fallbackEl = document.getElementById('petFallbackSvg');
-      var sparkEl = document.getElementById('moodSpark');
-      var timerPillEl = document.getElementById('timerPill');
-      var btnMain = document.getElementById('btnMain');
-      var btnSwap = document.getElementById('btnSwap');
-      var btnHide = document.getElementById('btnHide');
-
-      var bubbleTimer = null;
-      var pokeTimer = null;
-      var quoteIdx = -1;
-      var lastBubbleShown = '';
-
-      function showBubble(text) {
-        var clean = typeof text === 'string' ? text.trim() : '';
-        if (!clean) return;
-        bubbleTextEl.textContent = clean;
-        bubbleEl.classList.add('visible');
-        lastBubbleShown = clean;
-        if (bubbleTimer) clearTimeout(bubbleTimer);
-        bubbleTimer = setTimeout(function () {
-          bubbleEl.classList.remove('visible');
-        }, 5500);
-      }
-
-      function hideBubble() {
-        if (bubbleTimer) {
-          clearTimeout(bubbleTimer);
-          bubbleTimer = null;
-        }
-        bubbleEl.classList.remove('visible');
-      }
-
-      function triggerPokeAnimation() {
-        stageEl.classList.remove('poked');
-        void stageEl.offsetWidth;
-        stageEl.classList.add('poked');
-        if (pokeTimer) clearTimeout(pokeTimer);
-        pokeTimer = setTimeout(function () {
-          stageEl.classList.remove('poked');
-        }, 480);
-      }
-
-      function pickNextQuote() {
-        var list = Array.isArray(state.quotes) && state.quotes.length > 0 ? state.quotes : [];
-        if (list.length === 0) return state.name || '';
-        quoteIdx = (quoteIdx + 1) % list.length;
-        return list[quoteIdx];
-      }
-
-      function updateSpark(mood) {
-        var icon = '';
-        if (mood === 'celebrate') icon = '✨';
-        else if (mood === 'thinking') icon = '💭';
-        else if (mood === 'focus_done') icon = '🎉';
-        else if (mood === 'encourage') icon = '💪';
-        else if (mood === 'error') icon = '⚡';
-        sparkEl.textContent = icon;
-        if (icon) sparkEl.classList.add('visible');
-        else sparkEl.classList.remove('visible');
-      }
-
-      function applyState(next, isInitial) {
-        var prevId = state ? state.id : '';
-        var prevMood = state ? state.mood : 'idle';
-        state = next || state;
-        var isEn = state.locale === 'en';
-        document.documentElement.lang = isEn ? 'en' : 'zh-CN';
-        document.title = state.name || 'MarkLoop Pet';
-
-        if (state.imageDataUri) {
-          if (avatarEl.getAttribute('src') !== state.imageDataUri) {
-            avatarEl.setAttribute('src', state.imageDataUri);
-          }
-          avatarEl.classList.remove('hidden');
-          if (fallbackEl) fallbackEl.classList.add('hidden');
-        } else {
-          if (avatarEl.hasAttribute('src')) {
-            avatarEl.removeAttribute('src');
-          }
-          avatarEl.classList.add('hidden');
-          if (fallbackEl) fallbackEl.classList.remove('hidden');
-        }
-        avatarEl.setAttribute('alt', state.name || 'Desktop Pet');
-        stageEl.setAttribute(
-          'title',
-          isEn
-            ? (state.name || 'Desktop Pet') + ' · Click to poke · Drag to move · Double-click for MarkLoop'
-            : (state.name || '桌宠') + ' · 点我戳一戳 · 拖拽移动 · 双击唤回主窗'
-        );
-
-        btnMain.textContent = isEn ? 'Main' : '主窗';
-        btnSwap.textContent = isEn ? 'Swap' : '换只';
-        btnHide.textContent = isEn ? 'Hide' : '收起';
-        var canSwap = Array.isArray(state.availableMascots) && state.availableMascots.length > 1;
-        btnSwap.classList.toggle('hidden', !canSwap);
-
-        if (state.focusTimerText) {
-          timerPillEl.textContent = '⏱ ' + state.focusTimerText;
-          timerPillEl.classList.add('active');
-        } else {
-          timerPillEl.textContent = '';
-          timerPillEl.classList.remove('active');
-        }
-
-        updateSpark(state.mood);
-
-        if (state.bubbleText && (isInitial || state.bubbleText !== lastBubbleShown || prevId !== state.id || prevMood !== state.mood)) {
-          showBubble(state.bubbleText);
-          if (!isInitial && (state.mood === 'celebrate' || state.mood === 'focus_done' || prevId !== state.id)) {
-            triggerPokeAnimation();
-          }
-        } else if (!isInitial && prevId && state.id && prevId !== state.id) {
-          quoteIdx = -1;
-          triggerPokeAnimation();
-          showBubble(pickNextQuote());
-        }
-      }
-
-      bubbleEl.addEventListener('click', function (e) {
-        e.stopPropagation();
-        hideBubble();
-      });
-
-      btnMain.addEventListener('click', function (e) {
-        e.stopPropagation();
-        if (window.petBridge) window.petBridge.focusMain();
-      });
-
-      btnSwap.addEventListener('click', function (e) {
-        e.stopPropagation();
-        if (window.petBridge) window.petBridge.switchNextMascot();
-      });
-
-      btnHide.addEventListener('click', function (e) {
-        e.stopPropagation();
-        if (window.petBridge) window.petBridge.closePet();
-      });
-
-      // Pointer drag (zero DPI drift via screenX/screenY delta from DIP window position) + poke click
-      var pointerActive = false;
-      var activePointerId = null;
-      var dragged = false;
-      var startScreenX = 0;
-      var startScreenY = 0;
-      var startWinX = 0;
-      var startWinY = 0;
-      var latestTargetX = 0;
-      var latestTargetY = 0;
-      var rafScheduled = false;
-
-      stageEl.addEventListener('pointerdown', function (e) {
-        if (e.button !== 0) return;
-        pointerActive = true;
-        activePointerId = e.pointerId;
-        dragged = false;
-        startScreenX = e.screenX;
-        startScreenY = e.screenY;
-        startWinX = window.screenX;
-        startWinY = window.screenY;
-        latestTargetX = startWinX;
-        latestTargetY = startWinY;
-        try {
-          stageEl.setPointerCapture(e.pointerId);
-        } catch (err) {}
-        if (window.petBridge && typeof window.petBridge.getPosition === 'function') {
-          window.petBridge.getPosition().then(function (pos) {
-            if (!pointerActive || dragged) return;
-            if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
-              startWinX = pos.x;
-              startWinY = pos.y;
-              latestTargetX = pos.x;
-              latestTargetY = pos.y;
-            }
-          }).catch(function () {});
-        }
-      });
-
-      stageEl.addEventListener('pointermove', function (e) {
-        if (!pointerActive || e.pointerId !== activePointerId) return;
-        var dx = Math.round(e.screenX - startScreenX);
-        var dy = Math.round(e.screenY - startScreenY);
-        if (!dragged && Math.hypot(dx, dy) >= 4) {
-          dragged = true;
-          rootEl.classList.add('dragging');
-        }
-        if (dragged) {
-          latestTargetX = startWinX + dx;
-          latestTargetY = startWinY + dy;
-          if (!rafScheduled) {
-            rafScheduled = true;
-            requestAnimationFrame(function () {
-              rafScheduled = false;
-              if (pointerActive && dragged && window.petBridge) {
-                window.petBridge.setPosition(latestTargetX, latestTargetY);
-              }
-            });
-          }
-        }
-      });
-
-      function finishPointer(e, canceled) {
-        if (!pointerActive || (activePointerId !== null && e.pointerId !== activePointerId)) return;
-        var wasDragged = dragged;
-        pointerActive = false;
-        activePointerId = null;
-        dragged = false;
-        rootEl.classList.remove('dragging');
-        try {
-          stageEl.releasePointerCapture(e.pointerId);
-        } catch (err) {}
-        if (wasDragged) {
-          if (window.petBridge && typeof window.petBridge.savePosition === 'function') {
-            window.petBridge.savePosition(latestTargetX, latestTargetY);
-          }
-        } else if (!canceled) {
-          triggerPokeAnimation();
-          showBubble(pickNextQuote());
-          if (window.petBridge && typeof window.petBridge.notifyPoked === 'function') {
-            window.petBridge.notifyPoked();
-          }
-        }
-      }
-
-      stageEl.addEventListener('pointerup', function (e) { finishPointer(e, false); });
-      stageEl.addEventListener('pointercancel', function (e) { finishPointer(e, true); });
-
-      stageEl.addEventListener('dblclick', function (e) {
-        e.preventDefault();
-        if (window.petBridge && typeof window.petBridge.focusMain === 'function') {
-          window.petBridge.focusMain();
-        }
-      });
-
-      document.addEventListener('contextmenu', function (e) {
-        e.preventDefault();
-        if (window.petBridge && typeof window.petBridge.openContextMenu === 'function') {
-          window.petBridge.openContextMenu();
-        }
-      });
-
-      if (window.petBridge && typeof window.petBridge.onUpdate === 'function') {
-        window.petBridge.onUpdate(function (nextState) {
-          applyState(nextState, false);
-        });
-      }
-
-      applyState(state, true);
-    })();
-  </script>
-</body>
-</html>`;
 }
 
 function switchToNextDesktopPetMascot() {
@@ -2643,7 +1853,7 @@ function openOrUpdateDesktopPetWindow(rawPayload, options = {}) {
     win.setAlwaysOnTop(true, 'floating');
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', (event, url) => {
-      if (!url.startsWith('data:text/html')) {
+      if (petWindowReady || !url.startsWith('data:text/html')) {
         event.preventDefault();
       }
     });
@@ -2654,6 +1864,9 @@ function openOrUpdateDesktopPetWindow(rawPayload, options = {}) {
       try {
         // Re-assert topmost after transparent layered HWND initialization on Windows
         win.setAlwaysOnTop(true, 'floating');
+        if (!IS_SMOKE_TEST) {
+          win.setIgnoreMouseEvents(true, { forward: true });
+        }
       } catch {
         // Ignore teardown race
       }
@@ -2672,6 +1885,7 @@ function openOrUpdateDesktopPetWindow(rawPayload, options = {}) {
       revealed = true;
       try {
         win.setAlwaysOnTop(true, 'floating');
+        win.setIgnoreMouseEvents(true, { forward: true });
         win.showInactive();
         bootLog('PET_OPEN', JSON.stringify({ id: nextState.id, reason, bounds: win.getBounds() }));
       } catch (err) {
@@ -2823,10 +2037,7 @@ function attachContextMenu(win, options = {}) {
     const isEn = readLocaleFromDisk() === 'en';
     const flags = params.editFlags || {};
     const sel = typeof params.selectionText === 'string' ? params.selectionText.trim() : '';
-    const linkUrl =
-      typeof params.linkURL === 'string' && /^https?:\/\//i.test(params.linkURL.trim())
-        ? params.linkURL.trim()
-        : '';
+    const linkUrl = parseSafeExternalHttpUrl(params.linkURL) || '';
 
     const items = [];
 
@@ -2848,8 +2059,17 @@ function attachContextMenu(win, options = {}) {
     } else if (sel.length > 0) {
       items.push({
         label: isEn ? 'Copy' : '复制',
-        role: 'copy',
         enabled: flags.canCopy !== false,
+        click: () => {
+          try {
+            // Write clean plain text directly so focus shifts never drop Copy and rich HTML/tables don't paste as broken boxes
+            clipboard.writeText(sel);
+          } catch {
+            if (!win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
+              win.webContents.copy();
+            }
+          }
+        },
       });
 
       if (includeAiActions) {
@@ -2918,15 +2138,102 @@ function attachContextMenu(win, options = {}) {
   });
 }
 
+function attachCrashAndResponsivenessRecovery(win) {
+  if (!win || win.isDestroyed()) return;
+
+  win.webContents.on('render-process-gone', async (_event, details) => {
+    const reason = details && details.reason ? String(details.reason) : 'unknown';
+    const exitCode = details && typeof details.exitCode === 'number' ? details.exitCode : -1;
+    bootLog('RENDERER_GONE', JSON.stringify({ reason, exitCode }));
+    if (isQuitting || isShuttingDown || IS_SMOKE_TEST || reason === 'clean-exit') {
+      return;
+    }
+    if (recoveryDialogPending || win.isDestroyed()) return;
+    recoveryDialogPending = true;
+    try {
+      const isEn = readLocaleFromDisk() === 'en';
+      const res = await dialog.showMessageBox(win, {
+        type: 'warning',
+        title: isEn ? 'MarkLoop Renderer Crashed' : '圈圈划划 界面进程异常退出',
+        message: isEn
+          ? 'The workspace renderer stopped unexpectedly. Your local vault data is safe.'
+          : '界面渲染进程意外中断，你的本地知识库数据完好无损。',
+        detail: isEn ? `Reason: ${reason}` : `退出原因: ${reason}`,
+        buttons: isEn ? ['Reload Workspace', 'Quit'] : ['重新加载界面', '退出应用'],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+      });
+      if (res.response === 0 && !win.isDestroyed()) {
+        if (activeLocalOrigin) {
+          win.loadURL(activeLocalOrigin).catch((err) => {
+            bootLog('RENDERER_RELOAD_ERR', err instanceof Error ? err.message : String(err));
+          });
+        } else {
+          win.webContents.reload();
+        }
+      } else {
+        await performFullQuit();
+      }
+    } catch (err) {
+      bootLog('RECOVERY_DIALOG_ERR', err instanceof Error ? err.message : String(err));
+    } finally {
+      recoveryDialogPending = false;
+    }
+  });
+
+  win.on('unresponsive', async () => {
+    bootLog('WINDOW_UNRESPONSIVE', 'Main window became unresponsive.');
+    if (isQuitting || isShuttingDown || IS_SMOKE_TEST || unresponsiveDialogPending || win.isDestroyed()) {
+      return;
+    }
+    unresponsiveDialogPending = true;
+    try {
+      const isEn = readLocaleFromDisk() === 'en';
+      const res = await dialog.showMessageBox(win, {
+        type: 'warning',
+        title: isEn ? 'MarkLoop Not Responding' : '圈圈划划 暂时无响应',
+        message: isEn
+          ? 'The window is not responding. Would you like to keep waiting or reload?'
+          : '主窗口暂时无响应，要继续等待还是重新加载界面？',
+        buttons: isEn ? ['Keep Waiting', 'Reload Window'] : ['继续等待', '重新加载'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      if (res.response === 1 && !win.isDestroyed()) {
+        if (activeLocalOrigin) {
+          win.loadURL(activeLocalOrigin).catch(() => {});
+        } else {
+          win.webContents.reload();
+        }
+      }
+    } catch {
+      // Ignore dialog errors
+    } finally {
+      unresponsiveDialogPending = false;
+    }
+  });
+
+  win.on('responsive', () => {
+    bootLog('WINDOW_RESPONSIVE', 'Main window recovered responsiveness.');
+  });
+}
+
 function createMainWindow() {
+  const initialState = resolveInitialMainWindowState(screen, resolvedUserDataDir);
+  currentWindowBgColor = initialState.backgroundColor;
+
   const win = new BrowserWindow({
-    width: 1440,
-    height: 900,
-    minWidth: 1024,
-    minHeight: 680,
-    center: true,
+    width: initialState.width,
+    height: initialState.height,
+    minWidth: initialState.minWidth,
+    minHeight: initialState.minHeight,
+    ...(Number.isFinite(initialState.x) && Number.isFinite(initialState.y)
+      ? { x: initialState.x, y: initialState.y }
+      : { center: true }),
     title: '圈圈划划',
-    backgroundColor: '#FAF6EC',
+    backgroundColor: initialState.backgroundColor,
     autoHideMenuBar: true,
     show: !IS_SMOKE_TEST,
     icon: resolveWindowIcon(),
@@ -2940,8 +2247,24 @@ function createMainWindow() {
 
   win.setMenuBarVisibility(false);
   attachContextMenu(win, { includeAiActions: true });
+  attachCrashAndResponsivenessRecovery(win);
+
+  if (initialState.isMaximized && !IS_SMOKE_TEST) {
+    try {
+      win.maximize();
+    } catch {
+      // Ignore maximize race
+    }
+  }
+
+  win.on('resize', () => persistMainWindowState(win, false));
+  win.on('move', () => persistMainWindowState(win, false));
+  win.on('maximize', () => persistMainWindowState(win, true));
+  win.on('unmaximize', () => persistMainWindowState(win, true));
 
   win.on('close', (event) => {
+    persistMainWindowState(win, true);
+
     if (isQuitting || isShuttingDown || IS_SMOKE_TEST) {
       closeAllStickyWindows();
       closeDesktopPetWindow({ silent: true });
@@ -2962,11 +2285,8 @@ function createMainWindow() {
     }
 
     if (behavior === 'quit') {
-      isQuitting = true;
-      isShuttingDown = true;
-      closeAllStickyWindows();
-      closeDesktopPetWindow({ silent: true });
-      destroyTray();
+      event.preventDefault();
+      void performFullQuit();
       return;
     }
 
@@ -3002,20 +2322,86 @@ function createMainWindow() {
   return win;
 }
 
+function clampAllWindowsToVisibleDisplays() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    ensureWindowOnVisibleDisplay(screen, mainWindow, MIN_MAIN_WIDTH, MIN_MAIN_HEIGHT);
+  }
+  for (const stickyWin of Array.from(stickyWindows.values())) {
+    ensureWindowOnVisibleDisplay(screen, stickyWin, 250, 190);
+  }
+  if (petWindow && !petWindow.isDestroyed()) {
+    try {
+      const [px, py] = petWindow.getPosition();
+      const clamped = clampPetPosition(px, py);
+      if (clamped.x !== px || clamped.y !== py) {
+        petWindow.setPosition(clamped.x, clamped.y, false);
+      }
+    } catch {
+      // Ignore pet display-clamp race
+    }
+  }
+}
+
+function registerDisplayAndPowerHandlers() {
+  const onDisplayChanged = () => {
+    clampAllWindowsToVisibleDisplays();
+  };
+  screen.on('display-removed', onDisplayChanged);
+  screen.on('display-metrics-changed', onDisplayChanged);
+
+  powerMonitor.on('suspend', () => {
+    sendPetPowerState(true);
+    bootLog('POWER_SUSPEND', 'System suspending; paused idle desktop pet animation.');
+  });
+
+  powerMonitor.on('lock-screen', () => {
+    sendPetPowerState(true);
+  });
+
+  powerMonitor.on('unlock-screen', () => {
+    sendPetPowerState(false);
+  });
+
+  powerMonitor.on('resume', () => {
+    sendPetPowerState(false);
+    clampAllWindowsToVisibleDisplays();
+    refreshTrayMenu();
+    if (activeLocalOrigin) {
+      httpGetJson(`${activeLocalOrigin}/api/health`, 2500)
+        .then((res) => {
+          bootLog('POWER_RESUME', JSON.stringify({ healthStatus: res.statusCode }));
+        })
+        .catch((err) => {
+          bootLog('POWER_RESUME_WARN', err instanceof Error ? err.message : String(err));
+        });
+    } else {
+      bootLog('POWER_RESUME', 'System resumed.');
+    }
+  });
+}
+
 function bindNavigationGuards(win, localOrigin) {
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url) && !url.startsWith(localOrigin)) {
-      shell.openExternal(url).catch(() => {});
+    if (!isExactOriginMatch(url, localOrigin)) {
+      const safeExternal = parseSafeExternalHttpUrl(url);
+      if (safeExternal) {
+        shell.openExternal(safeExternal).catch(() => {});
+      }
     }
     return { action: 'deny' };
   });
 
   win.webContents.on('will-navigate', (event, url) => {
-    if (!url.startsWith(localOrigin) && !url.startsWith('data:text/html')) {
-      event.preventDefault();
-      if (/^https?:\/\//i.test(url)) {
-        shell.openExternal(url).catch(() => {});
-      }
+    if (isExactOriginMatch(url, localOrigin)) {
+      return;
+    }
+    if (!mainAppLoaded && typeof url === 'string' && url.startsWith('data:text/html')) {
+      return;
+    }
+    event.preventDefault();
+    const safeExternal = parseSafeExternalHttpUrl(url);
+    if (safeExternal) {
+      shell.openExternal(safeExternal).catch(() => {});
     }
   });
 }
@@ -3047,8 +2433,10 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
         hasFloatSticky: Boolean(bridge && typeof bridge.floatSticky === 'function'),
         hasListCaptureSources: Boolean(bridge && typeof bridge.listCaptureSources === 'function'),
         hasSelectCaptureSource: Boolean(bridge && typeof bridge.selectCaptureSource === 'function'),
+        hasCaptureCurrentView: Boolean(bridge && typeof bridge.captureCurrentView === 'function'),
         hasGetCloseBehavior: Boolean(bridge && typeof bridge.getCloseBehavior === 'function'),
         hasSetCloseBehavior: Boolean(bridge && typeof bridge.setCloseBehavior === 'function'),
+        hasSetWindowBg: Boolean(bridge && typeof bridge.setWindowBackgroundColor === 'function'),
         hasOnCloseRequested: Boolean(bridge && typeof bridge.onCloseRequested === 'function'),
         hasRespondCloseRequest: Boolean(bridge && typeof bridge.respondCloseRequest === 'function'),
         hasOnCloseBehaviorChanged: Boolean(bridge && typeof bridge.onCloseBehaviorChanged === 'function'),
@@ -3082,6 +2470,32 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
       probe.hasIsDesktopPetOpen &&
       probe.hasOnDesktopPetEvent,
   );
+
+  let setWindowBgIpcOk = false;
+  if (probe && probe.hasSetWindowBg) {
+    try {
+      const bgCheck = await win.webContents.executeJavaScript(
+        `(async () => {
+          const rDark = await window.learningOSDesktop.setWindowBackgroundColor('#17181B');
+          const rBad = await window.learningOSDesktop.setWindowBackgroundColor('not-a-color');
+          const rLight = await window.learningOSDesktop.setWindowBackgroundColor('#FAF6EC');
+          return { rDark, rBad, rLight };
+        })()`,
+        true,
+      );
+      setWindowBgIpcOk = Boolean(
+        bgCheck &&
+          bgCheck.rDark &&
+          bgCheck.rDark.ok === true &&
+          bgCheck.rBad &&
+          bgCheck.rBad.ok === false &&
+          bgCheck.rLight &&
+          bgCheck.rLight.ok === true,
+      );
+    } catch {
+      setWindowBgIpcOk = false;
+    }
+  }
 
   let floatStickyIpcOk = false;
   let stickyPinToggleOk = false;
@@ -3148,7 +2562,6 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
   let desktopPetFallbackDetail = null;
   if (hasDesktopPetBridge) {
     try {
-      // 1. Open with empty default slot (imageSrc: '') -> must render inline SVG sparkle fallback with 0 broken <img>
       const openRes = await win.webContents.executeJavaScript(
         `window.learningOSDesktop.openDesktopPet({
           id: 'default',
@@ -3223,7 +2636,6 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
         );
       }
 
-      // 2. Update with a synthetic transparent PNG data URI -> must switch cleanly to <img> and hide SVG fallback
       const updateRes = await win.webContents.executeJavaScript(
         `window.learningOSDesktop.updateDesktopPet({
           id: 'custom',
@@ -3257,7 +2669,6 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
         );
       }
 
-      // 3. Close cleanly -> isDesktopPetOpen === false
       const closeRes = await win.webContents.executeJavaScript(
         `window.learningOSDesktop.closeDesktopPet()`,
         true,
@@ -3336,7 +2747,10 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
       probe.hasFloatSticky &&
       probe.hasListCaptureSources &&
       probe.hasSelectCaptureSource &&
+      Boolean(probe.hasCaptureCurrentView) &&
       hasCloseBridge &&
+      Boolean(probe.hasSetWindowBg) &&
+      setWindowBgIpcOk &&
       Boolean(probe.hasContextActionBridge) &&
       hasDesktopPetBridge &&
       floatStickyIpcOk &&
@@ -3360,7 +2774,10 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
     platform: probe ? probe.platform : null,
     hasFloatSticky: probe ? probe.hasFloatSticky : false,
     hasCaptureBridge: Boolean(probe && probe.hasListCaptureSources && probe.hasSelectCaptureSource),
+    hasCaptureCurrentView: Boolean(probe && probe.hasCaptureCurrentView),
     hasCloseBridge,
+    hasSetWindowBg: Boolean(probe && probe.hasSetWindowBg),
+    setWindowBgIpcOk,
     hasContextActionBridge: Boolean(probe && probe.hasContextActionBridge),
     hasDesktopPetBridge,
     floatStickyIpcOk,
@@ -3402,6 +2819,7 @@ if (!IS_SMOKE_TEST) {
   if (!gotLock) {
     bootLog('SINGLE_INSTANCE', 'Another instance is already running; exiting cleanly.');
     shouldBoot = false;
+    quitFinalized = true;
     app.quit();
   } else {
     app.on('second-instance', () => {
@@ -3410,52 +2828,50 @@ if (!IS_SMOKE_TEST) {
   }
 }
 
-app.on('before-quit', () => {
-  isQuitting = true;
-  isShuttingDown = true;
-  closeAllStickyWindows();
-  closeDesktopPetWindow({ silent: true });
-  destroyTray();
-  stopEmbeddedServerAsync().catch(() => {});
+app.on('before-quit', (event) => {
+  if (quitFinalized || IS_SMOKE_TEST) {
+    return;
+  }
+  event.preventDefault();
+  void performFullQuit();
 });
 
 app.on('window-all-closed', () => {
   if (!isQuitting && !IS_SMOKE_TEST && mainWindow && !mainWindow.isDestroyed()) {
     return;
   }
-  performFullQuit();
+  void performFullQuit();
 });
 
 process.on('SIGINT', () => {
-  isQuitting = true;
-  isShuttingDown = true;
-  closeAllStickyWindows();
-  closeDesktopPetWindow({ silent: true });
-  destroyTray();
-  stopEmbeddedServerAsync()
-    .catch(() => {})
-    .finally(() => {
-      app.exit(0);
-    });
+  void performFullQuit().finally(() => {
+    app.exit(0);
+  });
 });
 
 process.on('SIGTERM', () => {
-  isQuitting = true;
-  isShuttingDown = true;
-  closeAllStickyWindows();
-  closeDesktopPetWindow({ silent: true });
-  destroyTray();
-  stopEmbeddedServerAsync()
-    .catch(() => {})
-    .finally(() => {
-      app.exit(0);
-    });
+  void performFullQuit().finally(() => {
+    app.exit(0);
+  });
 });
 
 if (shouldBoot) {
   app.whenReady().then(async () => {
+    // Refuse to silently leak portable userData into %APPDATA% if portable directory is read-only
+    if (portableWriteFailure && !IS_SMOKE_TEST) {
+      dialog.showErrorBox(
+        '圈圈划划 便携模式目录不可写 / Portable Folder Not Writable',
+        `检测到便携模式标记（portable.flag / MarkLoopData），但以下数据目录无法写入：\n${portableWriteFailure.portableDataDir}\n\n为避免数据意外写入 %APPDATA%，应用已停止启动。请将整个便携目录移动到非只读位置（如 D:\\MarkLoop）或检查文件夹权限后重试。`,
+      );
+      quitFinalized = true;
+      app.exit(1);
+      return;
+    }
+
     registerIpcHandlers();
+    registerPermissionHandlers();
     registerDisplayMediaHandler();
+    registerDisplayAndPowerHandlers();
 
     // Open visible manga splash window immediately so double-clicking gives instant response (<300ms)
     const win = createMainWindow();
@@ -3484,6 +2900,7 @@ if (shouldBoot) {
     try {
       const serverInfo = await startInProcessServer();
       const localOrigin = `http://127.0.0.1:${serverInfo.port}`;
+      activeLocalOrigin = localOrigin;
       bindNavigationGuards(win, localOrigin);
       await win.loadURL(localOrigin);
       mainAppLoaded = true;
@@ -3510,13 +2927,14 @@ if (shouldBoot) {
         if (!win.isDestroyed()) {
           win.destroy();
         }
-        await stopEmbeddedServerAsync();
+        await stopEmbeddedServerAsync(3000);
+        quitFinalized = true;
         app.exit(ok ? 0 : 1);
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       bootLog('BOOT_ERROR', err instanceof Error ? err.stack || message : message);
-      await stopEmbeddedServerAsync();
+      await stopEmbeddedServerAsync(3000);
 
       if (IS_SMOKE_TEST) {
         const failLine = `[DESKTOP_SMOKE_FAIL] ${JSON.stringify({ ok: false, error: message })}\n`;
@@ -3528,6 +2946,7 @@ if (shouldBoot) {
           }
         }
         safeStderr(failLine);
+        quitFinalized = true;
         app.exit(1);
         return;
       }
@@ -3542,6 +2961,7 @@ if (shouldBoot) {
         }
         dialog.showErrorBox('圈圈划划 启动失败', message);
       }
+      quitFinalized = true;
       app.exit(1);
     }
   });

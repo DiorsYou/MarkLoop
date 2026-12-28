@@ -22,8 +22,14 @@ import {
   Link2,
   MessageSquare,
   PanelRightOpen,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+  X,
 } from 'lucide-react';
 import { getPluginChatScopeId, useOSStore } from '../../store/useOSStore';
+import { useIsDesktopViewport } from '../../lib/viewport';
+import { SketchMarkdown } from '../common/SketchMarkdown';
 import { PluginIcon } from '../icons/PluginIcons';
 import { AgentPane } from './AgentPane';
 import {
@@ -189,7 +195,11 @@ function MobileStreamingDot({
 }) {
   const pluginScopeId = getPluginChatScopeId(pluginId);
   const isStreaming = useOSStore(
-    (s) => s.streamingCardId === cardId || s.streamingCardId === pluginScopeId
+    (s) =>
+      s.streamingCardId === cardId ||
+      s.streamingCardId === pluginScopeId ||
+      (Boolean(s.pinnedChatScope?.scopeId) &&
+        s.streamingCardId === s.pinnedChatScope?.scopeId)
   );
   if (!isStreaming) return null;
   return (
@@ -212,10 +222,15 @@ function StudyWorkbenchImpl() {
   const sendAgentMessage = useOSStore((s) => s.sendAgentMessage);
   const updateCard = useOSStore((s) => s.updateCard);
   const reorderCards = useOSStore((s) => s.reorderCards);
+  const trashCard = useOSStore((s) => s.trashCard);
+  const restoreCard = useOSStore((s) => s.restoreCard);
+  const lastTrashedCard = useOSStore((s) => s.lastTrashedCard);
+  const clearLastTrashedCard = useOSStore((s) => s.clearLastTrashedCard);
   const uiBentoCollapsed = useOSStore((s) => s.uiBentoCollapsed);
 
   const [draggingCard, setDraggingCard] = useState<KnowledgeCard | null>(null);
   const [mobileView, setMobileView] = useState<'study' | 'agent' | 'wall'>('study');
+  const isDesktopViewport = useIsDesktopViewport(1024);
 
   const openMobileAgent = useCallback(() => {
     setMobileView('agent');
@@ -230,9 +245,28 @@ function StudyWorkbenchImpl() {
   const splitsRef = useRef(splits);
   splitsRef.current = splits;
 
+  // Persist splits only when not actively dragging (on pointerup, toggle, reset, or AI command)
   useEffect(() => {
-    saveSplits(splits);
-  }, [splits]);
+    if (activeSplitter === null) {
+      saveSplits(splits);
+    }
+  }, [splits, activeSplitter]);
+
+  // Auto-dismiss Apple-style Trash Undo toast after 6s
+  useEffect(() => {
+    if (!lastTrashedCard) return;
+    const timer = window.setTimeout(() => {
+      clearLastTrashedCard();
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [lastTrashedCard, clearLastTrashedCard]);
+
+  // Cancel active splitter drag if viewport transitions below desktop breakpoint
+  useEffect(() => {
+    if (!isDesktopViewport) {
+      splitterCleanupRef.current?.();
+    }
+  }, [isDesktopViewport]);
 
   // React to AI control_workspace_ui bento collapse/expand signal
   useEffect(() => {
@@ -274,8 +308,11 @@ function StudyWorkbenchImpl() {
 
       setActiveSplitter(which);
 
-      const handlePointerMove = (moveEvent: PointerEvent) => {
-        const deltaPct = ((moveEvent.clientX - startX) / rowWidth) * 100;
+      let rafId: number | null = null;
+      let pendingClientX: number | null = null;
+
+      const applySplitAtClientX = (clientX: number) => {
+        const deltaPct = ((clientX - startX) / rowWidth) * 100;
 
         if (which === 'spine') {
           const totalKA = snapshot.knowledgePct + snapshot.agentPct;
@@ -288,11 +325,13 @@ function StudyWorkbenchImpl() {
               totalKA - minPane
             );
             const nextA = totalKA - nextK;
-            setSplits((prev) => ({
-              ...prev,
-              knowledgePct: Number(nextK.toFixed(2)),
-              agentPct: Number(nextA.toFixed(2)),
-            }));
+            const kRounded = Number(nextK.toFixed(2));
+            const aRounded = Number(nextA.toFixed(2));
+            setSplits((prev) =>
+              prev.knowledgePct === kRounded && prev.agentPct === aRounded
+                ? prev
+                : { ...prev, knowledgePct: kRounded, agentPct: aRounded }
+            );
           } else {
             const nextK = clamp(
               snapshot.knowledgePct + deltaPct,
@@ -300,11 +339,13 @@ function StudyWorkbenchImpl() {
               totalKA - MIN_AGENT_PCT
             );
             const nextA = totalKA - nextK;
-            setSplits((prev) => ({
-              ...prev,
-              knowledgePct: Number(nextK.toFixed(2)),
-              agentPct: Number(nextA.toFixed(2)),
-            }));
+            const kRounded = Number(nextK.toFixed(2));
+            const aRounded = Number(nextA.toFixed(2));
+            setSplits((prev) =>
+              prev.knowledgePct === kRounded && prev.agentPct === aRounded
+                ? prev
+                : { ...prev, knowledgePct: kRounded, agentPct: aRounded }
+            );
           }
         } else {
           // Gutter between Agent Pane and Bento Card Wall
@@ -315,15 +356,39 @@ function StudyWorkbenchImpl() {
             totalAB - MIN_BENTO_PCT
           );
           const nextB = totalAB - nextA;
-          setSplits((prev) => ({
-            ...prev,
-            agentPct: Number(nextA.toFixed(2)),
-            bentoPct: Number(nextB.toFixed(2)),
-          }));
+          const aRounded = Number(nextA.toFixed(2));
+          const bRounded = Number(nextB.toFixed(2));
+          setSplits((prev) =>
+            prev.agentPct === aRounded && prev.bentoPct === bRounded
+              ? prev
+              : { ...prev, agentPct: aRounded, bentoPct: bRounded }
+          );
         }
       };
 
+      const handlePointerMove = (moveEvent: PointerEvent) => {
+        pendingClientX = moveEvent.clientX;
+        if (rafId !== null) return;
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          if (pendingClientX !== null) {
+            const nextX = pendingClientX;
+            pendingClientX = null;
+            applySplitAtClientX(nextX);
+          }
+        });
+      };
+
       const cleanup = () => {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        if (pendingClientX !== null) {
+          const finalX = pendingClientX;
+          pendingClientX = null;
+          applySplitAtClientX(finalX);
+        }
         setActiveSplitter(null);
         window.removeEventListener('pointermove', handlePointerMove);
         window.removeEventListener('pointerup', cleanup);
@@ -414,10 +479,14 @@ function StudyWorkbenchImpl() {
     if (!dragged || !overId) return;
 
     if (overId === 'drop-knowledge') {
-      if (compareCardId === dragged.id) {
-        setCompareCard(null);
+      // Distinct from click (open card): dragging onto the reading pane activates split-compare reading
+      if (activeCard && dragged.id !== activeCard.id) {
+        setCompareCard(dragged.id);
       }
-      void selectCard(dragged.id);
+    } else if (overId === 'card-trash-dropzone' && activePlugin) {
+      if (!dragged.pinned) {
+        void trashCard(activePlugin.id, dragged.id);
+      }
     } else if (overId === 'drop-agent') {
       triggerCompareWithAgent(dragged);
     } else if (
@@ -497,21 +566,23 @@ function StudyWorkbenchImpl() {
         </>
       )}
 
-      {/* ================================================================
-          PC / TABLET LANDSCAPE (lg: >= 1024px) — Resizable 3-Column Sketchbook
-          [ Knowledge ] <-- Draggable Comic Spine --> [ Agent ] <-- Gutter --> [ Bento Wall ]
-         ================================================================ */}
-      <DndContext
-        sensors={sensors}
-        collisionDetection={cardGridCollisionDetection}
-        onDragStart={handleDragStart}
-        onDragEnd={handleDragEnd}
-        onDragCancel={handleDragCancel}
-      >
-        <div
-          ref={desktopRowRef}
-          className="hidden lg:flex flex-1 min-h-0 h-full w-full items-stretch"
+      {/* Single Conditional Viewport Mount: Prevents 2× RAM / PDF workers / iframes / Ink overlays */}
+      {isDesktopViewport ? (
+        /* ================================================================
+           PC / TABLET LANDSCAPE (>= 1024px) — Resizable 3-Column Sketchbook
+           [ Knowledge ] <-- Draggable Comic Spine --> [ Agent ] <-- Gutter --> [ Bento Wall ]
+           ================================================================ */
+        <DndContext
+          sensors={sensors}
+          collisionDetection={cardGridCollisionDetection}
+          onDragStart={handleDragStart}
+          onDragEnd={handleDragEnd}
+          onDragCancel={handleDragCancel}
         >
+          <div
+            ref={desktopRowRef}
+            className="flex flex-1 min-h-0 h-full w-full items-stretch"
+          >
           {/* Left Open Sketchbook: Knowledge Surface + Draggable Comic Spine + Agent Pane */}
           <section
             style={{
@@ -522,17 +593,84 @@ function StudyWorkbenchImpl() {
           >
             {activeCard ? (
               <>
-                {/* Pane 1: Knowledge Surface (drop-knowledge) */}
+                {/* Pane 1: Knowledge Surface (drop-knowledge -> split-compare reading) */}
                 <DroppableKnowledgePane
                   isDraggingAny={Boolean(draggingCard)}
                   flexWeight={splits.knowledgePct}
                 >
                   {(isOver) => (
-                    <KnowledgeSurface
-                      plugin={activePlugin}
-                      card={activeCard}
-                      isDropTarget={isOver && Boolean(draggingCard)}
-                    />
+                    <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                        <KnowledgeSurface
+                          plugin={activePlugin}
+                          card={activeCard}
+                          isDropTarget={isOver && Boolean(draggingCard)}
+                        />
+                      </div>
+
+                      {/* Split-Compare Companion Strip when a second card is dragged into reading pane */}
+                      {compareCard && compareCard.id !== activeCard.id && (
+                        <div
+                          data-testid="split-compare-panel"
+                          className="shrink-0 max-h-[36%] flex flex-col overflow-hidden border-t-2 border-current bg-[var(--bg-surface)]"
+                        >
+                          <div className="px-2.5 py-1 border-b border-current/25 fill-lilac flex items-center justify-between gap-1.5 shrink-0 min-w-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-current fill-paper text-[9.5px] font-black shrink-0">
+                                <Link2 className="w-2.5 h-2.5 shrink-0" />
+                                {t('workbench.compareBarLabel')}
+                              </span>
+                              <span className="text-xs font-black truncate">
+                                {compareCard.title}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const targetId = compareCard.id;
+                                  setCompareCard(null);
+                                  void selectCard(targetId);
+                                }}
+                                className="px-1.5 py-0.5 rounded border border-current fill-paper hover:bg-[var(--fill-cream)] text-[10px] font-black cursor-pointer"
+                              >
+                                {t('workbench.compareMakePrimary')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => triggerCompareWithAgent(compareCard)}
+                                className="px-1.5 py-0.5 rounded border border-current fill-cream hover:bg-[var(--fill-mint)] text-[10px] font-black inline-flex items-center gap-0.5 cursor-pointer"
+                              >
+                                <Sparkles className="w-2.5 h-2.5 shrink-0" />
+                                {t('workbench.compareAskAi')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setCompareCard(null)}
+                                aria-label={t('workbench.compareCloseAria')}
+                                className="p-0.5 rounded border border-current/55 fill-paper hover:bg-[var(--fill-coral)] cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="flex-1 min-h-0 overflow-y-auto ink-scroll px-3 py-2 space-y-1.5 text-xs">
+                            {compareCard.summary && (
+                              <p className="m-0 text-[11.5px] font-bold opacity-80 leading-snug">
+                                {compareCard.summary}
+                              </p>
+                            )}
+                            {compareCard.renderKind === 'markdown' &&
+                              compareCard.content.trim().length > 0 && (
+                                <SketchMarkdown
+                                  content={compareCard.content}
+                                  compact
+                                />
+                              )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   )}
                 </DroppableKnowledgePane>
 
@@ -544,14 +682,14 @@ function StudyWorkbenchImpl() {
                   title={t('workbench.spineTitle')}
                   onPointerDown={(e) => startSplitterDrag('spine', e)}
                   onDoubleClick={resetSplits}
-                  className={`comic-spine shrink-0 cursor-col-resize touch-none select-none group flex items-center justify-center transition-all ${
+                  className={`comic-spine shrink-0 cursor-col-resize touch-none select-none group flex items-center justify-center transition-colors ${
                     activeSplitter === 'spine'
                       ? 'ring-2 ring-current brightness-95'
                       : 'hover:brightness-95'
                   }`}
                 >
                   <div
-                    className={`w-[8px] h-12 rounded-full border-[1.5px] border-current flex flex-col items-center justify-center gap-1 transition-all ${
+                    className={`w-[8px] h-12 rounded-full border-[1.5px] border-current flex flex-col items-center justify-center gap-1 transition-[transform,opacity,background-color] ${
                       activeSplitter === 'spine'
                         ? 'fill-cream scale-110 shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                         : 'fill-paper opacity-75 group-hover:opacity-100 group-hover:bg-[var(--fill-cream)]'
@@ -616,7 +754,7 @@ function StudyWorkbenchImpl() {
 
                 {/* Tactile Manga Drag Pill */}
                 <div
-                  className={`w-[8px] h-14 rounded-full border-[1.5px] border-current flex flex-col items-center justify-center gap-1 transition-all ${
+                  className={`w-[8px] h-14 rounded-full border-[1.5px] border-current flex flex-col items-center justify-center gap-1 transition-[transform,opacity,background-color] ${
                     activeSplitter === 'gutter'
                       ? 'fill-sky scale-110 shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                       : 'fill-paper opacity-65 group-hover:opacity-100 group-hover:bg-[var(--fill-cream)]'
@@ -670,7 +808,7 @@ function StudyWorkbenchImpl() {
         <DragOverlay dropAnimation={{ duration: 180, easing: 'ease-out' }}>
           {draggingCard ? (
             <div
-              className={`ink-card fill-${draggingCard.accent} p-2.5 -rotate-2 scale-105 shadow-[6px_6px_0_var(--shadow-ink)] pointer-events-none transition-all ${
+              className={`ink-card fill-${draggingCard.accent} p-2.5 -rotate-2 scale-105 shadow-[6px_6px_0_var(--shadow-ink)] pointer-events-none transition-transform ${
                 draggingCard.bentoSpan === 'tall'
                   ? 'w-[148px] min-h-[168px]'
                   : draggingCard.bentoSpan === 'feature'
@@ -698,11 +836,11 @@ function StudyWorkbenchImpl() {
           ) : null}
         </DragOverlay>
       </DndContext>
-
-      {/* ================================================================
-          MOBILE / PORTRAIT TABLET (< lg) — Clean 3-Tab Bottom-Bar Paginated Layout
-         ================================================================ */}
-      <div className="flex flex-col flex-1 min-h-0 min-w-0 max-w-full overflow-hidden lg:hidden gap-2">
+      ) : (
+      /* ================================================================
+         MOBILE / PORTRAIT TABLET (< 1024px) — Clean 3-Tab Bottom-Bar Paginated Layout
+         ================================================================ */
+      <div className="flex flex-col flex-1 min-h-0 min-w-0 max-w-full overflow-hidden gap-2">
         {/* Compact Top Sub-Bar (Back + Plugin + Optional Active Compare Badge) */}
         <div className="ink-box fill-paper px-2 py-1.5 flex items-center justify-between gap-2 shrink-0 min-w-0 max-w-full overflow-hidden">
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
@@ -816,7 +954,7 @@ function StudyWorkbenchImpl() {
             <button
               type="button"
               onClick={() => setMobileView('study')}
-              className={`min-h-[48px] px-2 py-1.5 rounded-xl border-[1.5px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-black transition-all cursor-pointer touch-manipulation ${
+              className={`min-h-[48px] px-2 py-1.5 rounded-xl border-[1.5px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-black transition-colors cursor-pointer touch-manipulation ${
                 mobileView === 'study'
                   ? 'border-current fill-sky shadow-[2px_2px_0_var(--shadow-ink)]'
                   : 'border-transparent fill-paper opacity-75 hover:opacity-100'
@@ -831,7 +969,7 @@ function StudyWorkbenchImpl() {
             <button
               type="button"
               onClick={() => setMobileView('agent')}
-              className={`min-h-[48px] px-2 py-1.5 rounded-xl border-[1.5px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-black transition-all cursor-pointer touch-manipulation ${
+              className={`min-h-[48px] px-2 py-1.5 rounded-xl border-[1.5px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-black transition-colors cursor-pointer touch-manipulation ${
                 mobileView === 'agent'
                   ? 'border-current fill-cream shadow-[2px_2px_0_var(--shadow-ink)]'
                   : 'border-transparent fill-paper opacity-75 hover:opacity-100'
@@ -854,7 +992,7 @@ function StudyWorkbenchImpl() {
             <button
               type="button"
               onClick={() => setMobileView('wall')}
-              className={`min-h-[48px] px-2 py-1.5 rounded-xl border-[1.5px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-black transition-all cursor-pointer touch-manipulation ${
+              className={`min-h-[48px] px-2 py-1.5 rounded-xl border-[1.5px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-black transition-colors cursor-pointer touch-manipulation ${
                 mobileView === 'wall'
                   ? 'border-current fill-mint shadow-[2px_2px_0_var(--shadow-ink)]'
                   : 'border-transparent fill-paper opacity-75 hover:opacity-100'
@@ -873,6 +1011,44 @@ function StudyWorkbenchImpl() {
           </div>
         </nav>
       </div>
+      )}
+
+      {/* Apple-Style Trash Undo Toast (6s auto-dismiss, works across Desktop & Mobile) */}
+      {lastTrashedCard && (
+        <div
+          role="status"
+          data-testid="trash-undo-toast"
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[70] ink-box fill-cream px-3 py-1.5 flex items-center gap-2 shadow-[3px_3px_0_var(--shadow-ink)] max-w-[calc(100vw-24px)]"
+        >
+          <Trash2 className="w-3.5 h-3.5 shrink-0" />
+          <span className="text-xs font-black truncate max-w-[240px]">
+            {t('wall.trash.undoToastText', {
+              title: lastTrashedCard.card.title,
+            })}
+          </span>
+          <button
+            type="button"
+            data-testid="trash-undo-btn"
+            onClick={() => {
+              const target = lastTrashedCard;
+              clearLastTrashedCard();
+              void restoreCard(target.pluginId, target.card.id);
+            }}
+            className="ink-btn fill-mint px-2 py-0.5 text-[11px] font-black inline-flex items-center gap-1 shrink-0 cursor-pointer"
+          >
+            <RotateCcw className="w-3 h-3 shrink-0" />
+            {t('wall.trash.undoBtn')}
+          </button>
+          <button
+            type="button"
+            onClick={clearLastTrashedCard}
+            aria-label={t('wall.trash.dismissAria')}
+            className="p-0.5 rounded hover:bg-black/10 cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

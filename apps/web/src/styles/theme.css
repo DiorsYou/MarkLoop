@@ -159,7 +159,6 @@
     max-width: 100%;
     overflow-x: hidden;
     -webkit-font-smoothing: antialiased;
-    text-rendering: optimizeLegibility;
   }
 
   h1,
@@ -534,4 +533,40 @@
   border-radius: 0 10px 10px 0;
   margin: 0.6rem 0;
   font-weight: 700;
+}
+
+/* Offline KaTeX math rendering (light & chalk-dark + narrow pane scroll) */
+.katex {
+  color: inherit;
+  font-size: 1.04em;
+}
+
+.katex-display {
+  margin: 0.45rem 0;
+  padding: 0.35rem 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+
+.katex-display > .katex {
+  white-space: nowrap;
+}
+
+.katex-display::-webkit-scrollbar {
+  height: 5px;
+}
+
+.katex-display::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.katex-display::-webkit-scrollbar-thumb {
+  background-color: var(--ink-muted);
+  border-radius: 999px;
+}
+
+.katex-error {
+  color: var(--em-red);
 }

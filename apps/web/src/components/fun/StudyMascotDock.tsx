@@ -235,7 +235,7 @@ export function StudyMascotDock() {
       <div
         ref={dockRef}
         data-no-ai-context="true"
-        className="fixed bottom-[70px] right-3 md:bottom-4 md:right-4 z-30 flex flex-col items-end gap-1.5 pointer-events-none"
+        className="fixed bottom-[70px] right-3 md:bottom-[64px] md:right-3 z-30 flex flex-col items-end gap-1.5 pointer-events-none"
       >
         <AnimatePresence>
           {bubbleText && !popoverOpen && (
@@ -269,7 +269,7 @@ export function StudyMascotDock() {
           onClick={handleToggleDock}
           aria-label={t('fun.mascot.dockAria')}
           title={activeMascot.name}
-          className={`pointer-events-auto relative h-11 w-11 md:h-12 md:w-12 rounded-2xl border-2 border-[var(--ink)] p-0.5 shadow-[3px_3px_0_var(--shadow-ink)] transition-transform hover:-translate-y-0.5 active:translate-y-0.5 overflow-visible ${accentFill(
+          className={`pointer-events-auto relative h-10 w-10 md:h-11 md:w-11 rounded-2xl border-2 border-[var(--ink)] p-0.5 shadow-[3px_3px_0_var(--shadow-ink)] transition-transform hover:-translate-y-0.5 active:translate-y-0.5 overflow-visible ${accentFill(
             activeMascot.accent,
           )}`}
         >
@@ -311,7 +311,7 @@ export function StudyMascotDock() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 8, scale: 0.96 }}
             transition={{ type: 'spring', stiffness: 430, damping: 32 }}
-            className="fixed bottom-[122px] right-3 md:bottom-[72px] md:right-4 z-40 w-[332px] max-w-[calc(100vw-24px)] max-h-[calc(100dvh-146px)] overflow-y-auto ink-scroll ink-box flex flex-col"
+            className="fixed bottom-[118px] right-3 md:bottom-[116px] md:right-3 z-40 w-[332px] max-w-[calc(100vw-24px)] max-h-[calc(100dvh-134px)] overflow-y-auto ink-scroll ink-box flex flex-col"
           >
             {/* Header */}
             <div className="flex items-center justify-between gap-2 border-b-2 border-[var(--ink)] fill-cream px-3 py-2 shrink-0">
@@ -484,7 +484,7 @@ export function StudyMascotDock() {
                         key={opt.mode}
                         type="button"
                         onClick={() => setAmbientMode(opt.mode)}
-                        className={`rounded-lg border-[1.5px] border-[var(--ink)] px-1.5 py-1.5 text-[10.5px] font-black flex flex-col items-center justify-center gap-0.5 transition-all min-w-0 ${
+                        className={`rounded-lg border-[1.5px] border-[var(--ink)] px-1.5 py-1.5 text-[10.5px] font-black flex flex-col items-center justify-center gap-0.5 transition-colors min-w-0 ${
                           active
                             ? `${opt.fill} shadow-[2px_2px_0_var(--shadow-ink)]`
                             : 'bg-[var(--bg-paper)] hover:bg-[var(--fill-cream)]'

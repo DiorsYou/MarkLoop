@@ -356,11 +356,7 @@ function KnowledgeSurfaceImpl({
               ? { height: `${headerPref.customHeightPx}px` }
               : undefined
           }
-          className={`px-3 pt-2.5 pb-2 shrink-0 min-w-0 space-y-2 ${
-            headerPref.customHeightPx !== null
-              ? 'overflow-y-auto overflow-x-hidden ink-scroll'
-              : ''
-          }`}
+          className="px-3 pt-2.5 pb-2 shrink-0 min-w-0 space-y-2 max-h-[38%] overflow-y-auto overflow-x-hidden ink-scroll"
         >
           {/* Top Meta Strip + Pin Sticky + Collapse Button */}
           <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -466,7 +462,7 @@ function KnowledgeSurfaceImpl({
                     type="button"
                     disabled={reviewing}
                     onClick={() => void handleReview(item.rating)}
-                    className={`px-2 py-0.5 rounded-lg border-[1.5px] border-current text-[11px] font-black transition-all cursor-pointer ${
+                    className={`px-2 py-0.5 rounded-lg border-[1.5px] border-current text-[11px] font-black transition-[transform,opacity,box-shadow] cursor-pointer ${
                       item.fillClass
                     } ${
                       active

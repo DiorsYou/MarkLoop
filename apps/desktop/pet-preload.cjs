@@ -15,6 +15,22 @@ contextBridge.exposeInMainWorld('petBridge', {
   closePet: () => ipcRenderer.invoke('desktop:pet-close'),
   notifyPoked: () => ipcRenderer.send('desktop:pet-poked'),
   switchNextMascot: () => ipcRenderer.invoke('desktop:pet-switch-next'),
+  setIgnoreMouseEvents: (ignore) =>
+    ipcRenderer.send('desktop:pet-set-ignore-mouse', Boolean(ignore)),
+  onPowerState: (handler) => {
+    if (typeof handler !== 'function') return () => {};
+    const listener = (_event, payload) => {
+      try {
+        handler(payload);
+      } catch {
+        // Ignore renderer callback errors
+      }
+    };
+    ipcRenderer.on('desktop:pet-power', listener);
+    return () => {
+      ipcRenderer.removeListener('desktop:pet-power', listener);
+    };
+  },
   onUpdate: (handler) => {
     if (typeof handler !== 'function') return () => {};
     const listener = (_event, payload) => {

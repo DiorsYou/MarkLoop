@@ -17,6 +17,8 @@ jobs:
   build-android:
     name: Build Android APK
     runs-on: ubuntu-latest
+    outputs:
+      app_version: ${{ steps.resolve_version.outputs.app_version }}
 
     steps:
       - name: Checkout repository
@@ -54,8 +56,27 @@ jobs:
       - name: Install workspace dependencies
         run: npm ci
 
-      - name: Build shared types and web bundle
-        run: npm run build -w @learning-os/shared && npm run build -w @learning-os/web
+      - name: Resolve and sync app version
+        id: resolve_version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            APP_VERSION="${GITHUB_REF_NAME#v}"
+            node scripts/sync-version.mjs --set "${APP_VERSION}"
+          else
+            APP_VERSION="$(node -p "require('./package.json').version")"
+            node scripts/sync-version.mjs --check
+          fi
+          echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_ENV"
+          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Resolved APP_VERSION=${APP_VERSION}"
+
+      - name: Build shared types and standalone web bundle (with offline KaTeX fonts)
+        run: |
+          npm run build -w @learning-os/shared && npm run build -w @learning-os/web
+          test -f apps/web/dist/index.html
+          ls apps/web/dist/assets/KaTeX_*.woff2 > /dev/null
 
       - name: Install Capacitor dependencies
         working-directory: apps/mobile
@@ -68,6 +89,9 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
+
+      - name: Sync versionName and versionCode in Android Gradle
+        run: node scripts/sync-version.mjs --android-gradle apps/mobile/android/app/build.gradle
 
       - name: Apply MarkLoop Android launcher icons and splash screens
         working-directory: apps/mobile
@@ -90,24 +114,26 @@ jobs:
             }
           '
 
-      - name: Assemble Android APK
+      - name: Assemble versioned Android APK
         working-directory: apps/mobile/android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk ../MarkLoop-Android.apk
+          cp app/build/outputs/apk/debug/app-debug.apk "../MarkLoop-v${APP_VERSION}-Android.apk"
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: MarkLoop-Android-APK
-          path: apps/mobile/MarkLoop-Android.apk
+          path: apps/mobile/MarkLoop-v${{ env.APP_VERSION }}-Android.apk
           retention-days: 1
           if-no-files-found: error
 
   build-windows:
     name: Build Windows Desktop Installers
     runs-on: windows-latest
+    outputs:
+      app_version: ${{ steps.resolve_version.outputs.app_version }}
 
     steps:
       - name: Checkout repository
@@ -122,6 +148,25 @@ jobs:
       - name: Install workspace dependencies
         run: npm ci
 
+      - name: Resolve and sync app version
+        id: resolve_version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $appVersion = $env:GITHUB_REF_NAME.Substring(1)
+            node scripts/sync-version.mjs --set $appVersion
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            $appVersion = (node -p "require('./package.json').version").Trim()
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            node scripts/sync-version.mjs --check
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          "APP_VERSION=$appVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "app_version=$appVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "Resolved APP_VERSION=$appVersion"
+
       - name: Install desktop packaging dependencies
         working-directory: apps/desktop
         run: npm install --workspaces=false --no-audit --no-fund
@@ -133,19 +178,26 @@ jobs:
         working-directory: apps/desktop
         run: npm run pack:release
 
-      - name: Package Windows Portable ZIP (with portable.flag)
+      - name: Package versioned Windows Portable ZIP (with portable.flag)
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $unpacked = "apps/desktop/release/win-unpacked"
           if (-not (Test-Path $unpacked)) {
             Write-Error "Missing $unpacked"
             exit 1
           }
+          $setupExe = "apps/desktop/release/MarkLoop-v$($env:APP_VERSION)-Windows-Setup.exe"
+          $portableZip = "apps/desktop/release/MarkLoop-v$($env:APP_VERSION)-Windows-Portable.zip"
           "portable" | Set-Content -Path (Join-Path $unpacked "portable.flag") -Encoding utf8
-          python -c "import os, zipfile; src = os.path.abspath('apps/desktop/release/win-unpacked'); out = os.path.abspath('apps/desktop/release/MarkLoop-Windows-Portable.zip'); zf = zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6); [zf.write(os.path.join(r, fn), os.path.join('MarkLoop', os.path.relpath(os.path.join(r, fn), src))) for r, _, fs in os.walk(src) for fn in fs]; zf.close(); print('PORTABLE_ZIP_BYTES=' + str(os.path.getsize(out)))"
+          python -c "import os, zipfile; ver = os.environ['APP_VERSION']; src = os.path.abspath('apps/desktop/release/win-unpacked'); out = os.path.abspath(f'apps/desktop/release/MarkLoop-v{ver}-Windows-Portable.zip'); zf = zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6); [zf.write(os.path.join(r, fn), os.path.join('MarkLoop', os.path.relpath(os.path.join(r, fn), src))) for r, _, fs in os.walk(src) for fn in fs]; zf.close(); print('PORTABLE_ZIP_BYTES=' + str(os.path.getsize(out)))"
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          if (-not (Test-Path "apps/desktop/release/MarkLoop-Windows-Setup.exe")) {
-            Write-Error "Missing MarkLoop-Windows-Setup.exe"
+          if (-not (Test-Path $setupExe)) {
+            Write-Error "Missing $setupExe"
+            exit 1
+          }
+          if (-not (Test-Path $portableZip)) {
+            Write-Error "Missing $portableZip"
             exit 1
           }
 
@@ -154,8 +206,8 @@ jobs:
         with:
           name: MarkLoop-Windows-Desktop
           path: |
-            apps/desktop/release/MarkLoop-Windows-Setup.exe
-            apps/desktop/release/MarkLoop-Windows-Portable.zip
+            apps/desktop/release/MarkLoop-v${{ env.APP_VERSION }}-Windows-Setup.exe
+            apps/desktop/release/MarkLoop-v${{ env.APP_VERSION }}-Windows-Portable.zip
           retention-days: 1
           if-no-files-found: error
 
@@ -163,6 +215,8 @@ jobs:
     name: Publish GitHub Release
     needs: [build-android, build-windows]
     runs-on: ubuntu-latest
+    env:
+      APP_VERSION: ${{ needs.build-windows.outputs.app_version }}
 
     steps:
       - name: Download Android APK artifact
@@ -177,42 +231,47 @@ jobs:
           name: MarkLoop-Windows-Desktop
           path: release-assets
 
-      - name: Verify release assets
-        run: ls -lh release-assets
+      - name: Verify versioned release assets
+        run: |
+          set -euo pipefail
+          ls -lh release-assets
+          test -f "release-assets/MarkLoop-v${APP_VERSION}-Windows-Setup.exe"
+          test -f "release-assets/MarkLoop-v${APP_VERSION}-Windows-Portable.zip"
+          test -f "release-assets/MarkLoop-v${APP_VERSION}-Android.apk"
 
       - name: Publish rolling Release (on main push / manual run)
         if: "!startsWith(github.ref, 'refs/tags/v')"
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-build
-          name: 圈圈划划 · MarkLoop (Latest Build)
+          name: 圈圈划划 · MarkLoop v${{ env.APP_VERSION }} (Latest Build)
           body: |
-            Automated build from commit `${{ github.sha }}`.
+            Automated build `v${{ env.APP_VERSION }}` from commit `${{ github.sha }}`.
 
             ### Downloads / 安装包下载
-            - **Windows 安装版**：`MarkLoop-Windows-Setup.exe`（支持自选安装目录，例如 `D:\MarkLoop`）
-            - **Windows 绿色便携版**：`MarkLoop-Windows-Portable.zip`（解压到任意目录双击 `圈圈划划.exe`，已内置 `portable.flag` 零 C 盘写入）
-            - **Android 移动端**：`MarkLoop-Android.apk`（直接安装到安卓手机；iPad 通过 Safari「添加到主屏幕」以全屏 PWA 运行）
+            - **Windows 安装版**：`MarkLoop-v${{ env.APP_VERSION }}-Windows-Setup.exe`（支持自选安装目录，例如 `D:\MarkLoop`）
+            - **Windows 绿色便携版**：`MarkLoop-v${{ env.APP_VERSION }}-Windows-Portable.zip`（解压到任意目录双击 `圈圈划划.exe`，已内置 `portable.flag` 零 C 盘写入）
+            - **Android 移动端**：`MarkLoop-v${{ env.APP_VERSION }}-Android.apk`（支持完全离线独立模式 + 局域网/Tailscale 可选同步；iPad 通过 Safari「添加到主屏幕」以全屏 PWA 运行）
           prerelease: false
           make_latest: 'true'
           files: |
-            release-assets/MarkLoop-Windows-Setup.exe
-            release-assets/MarkLoop-Windows-Portable.zip
-            release-assets/MarkLoop-Android.apk
+            release-assets/MarkLoop-v*-Windows-Setup.exe
+            release-assets/MarkLoop-v*-Windows-Portable.zip
+            release-assets/MarkLoop-v*-Android.apk
 
       - name: Publish tagged Release (on v* tags)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           body: |
-            Release `${{ github.ref_name }}` (`${{ github.sha }}`).
+            Release `${{ github.ref_name }}` (`v${{ env.APP_VERSION }}`, commit `${{ github.sha }}`).
 
             ### Downloads / 安装包下载
-            - **Windows Installer**: `MarkLoop-Windows-Setup.exe`
-            - **Windows Portable ZIP**: `MarkLoop-Windows-Portable.zip` (zero C-drive portable mode enabled)
-            - **Android APK**: `MarkLoop-Android.apk`
+            - **Windows Installer**: `MarkLoop-v${{ env.APP_VERSION }}-Windows-Setup.exe`
+            - **Windows Portable ZIP**: `MarkLoop-v${{ env.APP_VERSION }}-Windows-Portable.zip` (zero C-drive portable mode enabled)
+            - **Android APK**: `MarkLoop-v${{ env.APP_VERSION }}-Android.apk` (standalone offline mode + optional LAN/Tailscale sync)
           make_latest: 'true'
           files: |
-            release-assets/MarkLoop-Windows-Setup.exe
-            release-assets/MarkLoop-Windows-Portable.zip
-            release-assets/MarkLoop-Android.apk
+            release-assets/MarkLoop-v*-Windows-Setup.exe
+            release-assets/MarkLoop-v*-Windows-Portable.zip
+            release-assets/MarkLoop-v*-Android.apk

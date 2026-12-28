@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { McpServerConfig, McpServerStatus } from '@learning-os/shared';
 import type { VaultStore } from '../vault/store.js';
 
@@ -239,7 +239,7 @@ export class McpClientManager {
     }
   }
 
-  private terminateChild(rt: McpServerRuntime): void {
+  private async terminateChild(rt: McpServerRuntime): Promise<void> {
     const child = rt.child;
     rt.child = undefined;
     rt.initialized = false;
@@ -252,6 +252,29 @@ export class McpClientManager {
     }
     try {
       if (!child.killed && child.exitCode === null) {
+        if (process.platform === 'win32' && typeof child.pid === 'number' && child.pid > 0) {
+          const pid = child.pid;
+          await new Promise<void>((resolve) => {
+            execFile(
+              'taskkill',
+              ['/PID', String(pid), '/T', '/F'],
+              { windowsHide: true, timeout: 3000 },
+              (err) => {
+                if (err) {
+                  try {
+                    if (!child.killed && child.exitCode === null) {
+                      child.kill();
+                    }
+                  } catch {
+                    // ignore
+                  }
+                }
+                resolve();
+              },
+            );
+          });
+          return;
+        }
         child.kill('SIGTERM');
         setTimeout(() => {
           try {
@@ -498,7 +521,7 @@ export class McpClientManager {
     if (existing && existing.config.transport === 'stdio') {
       // Restart stdio child on explicit refresh in case command/args changed
       this.rejectAllPending(existing, 'MCP server refreshing');
-      this.terminateChild(existing);
+      await this.terminateChild(existing);
     }
 
     const rt = this.getOrCreateRuntime(config);
@@ -529,7 +552,7 @@ export class McpClientManager {
       rt.tools = [];
       rt.lastError = err instanceof Error ? err.message : String(err);
       if (rt.config.transport === 'stdio') {
-        this.terminateChild(rt);
+        await this.terminateChild(rt);
       }
     }
 
@@ -573,7 +596,7 @@ export class McpClientManager {
     const rt = this.runtimes.get(serverId);
     if (!rt) return;
     this.rejectAllPending(rt, 'MCP server disconnected');
-    this.terminateChild(rt);
+    await this.terminateChild(rt);
     rt.connected = false;
     rt.tools = [];
     this.runtimes.delete(serverId);

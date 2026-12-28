@@ -42,6 +42,7 @@ export const osEn: OsMessages = {
   'nav.shortcutsAria': 'Shortcuts & guide',
   'nav.shortcutsTitle': 'Shortcuts & guide (press ?)',
   'nav.settingsFull': 'Settings & Sync',
+  'nav.settingsStandaloneFull': 'API & Local Sync',
   'nav.settingsShort': 'Settings',
 
   // Sync status pill
@@ -207,6 +208,14 @@ export const osEn: OsMessages = {
   'home.newLibraryTileSub': 'Import files or URLs · Extract cards',
   'home.modelReady': 'Model ready: {provider} · {model}',
   'home.offlineBanner': 'Offline mode · Configure an API key to enable live AI models',
+  'home.standaloneOfflineBanner': 'No local API key yet · Open Settings to connect your own model',
+  'home.standaloneBadge': 'Standalone Local',
+  'home.standaloneLinkedBadge': 'Local · PC Linked',
+  'home.standaloneBadgeTitle':
+    'Data stays locally on this device for offline reading and direct AI; optionally sync with your PC anytime in Settings',
+  'home.optionalPcSync': 'Optional PC Sync',
+  'home.optionalPcSyncTitle':
+    'Open Settings to optionally pull selected libraries from your PC or manage device storage',
   'home.apiSetupBtn': 'API Setup',
   'home.xrayBtn': 'X-Ray',
   'home.connectPc.title': 'Connect to Your PC',
@@ -298,6 +307,16 @@ export const osEn: OsMessages = {
   'forge.step1Title': '1. Import References (PDF / EPUB / Word / Excel / HTML / URL / GitHub)',
   'forge.step1Subtitle':
     'Link local files/folders without copying, drop files here, or snapshot webpages, llms.txt, and GitHub repos offline.',
+  'forge.step1TitleStandalone': '1. Import Local Files or Web Sources',
+  'forge.step1SubtitleStandalone':
+    'Import local PDF / Markdown / TXT / CSV / code / images directly on this device (up to 50 MB per file), or snapshot webpages, llms.txt, and GitHub repos.',
+  'forge.importLocalBtnStandalone':
+    'Import Local Files (PDF / Markdown / TXT / CSV / Code / Images)',
+  'forge.standaloneDirectBadge': 'Local File',
+  'forge.dropHintStandalone':
+    'Pick or drop local PDFs, notes, code, or images (stored locally — no PC required), or enter a topic below to start.',
+  'forge.errOversizedStandalone': 'These files exceed the 50 MB local import limit: {files}',
+  'forge.uploadingLocalFiles': 'Saving {count} local file(s) to this device...',
   'forge.attachedCount': '{count} attached',
   'forge.linkFilesBtn': 'Link Local Files (Zero-Copy)',
   'forge.linkFolderBtn': 'Link Local Folder (e.g. D:\\Books)',
@@ -432,6 +451,20 @@ export const osEn: OsMessages = {
   'settings.primaryTitle': '1. Primary Chat Model',
   'settings.primaryDesc':
     'Handles explanations, tool calls, library search, and deep reasoning across the app.',
+  'settings.standaloneKeyBanner':
+    'Device-Local Key: Your API key is stored only on this device and is never uploaded during sync or overwritten by your PC.',
+  'settings.runtime.title': 'Runtime Mode',
+  'settings.runtime.electronBadge': 'Desktop Server Mode (Electron)',
+  'settings.runtime.standaloneBtn': 'Standalone Local',
+  'settings.runtime.serverBtn': 'Connected Server',
+  'settings.runtime.standaloneDesc':
+    'All data and API keys stay on this device for offline study, direct AI, and optional selective PC sync.',
+  'settings.runtime.serverDesc':
+    'Reads and writes directly to a live MarkLoop server (ideal for real-time browser access over LAN).',
+  'settings.runtime.switching': 'Switching runtime mode...',
+  'settings.footerVersion': 'MarkLoop v{version}',
+  'settings.modeLabelStandalone': 'Standalone Local',
+  'settings.modeLabelServer': 'Server Mode',
   'settings.testConnection': 'Test Connection',
   'settings.contextWindowLabel': 'Context',
   'settings.maxOutputLabel': 'Max Output',
@@ -524,8 +557,15 @@ export const osEn: OsMessages = {
   'settings.mobile.noLan': 'No LAN address detected',
   'settings.mobile.qrPublic': 'Remote URL QR',
   'settings.mobile.qrLan': 'Scan on Same Wi-Fi',
+  'settings.mobile.qrTailscale': 'Tailscale Mesh QR',
+  'settings.mobile.qrShowBtn': 'QR',
+  'settings.mobile.qrActiveBtn': 'Active QR',
+  'settings.mobile.qrSwitchHint': 'Click any address to switch the QR code on the left',
   'settings.mobile.publicUrlLabel': 'Remote URL:',
   'settings.mobile.lanUrlsLabel': 'Local Wi-Fi URLs:',
+  'settings.mobile.tailscaleUrlsLabel': 'Tailscale Mesh URLs:',
+  'settings.mobile.firewallTip':
+    "Phone can't reach the LAN IP? Confirm same Wi-Fi and allow inbound port :{port} in Windows Firewall (or switch to a Tailscale URL above).",
   'settings.mobile.localhostOnly': 'Localhost only (http://127.0.0.1:{port})',
   'settings.mobile.portSingle': 'Server port :{port}',
   'settings.mobile.portSplit': 'Web port :{webPort} · Server port :{port}',
@@ -573,7 +613,60 @@ export const osEn: OsMessages = {
   'settings.mobile.serverUrlInvalid':
     'Enter a full http:// or https:// URL, or leave blank for default',
 
+  // Settings: Standalone Optional PC Sync & Local Storage Cleanup
+  'settings.peerSync.title': 'Optional PC Sync',
+  'settings.peerSync.desc':
+    'This device works 100% standalone. Connect your PC anytime to pull selected libraries or sync notes and ink.',
+  'settings.peerSync.urlLabel': 'PC Server URL',
+  'settings.peerSync.urlPlaceholder':
+    'e.g. http://192.168.1.8:3456, Tailscale 100.x, or HTTPS URL',
+  'settings.peerSync.tokenLabel': 'Access Password (optional, if enabled on PC)',
+  'settings.peerSync.tokenPlaceholder':
+    'Leave blank if not required or to keep saved password',
+  'settings.peerSync.tokenSaved': 'Access password saved on this device (type to replace)',
+  'settings.peerSync.fetchCatalogBtn': 'Fetch PC Library Catalog',
+  'settings.peerSync.fetchingCatalog': 'Fetching catalog...',
+  'settings.peerSync.catalogTitle': 'Select libraries to sync ({selected}/{total})',
+  'settings.peerSync.selectAll': 'Select All',
+  'settings.peerSync.clearAll': 'Clear',
+  'settings.peerSync.catalogEmpty': 'No libraries found on your PC server yet.',
+  'settings.peerSync.stripVideoFrames':
+    'Skip large video frame images when syncing (saves bandwidth & storage)',
+  'settings.peerSync.syncNowBtn': 'Sync Now',
+  'settings.peerSync.disconnectBtn': 'Disconnect (Keep Local Data)',
+  'settings.peerSync.disconnectedNotice':
+    'Disconnected from PC. All local libraries, notes, and API keys are preserved.',
+  'settings.peerSync.syncedNotice': 'Sync complete! Local libraries are up to date.',
+  'settings.peerSync.invalidUrl': 'Please enter a valid PC URL starting with http:// or https://',
+
+  'settings.storage.title': 'Device Storage & Cleanup',
+  'settings.storage.desc':
+    'Inspect local IndexedDB storage usage, clear caches, or remove local library copies without affecting your PC.',
+  'settings.storage.total': 'Local Total {size}',
+  'settings.storage.quota': 'Browser usage {used} / {quota} quota',
+  'settings.storage.catCards': 'Cards',
+  'settings.storage.catChats': 'Chat History',
+  'settings.storage.catInk': 'Ink Strokes',
+  'settings.storage.catRefs': 'Ref Index',
+  'settings.storage.catBlobs': 'PDF / Frame Cache',
+  'settings.storage.itemCount': '{count} items',
+  'settings.storage.localLibsTitle': 'Libraries Stored on This Device ({count})',
+  'settings.storage.localLibsEmpty': 'No libraries stored on this device yet.',
+  'settings.storage.pruneBtn': 'Remove from This Device Only',
+  'settings.storage.pruneConfirmPrompt':
+    'Removes only the copy on this device without deleting anything on your PC or sending a delete tombstone. Remove "{name}"?',
+  'settings.storage.pruneConfirmBtn': 'Confirm Local Removal',
+  'settings.storage.prunedNotice':
+    'Removed "{name}" from this device only. PC data is untouched.',
+  'settings.storage.clearBlobsBtn': 'Clear PDF / Frame Cache',
+  'settings.storage.clearChatsBtn': 'Clear Chat Cache',
+  'settings.storage.blobsClearedNotice': 'Cleared local PDF and video frame blob cache.',
+  'settings.storage.chatsClearedNotice': 'Cleared local chat history cache.',
+  'settings.storage.loading': 'Calculating local storage...',
+
   // Settings: Local Tools, MCP & Diagnostics
+  'settings.tools.standaloneNote':
+    'Standalone Local Mode: Python custom tools and Stdio MCP servers require Desktop Server mode. Long-Term Learner Memory and App Diagnostics below remain fully available locally.',
   'settings.tools.title': 'Local Custom Tools',
   'settings.tools.desc':
     'Approved Python tools are stored in vault/tools/ and run in an isolated environment without API keys.',

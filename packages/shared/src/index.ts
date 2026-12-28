@@ -37,6 +37,7 @@ export interface VideoHighlightNote {
   title: string;
   summary: string;
   frameDataUrl?: string;
+  frameAssetId?: string;
 }
 
 export type HighlightStyle = 'highlight' | 'underline' | 'wavy';
@@ -97,6 +98,12 @@ export interface InkRegionContext {
   updatedAt: string;
 }
 
+export interface CardOriginChat {
+  scopeId: string;
+  sessionId?: string;
+  label?: string;
+}
+
 export interface KnowledgeCard {
   id: string;
   pluginId: string;
@@ -121,6 +128,8 @@ export interface KnowledgeCard {
     totalPages?: number;
     lastPage?: number;
   };
+  originChat?: CardOriginChat;
+  deletedAt?: string;
   fsrs: FSRSCardState;
   pinned?: boolean;
   order: number;
@@ -541,12 +550,21 @@ export interface DesktopBridge {
   closeDesktopPet?: () => Promise<{ ok: boolean; open: boolean }>;
   isDesktopPetOpen?: () => Promise<boolean>;
   onDesktopPetEvent?: (handler: (event: DesktopPetEvent) => void) => () => void;
+  setWindowBackgroundColor?: (hex: string) => Promise<{ ok: boolean; color?: string } | void> | void;
+  captureCurrentView?: () => Promise<{
+    ok: boolean;
+    dataUrl?: string;
+    width?: number;
+    height?: number;
+    error?: string;
+  }>;
 }
 
 export interface NetworkInfoResponse {
   port: number;
   webPort: number;
   lanUrls: string[];
+  tailscaleUrls?: string[];
   publicUrl?: string | null;
   remoteAuthEnabled?: boolean;
   qrSvg: string | null;
@@ -730,3 +748,89 @@ export interface WidgetCommandPayload {
   args?: Record<string, unknown>;
   issuedAt: string;
 }
+
+export type RuntimeMode = 'server' | 'standalone';
+
+export interface RuntimeCapabilities {
+  mode: RuntimeMode;
+  canMountLocalDir: boolean;
+  canRunPythonTools: boolean;
+  canUseMcp: boolean;
+  canSyncPeer: boolean;
+  hasLocalImport: boolean;
+  hasDirectByok: boolean;
+}
+
+export interface SyncCatalogPluginItem {
+  id: string;
+  name: string;
+  shortName: string;
+  tagline: string;
+  icon: PluginIconKind;
+  accent: AccentToken;
+  cardCount: number;
+  approxBytes: number;
+  updatedAt: string;
+}
+
+export interface SyncCatalogResponse {
+  serverRev: number;
+  generatedAt: string;
+  plugins: SyncCatalogPluginItem[];
+  planCount: number;
+  stickyCount: number;
+}
+
+export interface SyncFilterOptions {
+  pluginIds?: string[];
+  stripVideoFrames?: boolean;
+}
+
+export interface StorageCategoryStats {
+  count: number;
+  bytes: number;
+}
+
+export interface StorageBreakdown {
+  plugins: StorageCategoryStats;
+  cards: StorageCategoryStats;
+  chats: StorageCategoryStats;
+  annotations: StorageCategoryStats;
+  references: StorageCategoryStats;
+  blobs: StorageCategoryStats;
+  totalBytes: number;
+  quotaBytes?: number;
+  usageBytes?: number;
+}
+
+export interface PeerSyncConfig {
+  serverUrl: string;
+  selectedPluginIds: string[] | null;
+  stripVideoFrames: boolean;
+  serverRev: number;
+  lastSyncedAt: string | null;
+}
+
+export interface LocalReferenceRecord {
+  key: string;
+  pluginId: string;
+  name: string;
+  filename: string;
+  ext: string;
+  mimeType: string;
+  size: number;
+  source: 'uploaded' | 'web';
+  sourceUrl?: string;
+  sourceKind?: 'webpage' | 'llms-txt' | 'github';
+  enabled: boolean;
+  extractedText: string;
+  pageCount?: number;
+  hasBlob: boolean;
+  uploadedAt: string;
+  modifiedAt: string;
+}
+
+export * from './llm-catalog.js';
+export * from './fsrs.js';
+export * from './sync-merge.js';
+export * from './prompt-core.js';

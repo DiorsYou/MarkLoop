@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -96,7 +96,7 @@ export interface OSHarnessBarProps {
 }
 
 export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {}) {
-  const { t } = useOsI18n();
+  const { locale, t } = useOsI18n();
   const osCommandState = useOSStore((s) => s.osCommandState);
   const osChoicePrompt = useOSStore((s) => s.osChoicePrompt);
   const homeSessions =
@@ -126,6 +126,8 @@ export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {})
   const [nowTs, setNowTs] = useState(() => Date.now());
   const [thinkingExpanded, setThinkingExpanded] = useState(true);
   const [userToggledThinking, setUserToggledThinking] = useState(false);
+  const [toolsExpanded, setToolsExpanded] = useState(false);
+  const [targetsExpanded, setTargetsExpanded] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [popoverCoords, setPopoverCoords] = useState<{
     top: number;
@@ -221,11 +223,13 @@ export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {})
     return () => window.clearInterval(timer);
   }, [isRunning, osCommandState.startedAt]);
 
-  // Reset thinking panel expansion on each new command run
+  // Reset thinking & tool/target expansion on each new command run
   useEffect(() => {
     if (osCommandState.startedAt) {
       setThinkingExpanded(true);
       setUserToggledThinking(false);
+      setToolsExpanded(false);
+      setTargetsExpanded(false);
     }
   }, [osCommandState.startedAt]);
 
@@ -370,11 +374,193 @@ export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {})
     return trimmed;
   };
 
+  const formatToolGroupName = (name: string): string => {
+    const labelKey = TOOL_LABEL_KEYS[name];
+    return labelKey ? t(labelKey) : name;
+  };
+
   const formatToolActivityTitle = (name: string): string => {
     const labelKey = TOOL_LABEL_KEYS[name];
     return labelKey
       ? `${t(labelKey)} · ${t('cmdBar.toolDetailTitle')}`
       : t('cmdBar.toolDetailTitle');
+  };
+
+  const groupedToolData = useMemo(() => {
+    const all = osCommandState.toolActivities;
+    const urgent = all.filter((act) => act.status === 'running' || act.status === 'error');
+    const completed = all.filter((act) => act.status === 'ok');
+    const groups: Array<{
+      name: string;
+      count: number;
+      first: (typeof completed)[number];
+    }> = [];
+    const byName = new Map<string, (typeof groups)[number]>();
+    for (const act of completed) {
+      const existing = byName.get(act.name);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        const entry = { name: act.name, count: 1, first: act };
+        byName.set(act.name, entry);
+        groups.push(entry);
+      }
+    }
+    return { total: all.length, urgent, groups };
+  }, [osCommandState.toolActivities]);
+
+  const renderToolActivitiesStrip = (interactive: boolean) => {
+    if (osCommandState.toolActivities.length === 0) return null;
+    const canCollapse = groupedToolData.total > 8;
+    const collapsed = canCollapse && !toolsExpanded;
+    const expandLabel =
+      locale === 'en'
+        ? `Show all (${groupedToolData.total})`
+        : `展开全部 (${groupedToolData.total})`;
+    const collapseLabel = locale === 'en' ? 'Group' : '折叠归类';
+
+    const renderSinglePill = (act: (typeof osCommandState.toolActivities)[number]) => {
+      const pillClass = `inline-flex max-w-full items-center gap-1 rounded-lg border-[1.5px] border-[var(--ink)] px-2 py-0.5 text-[11px] font-black ${
+        interactive ? 'transition-transform hover:-translate-y-0.5 cursor-pointer' : ''
+      } ${
+        act.status === 'running'
+          ? 'fill-cream'
+          : act.status === 'ok'
+            ? 'fill-mint'
+            : 'fill-coral'
+      }`;
+      const inner = (
+        <>
+          {act.status === 'running' ? (
+            <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+          ) : act.status === 'ok' ? (
+            <CheckCircle2 className="w-3 h-3 shrink-0" />
+          ) : (
+            <AlertCircle className="w-3 h-3 shrink-0" />
+          )}
+          <span className={interactive ? 'max-w-[260px] truncate' : 'max-w-[240px] truncate'}>
+            {formatToolActivityLabel(act.name, act.summary)}
+          </span>
+        </>
+      );
+      return interactive ? (
+        <button
+          key={act.id}
+          type="button"
+          onClick={() => setXrayOpen(true)}
+          title={formatToolActivityTitle(act.name)}
+          className={pillClass}
+        >
+          {inner}
+        </button>
+      ) : (
+        <span
+          key={act.id}
+          title={formatToolActivityTitle(act.name)}
+          className={pillClass}
+        >
+          {inner}
+        </span>
+      );
+    };
+
+    return (
+      <div className="flex flex-wrap items-center gap-1.5 shrink-0 max-h-24 overflow-y-auto ink-scroll pr-0.5">
+        {collapsed ? (
+          <>
+            {groupedToolData.urgent.map((act) => renderSinglePill(act))}
+            {groupedToolData.groups.map((grp) =>
+              grp.count === 1 ? (
+                renderSinglePill(grp.first)
+              ) : (
+                <button
+                  key={`grp-${grp.name}`}
+                  type="button"
+                  onClick={() => setToolsExpanded(true)}
+                  title={formatToolActivityTitle(grp.name)}
+                  className="inline-flex max-w-full items-center gap-1 rounded-lg border-[1.5px] border-[var(--ink)] fill-mint px-2 py-0.5 text-[11px] font-black transition-colors hover:bg-[var(--fill-sky)] cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3 h-3 shrink-0" />
+                  <span className="max-w-[220px] truncate">
+                    {formatToolGroupName(grp.name)} ×{grp.count}
+                  </span>
+                </button>
+              )
+            )}
+          </>
+        ) : (
+          osCommandState.toolActivities.map((act) => renderSinglePill(act))
+        )}
+
+        {canCollapse && (
+          <button
+            type="button"
+            onClick={() => setToolsExpanded((v) => !v)}
+            className="inline-flex items-center gap-0.5 rounded-lg border-[1.5px] border-dashed border-[var(--ink)] bg-[var(--bg-muted)] hover:bg-[var(--fill-cream)] px-2 py-0.5 text-[10.5px] font-black transition-colors cursor-pointer shrink-0"
+          >
+            <span>{collapsed ? expandLabel : collapseLabel}</span>
+            {collapsed ? (
+              <ChevronDown className="w-3 h-3 shrink-0" />
+            ) : (
+              <ChevronUp className="w-3 h-3 shrink-0" />
+            )}
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  const renderCreatedTargetsStrip = (compact: boolean) => {
+    const targets = osCommandState.createdTargets;
+    if (targets.length === 0) return null;
+    const canCollapse = targets.length > 6;
+    const collapsed = canCollapse && !targetsExpanded;
+    const visibleTargets = collapsed ? targets.slice(0, 5) : targets;
+    const hiddenCount = targets.length - visibleTargets.length;
+
+    return (
+      <div className="flex flex-wrap items-center gap-1.5 shrink-0 max-h-24 overflow-y-auto ink-scroll pr-0.5">
+        {visibleTargets.map((target, idx) => (
+          <button
+            key={`${target.kind}-${target.pluginId ?? ''}-${target.cardId ?? ''}-${idx}`}
+            type="button"
+            onClick={() => {
+              if (target.pluginId) {
+                void openPlugin(target.pluginId, target.cardId);
+              }
+            }}
+            className={`ink-btn fill-cream ${compact ? 'px-2.5 py-1 text-xs' : 'px-2.5 py-1.5 text-xs'} max-w-full`}
+          >
+            <span className="max-w-[220px] truncate">
+              {t('cmdBar.openTarget', { label: target.label })}
+            </span>
+            <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+          </button>
+        ))}
+        {canCollapse && (
+          <button
+            type="button"
+            onClick={() => setTargetsExpanded((v) => !v)}
+            className="inline-flex items-center gap-0.5 rounded-lg border-[1.5px] border-dashed border-[var(--ink)] bg-[var(--bg-muted)] hover:bg-[var(--fill-cream)] px-2 py-1 text-[11px] font-black transition-colors cursor-pointer shrink-0"
+          >
+            <span>
+              {collapsed
+                ? locale === 'en'
+                  ? `+${hiddenCount} more`
+                  : `展开其余 ${hiddenCount} 项`
+                : locale === 'en'
+                  ? 'Show fewer'
+                  : '收起'}
+            </span>
+            {collapsed ? (
+              <ChevronDown className="w-3 h-3 shrink-0" />
+            ) : (
+              <ChevronUp className="w-3 h-3 shrink-0" />
+            )}
+          </button>
+        )}
+      </div>
+    );
   };
 
   const handleApproveProposal = async (proposal: PendingToolProposal) => {
@@ -747,57 +933,13 @@ export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {})
               )}
 
               {/* Live Tool Activity Pills */}
-              {osCommandState.toolActivities.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {osCommandState.toolActivities.map((act) => (
-                    <span
-                      key={act.id}
-                      title={formatToolActivityTitle(act.name)}
-                      className={`inline-flex max-w-full items-center gap-1 rounded-lg border-[1.5px] border-[var(--ink)] px-2 py-0.5 text-[11px] font-black ${
-                        act.status === 'running'
-                          ? 'fill-cream'
-                          : act.status === 'ok'
-                            ? 'fill-mint'
-                            : 'fill-coral'
-                      }`}
-                    >
-                      {act.status === 'running' ? (
-                        <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-                      ) : act.status === 'ok' ? (
-                        <CheckCircle2 className="w-3 h-3 shrink-0" />
-                      ) : (
-                        <AlertCircle className="w-3 h-3 shrink-0" />
-                      )}
-                      <span className="max-w-[240px] truncate">
-                        {formatToolActivityLabel(act.name, act.summary)}
-                      </span>
-                    </span>
-                  ))}
-                </div>
-              )}
+              {/* Live Tool Activity Pills (Grouped when > 8) */}
+              {renderToolActivitiesStrip(false)}
 
               {renderPendingProposals()}
 
               {/* Created Targets Jump Buttons */}
-              {osCommandState.createdTargets.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {osCommandState.createdTargets.map((target, idx) => (
-                    <button
-                      key={`${target.kind}-${target.pluginId ?? ''}-${target.cardId ?? ''}-${idx}`}
-                      type="button"
-                      onClick={() => {
-                        if (target.pluginId) {
-                          void openPlugin(target.pluginId, target.cardId);
-                        }
-                      }}
-                      className="ink-btn fill-cream px-2.5 py-1.5 text-xs"
-                    >
-                      <span>{t('cmdBar.openTarget', { label: target.label })}</span>
-                      <ArrowUpRight className="w-3.5 h-3.5" />
-                    </button>
-                  ))}
-                </div>
-              )}
+              {renderCreatedTargetsStrip(false)}
 
               {/* Collapsible Live Thinking Stream */}
               {osCommandState.reasoning.trim().length > 0 && (
@@ -1110,7 +1252,7 @@ export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {})
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.16 }}
-            className="ink-box bg-[var(--bg-surface)] p-3 space-y-2 max-h-[340px] flex flex-col"
+            className="ink-box bg-[var(--bg-surface)] p-3 gap-2 max-h-[min(44dvh,360px)] overflow-hidden flex flex-col"
           >
             <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-1.5 min-w-0">
@@ -1163,150 +1305,106 @@ export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {})
               </div>
             </div>
 
-            {/* Live Tool Activity Pills */}
-            {osCommandState.toolActivities.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                {osCommandState.toolActivities.map((act) => (
-                  <button
-                    key={act.id}
-                    type="button"
-                    onClick={() => setXrayOpen(true)}
-                    title={formatToolActivityTitle(act.name)}
-                    className={`inline-flex items-center gap-1 rounded-lg border-[1.5px] border-[var(--ink)] px-2 py-0.5 text-[11px] font-black transition-transform hover:-translate-y-0.5 ${
-                      act.status === 'running'
-                        ? 'fill-cream'
-                        : act.status === 'ok'
-                          ? 'fill-mint'
-                          : 'fill-coral'
-                    }`}
-                  >
-                    {act.status === 'running' ? (
-                      <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-                    ) : act.status === 'ok' ? (
-                      <CheckCircle2 className="w-3 h-3 shrink-0" />
-                    ) : (
-                      <AlertCircle className="w-3 h-3 shrink-0" />
-                    )}
-                    <span className="max-w-[260px] truncate">
-                      {formatToolActivityLabel(act.name, act.summary)}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
+            {/* Bounded Scrollable Body: Prevents bleed over OSHome panels & preserves AI reply readability */}
+            <div className="flex-1 min-h-0 flex flex-col gap-2 overflow-y-auto ink-scroll">
+              {/* Live Tool Activity Pills (Grouped when > 8, active/error always visible) */}
+              {renderToolActivitiesStrip(true)}
 
-            {renderPendingProposals()}
+              {renderPendingProposals()}
 
-            {/* 1-Click Jump Buttons for Newly Created Plugins / Cards / Bound Stickies */}
-            {osCommandState.createdTargets.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                {osCommandState.createdTargets.map((target, idx) => (
+              {/* 1-Click Jump Buttons for Newly Created Plugins / Cards / Bound Stickies */}
+              {renderCreatedTargetsStrip(true)}
+
+              {/* Collapsible Live Thinking Stream */}
+              {osCommandState.reasoning.trim().length > 0 && (
+                <div className="shrink-0 rounded-xl border-[1.5px] border-dashed border-[var(--ink)] bg-[var(--bg-muted)] overflow-hidden">
                   <button
-                    key={`${target.kind}-${target.pluginId ?? ''}-${target.cardId ?? ''}-${idx}`}
                     type="button"
                     onClick={() => {
-                      if (target.pluginId) {
-                        void openPlugin(target.pluginId, target.cardId);
-                      }
+                      setUserToggledThinking(true);
+                      setThinkingExpanded((prev) => !prev);
                     }}
-                    className="ink-btn fill-cream px-2.5 py-1 text-xs"
+                    aria-expanded={thinkingExpanded}
+                    aria-label={t('cmdBar.thinkingToggleAria')}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-black text-[var(--ink)] hover:bg-[var(--fill-lilac)] transition-colors cursor-pointer"
                   >
-                    <span>{t('cmdBar.openTarget', { label: target.label })}</span>
-                    <ArrowUpRight className="w-3.5 h-3.5" />
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {/* Collapsible Live Thinking Stream */}
-            {osCommandState.reasoning.trim().length > 0 && (
-              <div className="shrink-0 rounded-xl border-[1.5px] border-dashed border-[var(--ink)] bg-[var(--bg-muted)] overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUserToggledThinking(true);
-                    setThinkingExpanded((prev) => !prev);
-                  }}
-                  aria-expanded={thinkingExpanded}
-                  aria-label={t('cmdBar.thinkingToggleAria')}
-                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-black text-[var(--ink)] hover:bg-[var(--fill-lilac)] transition-colors cursor-pointer"
-                >
-                  <span className="inline-flex items-center gap-1.5 min-w-0">
-                    <Brain className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">
-                      {isRunning && !osCommandState.reply
-                        ? t('cmdBar.thinkingElapsed', { sec: elapsedSec })
-                        : t('cmdBar.thinkingStreamLabel')}
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <Brain className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
+                        {isRunning && !osCommandState.reply
+                          ? t('cmdBar.thinkingElapsed', { sec: elapsedSec })
+                          : t('cmdBar.thinkingStreamLabel')}
+                      </span>
                     </span>
-                  </span>
-                  {thinkingExpanded ? (
-                    <ChevronUp className="w-3.5 h-3.5 shrink-0" />
-                  ) : (
-                    <ChevronDown className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                </button>
-                {thinkingExpanded && (
-                  <div
-                    ref={reasoningScrollRef}
-                    className="max-h-28 overflow-y-auto ink-scroll border-t border-dashed border-[var(--ink)]/50 px-2.5 py-2 text-[11.5px] leading-relaxed font-semibold text-[var(--ink-soft)] whitespace-pre-wrap break-words"
-                  >
-                    {osCommandState.reasoning}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Error or Streamed AI Reply (plus multi-turn history when resumed/continued) */}
-            {osCommandState.error ? (
-              <div className="rounded-lg border-[1.5px] border-[var(--ink)] fill-coral px-2.5 py-1.5 text-xs font-black">
-                {osCommandState.error}
-              </div>
-            ) : (
-              <div className="flex-1 min-h-0 overflow-y-auto ink-scroll rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-paper)] px-3.5 py-2.5 shadow-[2px_2px_0_var(--shadow-ink)] space-y-2.5">
-                {!isRunning && osCommandState.messages.length > 2 ? (
-                  osCommandState.messages.map((msg) => (
+                    {thinkingExpanded ? (
+                      <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                  </button>
+                  {thinkingExpanded && (
                     <div
-                      key={msg.id}
-                      className={`rounded-lg border-[1.5px] border-[var(--ink)] px-2.5 py-1.5 ${
-                        msg.role === 'user' ? 'fill-cream' : 'bg-[var(--bg-surface)]'
-                      }`}
+                      ref={reasoningScrollRef}
+                      className="max-h-24 overflow-y-auto ink-scroll border-t border-dashed border-[var(--ink)]/50 px-2.5 py-2 text-[11.5px] leading-relaxed font-semibold text-[var(--ink-soft)] whitespace-pre-wrap break-words"
                     >
-                      <div className="mb-1 flex items-center justify-between gap-2 text-[10px] font-black text-[var(--ink-soft)]">
-                        <span>
-                          {msg.role === 'user' ? t('cmdBar.roleYou') : t('cmdBar.roleAi')}
-                        </span>
-                        <span>{formatSessionTime(msg.timestamp)}</span>
-                      </div>
-                      {msg.role === 'user' ? (
-                        <p className="text-xs font-extrabold whitespace-pre-wrap break-words">
-                          {msg.content}
-                        </p>
-                      ) : (
-                        <SketchMarkdown content={msg.content} compact />
-                      )}
+                      {osCommandState.reasoning}
                     </div>
-                  ))
-                ) : osCommandState.reply ? (
-                  <SketchMarkdown content={osCommandState.reply} compact />
-                ) : isRunning ? (
-                  <span className="text-xs font-bold text-[var(--ink-muted)]">
-                    {osCommandState.reasoning
-                      ? t('cmdBar.thinkingWaitReply', { sec: elapsedSec })
-                      : t('cmdBar.processingElapsed', { sec: elapsedSec })}
-                  </span>
-                ) : osCommandState.aborted || osCommandState.toolActivities.length === 0 ? (
-                  <span className="text-xs font-bold text-[var(--ink-soft)]">
-                    {t('cmdBar.stoppedNoOutput')}
-                  </span>
-                ) : (
-                  <span className="text-xs font-bold text-[var(--ink-soft)]">
-                    {t('cmdBar.emptyReplyNotice')}
-                  </span>
-                )}
-              </div>
-            )}
+                  )}
+                </div>
+              )}
 
-            {renderChoicePrompt()}
+              {/* Error or Streamed AI Reply (plus multi-turn history when resumed/continued) */}
+              {osCommandState.error ? (
+                <div className="shrink-0 rounded-lg border-[1.5px] border-[var(--ink)] fill-coral px-2.5 py-1.5 text-xs font-black">
+                  {osCommandState.error}
+                </div>
+              ) : (
+                <div className="flex-1 min-h-[96px] overflow-y-auto ink-scroll rounded-xl border-2 border-[var(--ink)] bg-[var(--bg-paper)] px-3.5 py-2.5 shadow-[2px_2px_0_var(--shadow-ink)] space-y-2.5">
+                  {!isRunning && osCommandState.messages.length > 2 ? (
+                    osCommandState.messages.map((msg) => (
+                      <div
+                        key={msg.id}
+                        className={`rounded-lg border-[1.5px] border-[var(--ink)] px-2.5 py-1.5 ${
+                          msg.role === 'user' ? 'fill-cream' : 'bg-[var(--bg-surface)]'
+                        }`}
+                      >
+                        <div className="mb-1 flex items-center justify-between gap-2 text-[10px] font-black text-[var(--ink-soft)]">
+                          <span>
+                            {msg.role === 'user' ? t('cmdBar.roleYou') : t('cmdBar.roleAi')}
+                          </span>
+                          <span>{formatSessionTime(msg.timestamp)}</span>
+                        </div>
+                        {msg.role === 'user' ? (
+                          <p className="text-xs font-extrabold whitespace-pre-wrap break-words">
+                            {msg.content}
+                          </p>
+                        ) : (
+                          <SketchMarkdown content={msg.content} compact />
+                        )}
+                      </div>
+                    ))
+                  ) : osCommandState.reply ? (
+                    <SketchMarkdown content={osCommandState.reply} compact />
+                  ) : isRunning ? (
+                    <span className="text-xs font-bold text-[var(--ink-muted)]">
+                      {osCommandState.reasoning
+                        ? t('cmdBar.thinkingWaitReply', { sec: elapsedSec })
+                        : t('cmdBar.processingElapsed', { sec: elapsedSec })}
+                    </span>
+                  ) : osCommandState.aborted || osCommandState.toolActivities.length === 0 ? (
+                    <span className="text-xs font-bold text-[var(--ink-soft)]">
+                      {t('cmdBar.stoppedNoOutput')}
+                    </span>
+                  ) : (
+                    <span className="text-xs font-bold text-[var(--ink-soft)]">
+                      {t('cmdBar.emptyReplyNotice')}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {renderChoicePrompt()}
+            </div>
           </motion.div>
         )}
       </AnimatePresence>

@@ -538,3 +538,56 @@ export function subscribeDesktopPetEvent(
     return () => {};
   }
 }
+
+const HEX_BG_RE = /^#[0-9a-fA-F]{6}$/;
+
+export async function setWindowBackgroundColor(hex: string): Promise<void> {
+  if (typeof hex !== 'string' || !HEX_BG_RE.test(hex.trim())) return;
+  const bridge = getDesktopBridge() as
+    | (DesktopBridge & {
+        setWindowBackgroundColor?: (color: string) => Promise<unknown> | void;
+      })
+    | null;
+  if (!bridge || typeof bridge.setWindowBackgroundColor !== 'function') return;
+  try {
+    await bridge.setWindowBackgroundColor(hex.trim());
+  } catch {
+    // Ignore IPC errors on older desktop shells or during teardown
+  }
+}
+
+export interface DesktopAppViewCaptureResult {
+  ok: boolean;
+  dataUrl?: string;
+  width?: number;
+  height?: number;
+  error?: string;
+}
+
+export async function captureCurrentView(): Promise<DesktopAppViewCaptureResult> {
+  const bridge = getDesktopBridge() as
+    | (DesktopBridge & {
+        captureCurrentView?: () => Promise<DesktopAppViewCaptureResult>;
+      })
+    | null;
+  if (!bridge || typeof bridge.captureCurrentView !== 'function') {
+    return { ok: false, error: 'Desktop window capture bridge unavailable' };
+  }
+  try {
+    const res = await bridge.captureCurrentView();
+    if (res && typeof res === 'object' && res.ok && typeof res.dataUrl === 'string') {
+      return res;
+    }
+    return {
+      ok: false,
+      error: (res && typeof res.error === 'string' && res.error) || 'Failed to capture view',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export const captureCurrentDesktopView = captureCurrentView;

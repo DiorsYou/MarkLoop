@@ -40,6 +40,7 @@ export const osZhCN = {
   'nav.shortcutsAria': '快捷键与操作指引',
   'nav.shortcutsTitle': '快捷键与操作指引 (按 ? 切换)',
   'nav.settingsFull': 'API & 手机扫码',
+  'nav.settingsStandaloneFull': 'API & 本地同步',
   'nav.settingsShort': '设置',
 
   // Sync status pill
@@ -202,6 +203,13 @@ export const osZhCN = {
   'home.newLibraryTileSub': '导入参考资料 · AI 自动拆卡片',
   'home.modelReady': '模型就绪：{provider} · {model}',
   'home.offlineBanner': '当前为离线演示模式 · 点击配置 API 密钥以启用在线模型',
+  'home.standaloneOfflineBanner': '本机尚未配置 API Key · 点击设置即可直连在线模型',
+  'home.standaloneBadge': '独立本地模式',
+  'home.standaloneLinkedBadge': '本地模式 · 已关联电脑',
+  'home.standaloneBadgeTitle':
+    '数据保存在本机，可离线阅读与直连 AI；需要时可前往设置按需同步电脑知识库',
+  'home.optionalPcSync': '可选同步电脑',
+  'home.optionalPcSyncTitle': '前往设置连接电脑端，按学科选择性拉取知识库或清理本机空间',
   'home.apiSetupBtn': 'API 配置',
   'home.xrayBtn': 'X-Ray 透视',
   'home.connectPc.title': '连接你的电脑',
@@ -292,6 +300,16 @@ export const osZhCN = {
   'forge.step1Title': '1. 导入参考资料（PDF / EPUB / Word / Excel / HTML / 网址 / GitHub）',
   'forge.step1Subtitle':
     '支持本地文件与目录零拷贝直连、拖入文档，或导入网页 / llms.txt / GitHub 仓库为离线资料',
+  'forge.step1TitleStandalone': '1. 从本机导入文件或网页资料',
+  'forge.step1SubtitleStandalone':
+    '支持从本机直接导入 PDF / Markdown / TXT / CSV / 代码 / 图片（单文件最高 50 MB），或导入网页 / llms.txt / GitHub',
+  'forge.importLocalBtnStandalone':
+    '从本机导入文件（PDF / Markdown / TXT / CSV / 代码 / 图片）',
+  'forge.standaloneDirectBadge': '本机直存',
+  'forge.dropHintStandalone':
+    '点击上方按钮选择或拖入本机 PDF、笔记、代码与图片（直存本机，无需连接电脑）；也可只填主题直接建库。',
+  'forge.errOversizedStandalone': '以下文件超过本机 50 MB 导入上限：{files}',
+  'forge.uploadingLocalFiles': '正在保存 {count} 份本机文件...',
   'forge.attachedCount': '已挂载 {count} 项资料',
   'forge.linkFilesBtn': '选择本地文件（零拷贝）',
   'forge.linkFolderBtn': '选择本地大书文件夹（如 D:\\Books）',
@@ -421,6 +439,20 @@ export const osZhCN = {
   'settings.noModelsReturned': '接口未返回模型列表，请手动填写 Model 名称。',
   'settings.primaryTitle': '1. 对话主模型',
   'settings.primaryDesc': '负责日常精讲、工具调用、全库检索与深度推理，配置一次全局生效',
+  'settings.standaloneKeyBanner':
+    '本机独立密钥：API Key 仅保存在本设备，绝不随同步上传或被电脑覆盖',
+  'settings.runtime.title': '运行模式',
+  'settings.runtime.electronBadge': '桌面服务端模式 (Electron)',
+  'settings.runtime.standaloneBtn': '本地独立模式',
+  'settings.runtime.serverBtn': '连接服务端模式',
+  'settings.runtime.standaloneDesc':
+    '数据与密钥全部保存在本机，可独立导入资料、直连 AI，并按需与电脑双向同步。',
+  'settings.runtime.serverDesc':
+    '直接读写远端或局域网电脑服务端的数据，适合同 Wi-Fi 浏览器实时直连。',
+  'settings.runtime.switching': '正在切换运行模式...',
+  'settings.footerVersion': 'MarkLoop v{version}',
+  'settings.modeLabelStandalone': '独立本地模式',
+  'settings.modeLabelServer': '服务端模式',
   'settings.testConnection': '一键连通测试',
   'settings.contextWindowLabel': '物理窗口',
   'settings.maxOutputLabel': '输出上限',
@@ -510,8 +542,15 @@ export const osZhCN = {
   'settings.mobile.noLan': '未检测到局域网地址',
   'settings.mobile.qrPublic': '外网地址二维码',
   'settings.mobile.qrLan': '局域网扫码连接',
+  'settings.mobile.qrTailscale': 'Tailscale 组网二维码',
+  'settings.mobile.qrShowBtn': '二维码',
+  'settings.mobile.qrActiveBtn': '当前扫码',
+  'settings.mobile.qrSwitchHint': '点击任意地址可即时切换左侧扫码二维码',
   'settings.mobile.publicUrlLabel': '外网访问地址：',
   'settings.mobile.lanUrlsLabel': '同 Wi-Fi 访问地址：',
+  'settings.mobile.tailscaleUrlsLabel': 'Tailscale 私人组网地址：',
+  'settings.mobile.firewallTip':
+    '手机连不上局域网 IP？请确认同一 Wi-Fi，并在 Windows 防火墙放行入站端口 :{port}（或直接扫上方 Tailscale 地址）。',
   'settings.mobile.localhostOnly': '当前仅本机可用（http://127.0.0.1:{port}）',
   'settings.mobile.portSingle': '当前服务端口 :{port}',
   'settings.mobile.portSplit': '页面端口 :{webPort} · 当前服务端口 :{port}',
@@ -556,7 +595,57 @@ export const osZhCN = {
   'settings.mobile.serverUrlResetNotice': '已恢复为默认当前服务来源',
   'settings.mobile.serverUrlInvalid': '请输入以 http:// 或 https:// 开头的完整地址，或留空恢复默认',
 
+  // Settings: Standalone Optional PC Sync & Local Storage Cleanup
+  'settings.peerSync.title': '可选：连接电脑同步',
+  'settings.peerSync.desc':
+    '本机已可完全独立使用；如需把电脑上的部分学科拉到手机，或双向同步笔记/圈画，可在此按需连接。',
+  'settings.peerSync.urlLabel': '电脑端服务地址',
+  'settings.peerSync.urlPlaceholder':
+    '例：http://192.168.1.8:3456、Tailscale 100.x 地址或 HTTPS',
+  'settings.peerSync.tokenLabel': '访问密码（电脑端开启外出密码时填写，可选）',
+  'settings.peerSync.tokenPlaceholder': '留空表示无需密码或沿用已保存密码',
+  'settings.peerSync.tokenSaved': '已保存本机访问密码（输入新密码可覆盖）',
+  'settings.peerSync.fetchCatalogBtn': '拉取电脑学科目录',
+  'settings.peerSync.fetchingCatalog': '拉取目录中...',
+  'settings.peerSync.catalogTitle': '选择要同步到本机的学科（{selected}/{total}）',
+  'settings.peerSync.selectAll': '全选',
+  'settings.peerSync.clearAll': '清空',
+  'settings.peerSync.catalogEmpty': '电脑端当前还没有可同步的学科知识库。',
+  'settings.peerSync.stripVideoFrames': '同步时跳过视频截帧大图（大幅省流量与手机空间）',
+  'settings.peerSync.syncNowBtn': '立即同步',
+  'settings.peerSync.disconnectBtn': '断开连接（保留本地数据）',
+  'settings.peerSync.disconnectedNotice':
+    '已断开电脑连接，本机知识库、笔记与 API 密钥均已完整保留。',
+  'settings.peerSync.syncedNotice': '同步完成！已更新本机知识库。',
+  'settings.peerSync.invalidUrl': '请输入以 http:// 或 https:// 开头的有效电脑地址',
+
+  'settings.storage.title': '本机存储占用与清理',
+  'settings.storage.desc':
+    '查看本设备本地数据库占用，按需清理缓存或移除单个学科副本（绝不影响电脑端数据）。',
+  'settings.storage.total': '本机总计 {size}',
+  'settings.storage.quota': '浏览器已用 {used} / 配额 {quota}',
+  'settings.storage.catCards': '卡片',
+  'settings.storage.catChats': '聊天记录',
+  'settings.storage.catInk': '手写墨迹',
+  'settings.storage.catRefs': '本地资料索引',
+  'settings.storage.catBlobs': 'PDF/视频帧缓存',
+  'settings.storage.itemCount': '{count} 项',
+  'settings.storage.localLibsTitle': '本机已存储学科（{count}）',
+  'settings.storage.localLibsEmpty': '本机当前没有已存储的学科。',
+  'settings.storage.pruneBtn': '仅从本机移除（不影响电脑）',
+  'settings.storage.pruneConfirmPrompt':
+    '仅删除本机缓存与本地副本，不会删除电脑端数据，也不会发送删除同步。确认移除《{name}》？',
+  'settings.storage.pruneConfirmBtn': '确认仅本机移除',
+  'settings.storage.prunedNotice': '已从本机移除《{name}》，电脑端数据未受影响。',
+  'settings.storage.clearBlobsBtn': '清理 PDF/截帧缓存',
+  'settings.storage.clearChatsBtn': '清理聊天缓存',
+  'settings.storage.blobsClearedNotice': '已清理本机 PDF 与视频截帧缓存。',
+  'settings.storage.chatsClearedNotice': '已清理本机聊天记录缓存。',
+  'settings.storage.loading': '正在统计本机占用...',
+
   // Settings: Local Tools, MCP & Diagnostics
+  'settings.tools.standaloneNote':
+    '当前为本地独立模式：Python 本地脚本工具与 Stdio MCP 服务仅在电脑桌面端运行；下方「长期学习记忆」与「应用诊断」在本机完全可用。',
   'settings.tools.title': '本地自定义工具库',
   'settings.tools.desc':
     '经你批准保存的 Python 工具存放在 vault/tools/，运行时自动隔离环境变量，不传递任何 API 密钥。',
