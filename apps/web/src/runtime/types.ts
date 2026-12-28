@@ -29,6 +29,8 @@ import type {
   OSCommandRequest,
   PeerSyncConfig,
   PendingToolProposal,
+  PetChatRequest,
+  PetChatResponse,
   PluginChatSessionGroup,
   PluginChatSessionsResponse,
   PublicMcpServerConfig,
@@ -438,6 +440,7 @@ export interface WorkspaceDriver {
     handlers: AgentStreamHandlers,
     signal?: AbortSignal,
   ): Promise<void>;
+  petChat(payload: PetChatRequest): Promise<PetChatResponse>;
 
   // Server-only optional operations (graceful empty/unsupported in standalone mode)
   fetchBatchJobs(pluginId?: string): Promise<BatchJobRecord[]>;

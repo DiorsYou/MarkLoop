@@ -13,6 +13,8 @@ const STICKY_ACCENTS = {
 
 const PET_WIN_WIDTH = 240;
 const PET_WIN_HEIGHT = 240;
+const PET_CHAT_WIDTH = 276;
+const PET_CHAT_HEIGHT = 336;
 
 function buildSplashHtml(subtitle, errorMessage) {
   const safeSubtitle = escapeHtml(subtitle || '正在启动本地知识引擎...');
@@ -531,9 +533,10 @@ function buildStickyHtml(sticky) {
 
 /**
  * Frameless Transparent Desktop Pet HTML:
- * - Strict CSP
- * - Click-through transparent corners via `petBridge.setIgnoreMouseEvents`
- * - Automatic idle & powerMonitor animation pause (`petFloat`) to avoid continuous 60Hz GPU wakeups
+ * - Strict CSP (`default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';`)
+ * - Always interactive (`setIgnoreMouseEvents(false)` in main.cjs so drags/pokes/right-click never fall through on Windows)
+ * - Continuous lively idle float + organic micro-motions (paused ONLY on OS suspend/lock via `powerMonitor`)
+ * - Opt-in AI interactive chat box & AI poke routed strictly through `window.petBridge.sendChat` IPC
  */
 function buildDesktopPetHtml(initialState) {
   const isEn = initialState.locale === 'en';
@@ -552,8 +555,8 @@ function buildDesktopPetHtml(initialState) {
   html, body {
     margin: 0;
     padding: 0;
-    width: ${PET_WIN_WIDTH}px;
-    height: ${PET_WIN_HEIGHT}px;
+    width: 100%;
+    height: 100%;
     background: transparent !important;
     overflow: hidden;
     user-select: none;
@@ -573,7 +576,8 @@ function buildDesktopPetHtml(initialState) {
   }
   .bubble-slot {
     width: 100%;
-    min-height: 64px;
+    flex: 1 1 auto;
+    min-height: 60px;
     display: flex;
     align-items: flex-end;
     justify-content: center;
@@ -582,14 +586,15 @@ function buildDesktopPetHtml(initialState) {
   }
   .speech-bubble {
     position: relative;
-    max-width: 214px;
-    padding: 6px 10px;
+    max-width: 218px;
+    max-height: 112px;
+    padding: 7px 10px;
     border-radius: 12px;
     border: 2px solid #1E1D1B;
     background: #FFFDF7;
     box-shadow: 3px 3px 0 #1E1D1B;
     font-size: 12px;
-    line-height: 1.36;
+    line-height: 1.42;
     font-weight: 600;
     color: #1E1D1B;
     text-align: center;
@@ -600,6 +605,23 @@ function buildDesktopPetHtml(initialState) {
     transition: opacity 180ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
     visibility: hidden;
     word-break: break-word;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: thin;
+  }
+  .pet-root.chat-expanded .speech-bubble {
+    max-width: 254px;
+    max-height: 124px;
+  }
+  .speech-bubble.long-reply {
+    text-align: left;
+  }
+  .speech-bubble::-webkit-scrollbar {
+    width: 4px;
+  }
+  .speech-bubble::-webkit-scrollbar-thumb {
+    background: rgba(30, 29, 27, 0.28);
+    border-radius: 4px;
   }
   .speech-bubble.visible {
     opacity: 1;
@@ -615,6 +637,7 @@ function buildDesktopPetHtml(initialState) {
     border-width: 8px 7px 0 7px;
     border-style: solid;
     border-color: #1E1D1B transparent transparent transparent;
+    pointer-events: none;
   }
   .speech-bubble::after {
     content: "";
@@ -625,18 +648,20 @@ function buildDesktopPetHtml(initialState) {
     border-width: 6px 5px 0 5px;
     border-style: solid;
     border-color: #FFFDF7 transparent transparent transparent;
+    pointer-events: none;
   }
   .bubble-text {
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
+    display: block;
+    white-space: pre-wrap;
+    word-break: break-word;
   }
   .pet-interactive {
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: flex-end;
+    width: 100%;
+    flex-shrink: 0;
   }
   .pet-stage {
     position: relative;
@@ -683,6 +708,24 @@ function buildDesktopPetHtml(initialState) {
     animation-play-state: running;
     will-change: transform;
   }
+  .pet-stage.micro-tilt .pet-avatar,
+  .pet-stage.micro-tilt .pet-fallback {
+    animation: petTilt 680ms ease-in-out 1;
+    animation-play-state: running;
+    will-change: transform;
+  }
+  .pet-stage.micro-hop .pet-avatar,
+  .pet-stage.micro-hop .pet-fallback {
+    animation: petHop 620ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+    animation-play-state: running;
+    will-change: transform;
+  }
+  .pet-stage.micro-wiggle .pet-avatar,
+  .pet-stage.micro-wiggle .pet-fallback {
+    animation: petWiggle 560ms ease-in-out 1;
+    animation-play-state: running;
+    will-change: transform;
+  }
   .mood-spark {
     position: absolute;
     top: 2px;
@@ -700,8 +743,9 @@ function buildDesktopPetHtml(initialState) {
     transform: scale(1);
   }
   @keyframes petFloat {
-    0%, 100% { transform: translateY(0px); }
-    50% { transform: translateY(-4px); }
+    0%, 100% { transform: translateY(0px) rotate(0deg); }
+    35% { transform: translateY(-5px) rotate(1.2deg); }
+    70% { transform: translateY(-2.5px) rotate(-0.9deg); }
   }
   @keyframes petPoke {
     0% { transform: scale(1, 1) translateY(0px); }
@@ -709,6 +753,23 @@ function buildDesktopPetHtml(initialState) {
     52% { transform: scale(0.93, 1.09) translateY(-10px); }
     78% { transform: scale(1.04, 0.96) translateY(1px); }
     100% { transform: scale(1, 1) translateY(0px); }
+  }
+  @keyframes petTilt {
+    0%, 100% { transform: translateY(0px) rotate(0deg); }
+    30% { transform: translateY(-3px) rotate(-6.5deg); }
+    68% { transform: translateY(-2px) rotate(4.5deg); }
+  }
+  @keyframes petHop {
+    0%, 100% { transform: translateY(0px) scale(1, 1); }
+    24% { transform: translateY(-9px) scale(0.96, 1.06); }
+    48% { transform: translateY(1px) scale(1.05, 0.95); }
+    72% { transform: translateY(-5px) scale(0.98, 1.03); }
+  }
+  @keyframes petWiggle {
+    0%, 100% { transform: translateX(0px) rotate(0deg); }
+    22% { transform: translateX(-3px) rotate(-4.5deg); }
+    50% { transform: translateX(3px) rotate(4.5deg); }
+    78% { transform: translateX(-1.5px) rotate(-2deg); }
   }
   .foot-strip {
     position: relative;
@@ -745,18 +806,20 @@ function buildDesktopPetHtml(initialState) {
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 5px;
+    gap: 4px;
     opacity: 0;
     pointer-events: none;
     transform: translateY(4px);
     transition: opacity 150ms ease, transform 150ms ease;
   }
-  .pet-interactive:hover .hover-bar {
+  .pet-interactive:hover .hover-bar,
+  .pet-root.chat-expanded .hover-bar {
     opacity: 1;
     pointer-events: auto;
     transform: translateY(0);
   }
-  .pet-interactive:hover .timer-pill.active {
+  .pet-interactive:hover .timer-pill.active,
+  .pet-root.chat-expanded .timer-pill.active {
     opacity: 0;
     pointer-events: none;
   }
@@ -766,7 +829,7 @@ function buildDesktopPetHtml(initialState) {
   }
   .pill-btn {
     height: 22px;
-    padding: 0 8px;
+    padding: 0 7px;
     border-radius: 999px;
     border: 1.5px solid #1E1D1B;
     background: #FFFDF7;
@@ -786,12 +849,86 @@ function buildDesktopPetHtml(initialState) {
     background: #FDF0C4;
     transform: translate(-0.5px, -0.5px);
   }
+  .pill-btn.active {
+    background: #E8DDFD;
+  }
   .pill-btn:active {
     transform: translate(1px, 1px);
     box-shadow: none;
   }
   .pill-btn.hidden {
     display: none;
+  }
+  .pet-chat-bar {
+    display: none;
+    width: 100%;
+    margin-top: 6px;
+    padding: 5px 6px;
+    border-radius: 12px;
+    border: 2px solid #1E1D1B;
+    background: #FFFDF7;
+    box-shadow: 3px 3px 0 #1E1D1B;
+    align-items: center;
+    gap: 5px;
+  }
+  .pet-root.chat-expanded .pet-chat-bar {
+    display: flex;
+  }
+  .pet-chat-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 26px;
+    border: 1.5px solid rgba(30, 29, 27, 0.35);
+    border-radius: 8px;
+    background: #FAF6EC;
+    color: #1E1D1B;
+    padding: 0 8px;
+    font-size: 12px;
+    font-family: inherit;
+    outline: none;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  .pet-chat-input:focus {
+    border-color: #1E1D1B;
+    background: #FFFFFF;
+  }
+  .pet-chat-send {
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 8px;
+    border: 1.5px solid #1E1D1B;
+    background: #FDF0C4;
+    color: #1E1D1B;
+    font-size: 11px;
+    font-weight: 800;
+    cursor: pointer;
+    box-shadow: 1.5px 1.5px 0 #1E1D1B;
+    flex-shrink: 0;
+  }
+  .pet-chat-send:hover:not(:disabled) {
+    background: #F7E19C;
+  }
+  .pet-chat-send:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+  .pet-chat-close {
+    width: 22px;
+    height: 26px;
+    padding: 0;
+    border-radius: 7px;
+    border: 1.5px solid #1E1D1B;
+    background: #FFFDF7;
+    color: #1E1D1B;
+    font-size: 13px;
+    font-weight: 900;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .pet-chat-close:hover {
+    background: #FCDFD8;
   }
 </style>
 </head>
@@ -825,11 +962,17 @@ function buildDesktopPetHtml(initialState) {
       <div class="foot-strip">
         <span id="timerPill" class="timer-pill"></span>
         <div id="hoverBar" class="hover-bar">
+          <button id="btnChat" class="pill-btn" type="button"></button>
           <button id="btnMain" class="pill-btn" type="button"></button>
           <button id="btnSwap" class="pill-btn" type="button"></button>
           <button id="btnHide" class="pill-btn" type="button"></button>
         </div>
       </div>
+      <form id="petChatBar" class="pet-chat-bar" autocomplete="off">
+        <input id="petChatInput" class="pet-chat-input" type="text" maxlength="240" />
+        <button id="petChatSend" class="pet-chat-send" type="submit"></button>
+        <button id="petChatClose" class="pet-chat-close" type="button">×</button>
+      </form>
     </div>
   </div>
   <script>
@@ -838,63 +981,85 @@ function buildDesktopPetHtml(initialState) {
       var rootEl = document.getElementById('petRoot');
       var bubbleEl = document.getElementById('speechBubble');
       var bubbleTextEl = document.getElementById('bubbleText');
-      var interactiveEl = document.getElementById('petInteractive');
       var stageEl = document.getElementById('petStage');
       var avatarEl = document.getElementById('petAvatar');
       var fallbackEl = document.getElementById('petFallbackSvg');
       var sparkEl = document.getElementById('moodSpark');
       var timerPillEl = document.getElementById('timerPill');
+      var btnChat = document.getElementById('btnChat');
       var btnMain = document.getElementById('btnMain');
       var btnSwap = document.getElementById('btnSwap');
       var btnHide = document.getElementById('btnHide');
+      var chatBarEl = document.getElementById('petChatBar');
+      var chatInputEl = document.getElementById('petChatInput');
+      var chatSendEl = document.getElementById('petChatSend');
+      var chatCloseEl = document.getElementById('petChatClose');
 
       var bubbleTimer = null;
       var pokeTimer = null;
-      var idleAnimTimer = null;
+      var microAnimTimer = null;
+      var microClearTimer = null;
       var powerPaused = false;
-      var idlePaused = false;
+      var chatExpanded = false;
+      var chatInFlight = false;
+      var lastAiPokeAt = 0;
+      var bubbleOpensSettings = false;
+      var chatHistory = [];
       var quoteIdx = -1;
       var lastBubbleShown = '';
-      var currentlyIgnoringMouse = null;
+      var pointerActive = false;
 
       function syncAnimationPause() {
-        if (powerPaused || idlePaused) {
+        if (powerPaused) {
           rootEl.classList.add('anim-paused');
         } else {
           rootEl.classList.remove('anim-paused');
         }
       }
 
-      function bumpActivity() {
-        idlePaused = false;
-        syncAnimationPause();
-        if (idleAnimTimer) clearTimeout(idleAnimTimer);
-        idleAnimTimer = setTimeout(function () {
-          idlePaused = true;
-          syncAnimationPause();
-        }, 18000);
+      function scheduleNextMicroMotion() {
+        if (microAnimTimer) clearTimeout(microAnimTimer);
+        var delay = 7000 + Math.floor(Math.random() * 5000);
+        microAnimTimer = setTimeout(function () {
+          if (!powerPaused && !pointerActive && !stageEl.classList.contains('poked')) {
+            var kinds = ['micro-tilt', 'micro-hop', 'micro-wiggle'];
+            var chosen = kinds[Math.floor(Math.random() * kinds.length)];
+            stageEl.classList.remove('micro-tilt', 'micro-hop', 'micro-wiggle');
+            void stageEl.offsetWidth;
+            stageEl.classList.add(chosen);
+            if (microClearTimer) clearTimeout(microClearTimer);
+            microClearTimer = setTimeout(function () {
+              stageEl.classList.remove('micro-tilt', 'micro-hop', 'micro-wiggle');
+            }, 720);
+          }
+          scheduleNextMicroMotion();
+        }, delay);
       }
 
-      function setClickThrough(ignore) {
-        var next = Boolean(ignore);
-        if (currentlyIgnoringMouse === next) return;
-        currentlyIgnoringMouse = next;
-        if (window.petBridge && typeof window.petBridge.setIgnoreMouseEvents === 'function') {
-          window.petBridge.setIgnoreMouseEvents(next);
-        }
+      function scheduleBubbleHide(durationMs) {
+        if (bubbleTimer) clearTimeout(bubbleTimer);
+        var ms = typeof durationMs === 'number' && durationMs > 0 ? durationMs : 5500;
+        bubbleTimer = setTimeout(function () {
+          if (chatExpanded && document.activeElement === chatInputEl && chatInputEl.value.trim().length > 0) {
+            scheduleBubbleHide(6000);
+            return;
+          }
+          bubbleEl.classList.remove('visible');
+          bubbleOpensSettings = false;
+        }, ms);
       }
 
-      function showBubble(text) {
+      function showBubble(text, opts) {
         var clean = typeof text === 'string' ? text.trim() : '';
         if (!clean) return;
+        var options = opts || {};
+        bubbleOpensSettings = Boolean(options.openSettingsOnClick);
         bubbleTextEl.textContent = clean;
+        bubbleEl.classList.toggle('long-reply', clean.length > 34 || clean.indexOf('\\n') !== -1);
         bubbleEl.classList.add('visible');
+        bubbleEl.scrollTop = 0;
         lastBubbleShown = clean;
-        bumpActivity();
-        if (bubbleTimer) clearTimeout(bubbleTimer);
-        bubbleTimer = setTimeout(function () {
-          bubbleEl.classList.remove('visible');
-        }, 5500);
+        scheduleBubbleHide(options.durationMs || 5500);
       }
 
       function hideBubble() {
@@ -903,11 +1068,11 @@ function buildDesktopPetHtml(initialState) {
           bubbleTimer = null;
         }
         bubbleEl.classList.remove('visible');
+        bubbleOpensSettings = false;
       }
 
       function triggerPokeAnimation() {
-        bumpActivity();
-        stageEl.classList.remove('poked');
+        stageEl.classList.remove('poked', 'micro-tilt', 'micro-hop', 'micro-wiggle');
         void stageEl.offsetWidth;
         stageEl.classList.add('poked');
         if (pokeTimer) clearTimeout(pokeTimer);
@@ -933,6 +1098,45 @@ function buildDesktopPetHtml(initialState) {
         sparkEl.textContent = icon;
         if (icon) sparkEl.classList.add('visible');
         else sparkEl.classList.remove('visible');
+      }
+
+      function pushHistory(role, content) {
+        var clean = typeof content === 'string' ? content.trim().slice(0, 300) : '';
+        if (!clean) return;
+        chatHistory.push({ role: role, content: clean });
+        if (chatHistory.length > 12) {
+          chatHistory = chatHistory.slice(-12);
+        }
+      }
+
+      function setChatBoxOpen(nextOpen) {
+        var target = Boolean(nextOpen);
+        if (chatExpanded === target) {
+          if (target && chatInputEl) chatInputEl.focus();
+          return;
+        }
+        chatExpanded = target;
+        rootEl.classList.toggle('chat-expanded', chatExpanded);
+        btnChat.classList.toggle('active', chatExpanded);
+        if (window.petBridge && typeof window.petBridge.setChatExpanded === 'function') {
+          window.petBridge.setChatExpanded(chatExpanded).then(function () {
+            if (chatExpanded && chatInputEl) {
+              setTimeout(function () {
+                if (chatExpanded && chatInputEl) chatInputEl.focus();
+              }, 30);
+            }
+          }).catch(function () {});
+        } else if (chatExpanded && chatInputEl) {
+          chatInputEl.focus();
+        }
+      }
+
+      function updateChatButtonState() {
+        var isEn = state && state.locale === 'en';
+        chatSendEl.disabled = chatInFlight;
+        chatSendEl.textContent = chatInFlight ? '...' : (isEn ? 'Send' : '发送');
+        chatInputEl.placeholder = isEn ? 'Say hi to your study pet...' : '和桌宠聊两句…';
+        chatCloseEl.setAttribute('title', isEn ? 'Collapse chat (Esc)' : '收起输入框 (Esc)');
       }
 
       function applyState(next, isInitial) {
@@ -964,11 +1168,17 @@ function buildDesktopPetHtml(initialState) {
             : (state.name || '桌宠') + ' · 点我戳一戳 · 拖拽移动 · 双击唤回主窗'
         );
 
+        btnChat.textContent = isEn ? 'Chat' : '聊两句';
         btnMain.textContent = isEn ? 'Main' : '主窗';
         btnSwap.textContent = isEn ? 'Swap' : '换只';
         btnHide.textContent = isEn ? 'Hide' : '收起';
         var canSwap = Array.isArray(state.availableMascots) && state.availableMascots.length > 1;
         btnSwap.classList.toggle('hidden', !canSwap);
+        updateChatButtonState();
+
+        if (!state.aiEnabled && chatExpanded) {
+          setChatBoxOpen(false);
+        }
 
         if (state.focusTimerText) {
           timerPillEl.textContent = '⏱ ' + state.focusTimerText;
@@ -981,22 +1191,153 @@ function buildDesktopPetHtml(initialState) {
         updateSpark(state.mood);
 
         if (state.bubbleText && (isInitial || state.bubbleText !== lastBubbleShown || prevId !== state.id || prevMood !== state.mood)) {
-          showBubble(state.bubbleText);
+          showBubble(state.bubbleText, { durationMs: state.bubbleText.length > 36 ? 12000 : 5500 });
           if (!isInitial && (state.mood === 'celebrate' || state.mood === 'focus_done' || prevId !== state.id)) {
             triggerPokeAnimation();
           }
         } else if (!isInitial && prevId && state.id && prevId !== state.id) {
           quoteIdx = -1;
           triggerPokeAnimation();
-          showBubble(pickNextQuote());
-        } else if (state.mood && state.mood !== 'idle') {
-          bumpActivity();
+          showBubble(pickNextQuote(), { durationMs: 5500 });
         }
+      }
+
+      function showAiEnableHint() {
+        var isEn = state && state.locale === 'en';
+        showBubble(
+          isEn
+            ? 'Enable "AI Interactive Pet" in Settings to chat with me! (Click here to open Settings)'
+            : '在设置里开启「AI 灵动桌宠」就能跟我聊天啦～（点击打开设置）',
+          { durationMs: 7500, openSettingsOnClick: true }
+        );
+      }
+
+      function handleChatClick() {
+        if (state && state.aiEnabled) {
+          setChatBoxOpen(!chatExpanded);
+        } else {
+          triggerPokeAnimation();
+          showAiEnableHint();
+        }
+      }
+
+      function handleAiPoke() {
+        var now = Date.now();
+        if (
+          !state ||
+          !state.aiEnabled ||
+          chatInFlight ||
+          now - lastAiPokeAt < 2500 ||
+          !window.petBridge ||
+          typeof window.petBridge.sendChat !== 'function'
+        ) {
+          showBubble(pickNextQuote(), { durationMs: 5500 });
+          return;
+        }
+        lastAiPokeAt = now;
+        chatInFlight = true;
+        updateChatButtonState();
+        updateSpark('thinking');
+        showBubble('💭 ...', { durationMs: 12000 });
+        window.petBridge
+          .sendChat({
+            trigger: 'poke',
+            locale: state.locale || 'zh-CN',
+            history: chatHistory.slice(-6),
+          })
+          .then(function (res) {
+            if (res && typeof res.reply === 'string' && res.reply.trim()) {
+              var replyText = res.reply.trim();
+              updateSpark(res.mood || 'celebrate');
+              triggerPokeAnimation();
+              showBubble(replyText, { durationMs: 7500 });
+              if (res.mode === 'ai') {
+                pushHistory('assistant', replyText);
+              }
+            } else {
+              updateSpark(state.mood || 'idle');
+              showBubble(pickNextQuote(), { durationMs: 5500 });
+            }
+          })
+          .catch(function () {
+            updateSpark(state.mood || 'idle');
+            showBubble(pickNextQuote(), { durationMs: 5500 });
+          })
+          .finally(function () {
+            chatInFlight = false;
+            updateChatButtonState();
+          });
+      }
+
+      function submitPetChat(rawMsg) {
+        var msg = typeof rawMsg === 'string' ? rawMsg.trim() : '';
+        if (!msg || chatInFlight) return;
+        if (!state || !state.aiEnabled) {
+          showAiEnableHint();
+          return;
+        }
+        if (!window.petBridge || typeof window.petBridge.sendChat !== 'function') return;
+
+        var isEn = state.locale === 'en';
+        var historySnapshot = chatHistory.slice(-10);
+        chatInputEl.value = '';
+        chatInFlight = true;
+        updateChatButtonState();
+        updateSpark('thinking');
+        showBubble('💭 ...', { durationMs: 18000 });
+
+        window.petBridge
+          .sendChat({
+            message: msg,
+            trigger: 'chat',
+            locale: state.locale || 'zh-CN',
+            history: historySnapshot,
+          })
+          .then(function (res) {
+            if (res && typeof res.reply === 'string' && res.reply.trim()) {
+              var replyText = res.reply.trim();
+              updateSpark(res.mood || 'celebrate');
+              triggerPokeAnimation();
+              showBubble(replyText, { durationMs: 14000 });
+              if (res.mode === 'ai') {
+                pushHistory('user', msg);
+                pushHistory('assistant', replyText);
+              }
+            } else {
+              updateSpark('encourage');
+              showBubble(
+                isEn ? 'Hmm, I could not reach the model just now. Check AI Pet settings!' : '刚刚没连上模型呢，去设置里检查下 AI 桌宠配置吧～',
+                { durationMs: 7000 }
+              );
+            }
+          })
+          .catch(function () {
+            updateSpark('encourage');
+            showBubble(
+              isEn ? 'Connection hiccup — try talking to me again in a moment!' : '网络开小差啦，稍后再跟我聊两句吧～',
+              { durationMs: 6500 }
+            );
+          })
+          .finally(function () {
+            chatInFlight = false;
+            updateChatButtonState();
+            if (chatExpanded && chatInputEl) chatInputEl.focus();
+          });
       }
 
       bubbleEl.addEventListener('click', function (e) {
         e.stopPropagation();
+        if (bubbleOpensSettings && window.petBridge && typeof window.petBridge.openSettings === 'function') {
+          hideBubble();
+          window.petBridge.openSettings();
+          return;
+        }
         hideBubble();
+      });
+
+      btnChat.addEventListener('click', function (e) {
+        e.stopPropagation();
+        handleChatClick();
       });
 
       btnMain.addEventListener('click', function (e) {
@@ -1014,8 +1355,29 @@ function buildDesktopPetHtml(initialState) {
         if (window.petBridge) window.petBridge.closePet();
       });
 
+      chatBarEl.addEventListener('submit', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        submitPetChat(chatInputEl.value);
+      });
+
+      chatBarEl.addEventListener('pointerdown', function (e) {
+        e.stopPropagation();
+      });
+
+      chatInputEl.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setChatBoxOpen(false);
+        }
+      });
+
+      chatCloseEl.addEventListener('click', function (e) {
+        e.stopPropagation();
+        setChatBoxOpen(false);
+      });
+
       // Pointer drag (zero DPI drift via screenX/screenY delta + main.cjs setPosition) + poke click
-      var pointerActive = false;
       var activePointerId = null;
       var dragged = false;
       var startScreenX = 0;
@@ -1026,42 +1388,8 @@ function buildDesktopPetHtml(initialState) {
       var latestTargetY = 0;
       var rafScheduled = false;
 
-      // Click-through toggle: only capture mouse when over pet interactive area or visible speech bubble
-      function isPointOverInteractive(target) {
-        if (!target || typeof target.closest !== 'function') return false;
-        if (target.closest('#petInteractive')) return true;
-        var bub = target.closest('#speechBubble');
-        if (bub && bub.classList.contains('visible')) return true;
-        return false;
-      }
-
-      document.addEventListener('mousemove', function (e) {
-        if (pointerActive) {
-          setClickThrough(false);
-          return;
-        }
-        var hit = isPointOverInteractive(e.target);
-        setClickThrough(!hit);
-        if (hit) bumpActivity();
-      });
-
-      document.addEventListener('mouseleave', function () {
-        if (!pointerActive) {
-          setClickThrough(true);
-        }
-      });
-
-      if (interactiveEl) {
-        interactiveEl.addEventListener('mouseenter', function () {
-          setClickThrough(false);
-          bumpActivity();
-        });
-      }
-
       stageEl.addEventListener('pointerdown', function (e) {
         if (e.button !== 0) return;
-        setClickThrough(false);
-        bumpActivity();
         pointerActive = true;
         activePointerId = e.pointerId;
         dragged = false;
@@ -1126,10 +1454,10 @@ function buildDesktopPetHtml(initialState) {
           }
         } else if (!canceled) {
           triggerPokeAnimation();
-          showBubble(pickNextQuote());
           if (window.petBridge && typeof window.petBridge.notifyPoked === 'function') {
             window.petBridge.notifyPoked();
           }
+          handleAiPoke();
         }
       }
 
@@ -1144,7 +1472,9 @@ function buildDesktopPetHtml(initialState) {
       });
 
       document.addEventListener('contextmenu', function (e) {
-        if (!isPointOverInteractive(e.target)) return;
+        if (e.target && typeof e.target.closest === 'function' && e.target.closest('#petChatInput')) {
+          return;
+        }
         e.preventDefault();
         if (window.petBridge && typeof window.petBridge.openContextMenu === 'function') {
           window.petBridge.openContextMenu();
@@ -1157,6 +1487,16 @@ function buildDesktopPetHtml(initialState) {
         });
       }
 
+      if (window.petBridge && typeof window.petBridge.onOpenChat === 'function') {
+        window.petBridge.onOpenChat(function () {
+          if (state && state.aiEnabled) {
+            setChatBoxOpen(true);
+          } else {
+            showAiEnableHint();
+          }
+        });
+      }
+
       if (window.petBridge && typeof window.petBridge.onPowerState === 'function') {
         window.petBridge.onPowerState(function (payload) {
           powerPaused = Boolean(payload && payload.paused);
@@ -1165,7 +1505,8 @@ function buildDesktopPetHtml(initialState) {
       }
 
       applyState(state, true);
-      bumpActivity();
+      syncAnimationPause();
+      scheduleNextMicroMotion();
     })();
   </script>
 </body>
@@ -1176,6 +1517,8 @@ module.exports = {
   STICKY_ACCENTS,
   PET_WIN_WIDTH,
   PET_WIN_HEIGHT,
+  PET_CHAT_WIDTH,
+  PET_CHAT_HEIGHT,
   buildSplashHtml,
   buildStickyHtml,
   buildDesktopPetHtml,

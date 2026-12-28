@@ -97,6 +97,44 @@ export type ChatScopeMode = 'card' | 'plugin';
 const CHAT_SCOPE_MODE_STORAGE_KEY = 'markloop-chat-scope-mode';
 const FUN_PACK_STORAGE_KEY = 'markloop:fun-pack-v1';
 const DESKTOP_PET_OPEN_STORAGE_KEY = 'markloop:desktop-pet-open';
+const PET_AUTO_REACT_COOLDOWN_MS = 90_000;
+
+const studiedCardIdsThisSession = new Set<string>();
+let lastPetAutoReactAt = 0;
+let petAutoReactInFlight = false;
+
+function recordCardStudiedOnce(
+  cardId: string | null | undefined,
+  recordFn: (kind: StudyActivityKind) => void,
+): void {
+  if (!cardId || studiedCardIdsThisSession.has(cardId)) return;
+  studiedCardIdsThisSession.add(cardId);
+  recordFn('card');
+}
+
+function buildActivePetContext(state: {
+  level: 'home' | 'plugin';
+  plugins: KnowledgePluginWithCards[];
+  activePluginId: string | null;
+  activeCardId: string | null;
+}): DesktopPetPayload['activeContext'] {
+  if (state.level !== 'plugin' || !state.activePluginId) return undefined;
+  const plugin = state.plugins.find((p) => p.id === state.activePluginId);
+  if (!plugin) return undefined;
+  const card = state.activeCardId
+    ? plugin.cards.find((c) => c.id === state.activeCardId)
+    : undefined;
+  const rawSnippet = card
+    ? (card.summary || card.content || '').replace(/\s+/g, ' ').trim()
+    : '';
+  const cardSnippet =
+    rawSnippet.length > 300 ? `${rawSnippet.slice(0, 297)}...` : rawSnippet;
+  return {
+    pluginName: plugin.name.slice(0, 80),
+    ...(card ? { cardTitle: card.title.slice(0, 120) } : {}),
+    ...(cardSnippet ? { cardSnippet } : {}),
+  };
+}
 
 function readStoredDesktopPetOpen(): boolean {
   if (!isDesktopApp()) return false;
@@ -2279,6 +2317,10 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       ...(switchingPlugin ? { pinnedChatScope: null } : {}),
     });
 
+    if (targetCardId && plugin?.cards.some((c) => c.id === targetCardId)) {
+      recordCardStudiedOnce(targetCardId, get().recordStudyActivity);
+    }
+
     const activeScopeId = resolveActiveChatScopeId(get());
 
     void get().loadPluginChatSessions(pluginId);
@@ -2330,6 +2372,10 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       compareCardId: state.compareCardId === cardId ? null : state.compareCardId,
       ...(autoPinned !== state.pinnedChatScope ? { pinnedChatScope: autoPinned } : {}),
     }));
+
+    if (targetCard) {
+      recordCardStudiedOnce(targetCard.id, get().recordStudyActivity);
+    }
 
     const stateAfter = get();
     const activeScopeId = resolveActiveChatScopeId(stateAfter);
@@ -3523,6 +3569,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
               offlineCached: true,
             },
           }));
+          get().recordStudyActivity('review');
+          get().triggerMascotEvent(rating >= 3 ? 'celebrate' : 'encourage');
           return;
         }
       }
@@ -3622,6 +3670,10 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
             offlineCached: true,
           },
         }));
+        if (nextDone) {
+          get().recordStudyActivity('plan');
+          get().triggerMascotEvent('celebrate');
+        }
         return;
       }
       set({ error: err instanceof Error ? err.message : tOs(get().locale, 'store.errTogglePlan') });
@@ -4442,6 +4494,9 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       });
     }
 
+    const activeContext = buildActivePetContext(s);
+    const aiEnabled = Boolean(s.settings?.petAi?.enabled);
+
     return {
       id: active.id,
       name: active.name,
@@ -4450,6 +4505,8 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       locale: s.locale,
       quotes: pokeQuotes,
       mood: s.mascotMood.mood,
+      aiEnabled,
+      ...(activeContext ? { activeContext } : {}),
       ...(bubbleText ? { bubbleText } : {}),
       ...(focusTimerText ? { focusTimerText } : {}),
       ...(availableMascots.length > 0 ? { availableMascots } : {}),
@@ -4555,6 +4612,54 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       studyStampStats: next,
       recentUnlockedStampId: newlyUnlocked[0] ?? s.recentUnlockedStampId,
     }));
+
+    // Optional, strictly opt-in & rate-limited (>= 90s) AI pet milestone reaction
+    const s = get();
+    const petAi = s.settings?.petAi;
+    if (!petAi?.enabled || !petAi?.autoReact) return;
+    if (!s.mascotEnabled && !s.desktopPetOpen) return;
+
+    const isMilestone =
+      newlyUnlocked.length > 0 ||
+      kind === 'review' ||
+      kind === 'plan' ||
+      kind === 'focus';
+    if (!isMilestone) return;
+
+    const now = Date.now();
+    if (petAutoReactInFlight || now - lastPetAutoReactAt < PET_AUTO_REACT_COOLDOWN_MS) {
+      return;
+    }
+
+    lastPetAutoReactAt = now;
+    petAutoReactInFlight = true;
+    const activeCtx = buildActivePetContext(s);
+    const eventNote =
+      newlyUnlocked.length > 0
+        ? `unlocked stamp: ${newlyUnlocked[0]}`
+        : `completed ${kind}`;
+
+    void api
+      .petChat({
+        trigger: 'study_event',
+        locale: s.locale,
+        context: {
+          ...activeCtx,
+          mood: s.mascotMood.mood,
+          eventNote,
+        },
+      })
+      .then((res) => {
+        if (res.ok && res.mode === 'ai' && res.reply.trim()) {
+          get().triggerMascotEvent(res.mood ?? 'celebrate', res.reply.trim());
+        }
+      })
+      .catch(() => {
+        // Silently ignore transient auto-react failures
+      })
+      .finally(() => {
+        petAutoReactInFlight = false;
+      });
   },
 
   clearRecentUnlockedStamp: () => set({ recentUnlockedStampId: null }),
@@ -4589,6 +4694,9 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
           contextBudget: nextBudget,
         };
       });
+      if (isDesktopApp() && get().desktopPetOpen && get().mascotEnabled) {
+        void get().syncDesktopPet(false);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : tOs(get().locale, 'store.errSaveSettings');
       set({ error: msg });

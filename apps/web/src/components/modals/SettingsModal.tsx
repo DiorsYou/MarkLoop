@@ -461,11 +461,136 @@ interface RemoteAccessDraft {
   accessToken: string;
 }
 
+interface PetAiDraft {
+  enabled: boolean;
+  usePrimaryApi: boolean;
+  provider: ProviderKind;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  personaPrompt: string;
+  autoReact: boolean;
+}
+
 interface DiscoveredModelsState {
   models: string[];
   modelDetails: ModelCapabilityInfo[];
   activeCapability?: ModelCapabilityInfo;
   error?: string;
+}
+
+const DISCOVERED_MODELS_CACHE = new Map<string, DiscoveredModelsState>();
+
+function getDiscoveredModelsCacheKey(provider: ProviderKind, baseUrl: string): string {
+  return `${provider}|${baseUrl.trim()}`;
+}
+
+const PET_AI_PRESETS: Array<{
+  id: 'hajimi' | 'senior' | 'coach' | 'roast';
+  labelKey: OsMessageKey;
+  promptKey: OsMessageKey;
+  fill: string;
+}> = [
+  {
+    id: 'hajimi',
+    labelKey: 'fun.petAi.preset.hajimi.label',
+    promptKey: 'fun.petAi.preset.hajimi.prompt',
+    fill: 'fill-cream',
+  },
+  {
+    id: 'senior',
+    labelKey: 'fun.petAi.preset.senior.label',
+    promptKey: 'fun.petAi.preset.senior.prompt',
+    fill: 'fill-mint',
+  },
+  {
+    id: 'coach',
+    labelKey: 'fun.petAi.preset.coach.label',
+    promptKey: 'fun.petAi.preset.coach.prompt',
+    fill: 'fill-sky',
+  },
+  {
+    id: 'roast',
+    labelKey: 'fun.petAi.preset.roast.label',
+    promptKey: 'fun.petAi.preset.roast.prompt',
+    fill: 'fill-coral',
+  },
+];
+
+type SettingsSnapshot = ReturnType<typeof useOSStore.getState>['settings'];
+
+function createPrimaryDraft(settings: SettingsSnapshot): EndpointDraft {
+  return {
+    provider: settings?.primary?.provider ?? 'deepseek',
+    baseUrl: settings?.primary?.baseUrl ?? 'https://api.deepseek.com/v1',
+    model: settings?.primary?.model ?? 'deepseek-chat',
+    apiKey: '',
+  };
+}
+
+function createVisionDraft(settings: SettingsSnapshot): EndpointDraft {
+  return {
+    provider: settings?.vision?.provider ?? 'openai-compatible',
+    baseUrl: settings?.vision?.baseUrl ?? 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    model: settings?.vision?.model ?? 'qwen-vl-plus',
+    apiKey: '',
+    enabled: Boolean(settings?.vision?.enabled),
+  };
+}
+
+function createTranscriptionDraft(settings: SettingsSnapshot): TranscriptionDraft {
+  return {
+    enabled: Boolean(settings?.transcription?.enabled),
+    provider: settings?.transcription?.provider ?? 'openai-compatible',
+    baseUrl: settings?.transcription?.baseUrl || 'https://api.openai.com/v1',
+    model: settings?.transcription?.model || 'whisper-1',
+    apiKey: '',
+  };
+}
+
+function createRemoteAccessDraft(settings: SettingsSnapshot): RemoteAccessDraft {
+  return {
+    enabled: Boolean(settings?.remoteAccess?.enabled),
+    publicUrl: settings?.remoteAccess?.publicUrl ?? '',
+    accessToken: '',
+  };
+}
+
+function createPetAiDraft(settings: SettingsSnapshot): PetAiDraft {
+  const pet = settings?.petAi;
+  return {
+    enabled: Boolean(pet?.enabled),
+    usePrimaryApi: pet?.usePrimaryApi ?? true,
+    provider: pet?.provider ?? 'deepseek',
+    baseUrl: pet?.baseUrl || 'https://api.deepseek.com/v1',
+    model: pet?.model || 'deepseek-chat',
+    apiKey: '',
+    personaPrompt: pet?.personaPrompt ?? '',
+    autoReact: Boolean(pet?.autoReact),
+  };
+}
+
+function createInitialAvailableModels(
+  settings: SettingsSnapshot,
+): Partial<Record<RoleKey, DiscoveredModelsState>> {
+  const initial: Partial<Record<RoleKey, DiscoveredModelsState>> = {};
+  if (settings?.primary) {
+    const cached = DISCOVERED_MODELS_CACHE.get(
+      getDiscoveredModelsCacheKey(settings.primary.provider, settings.primary.baseUrl),
+    );
+    if (cached) {
+      initial.primary = cached;
+    }
+  }
+  if (settings?.vision) {
+    const cached = DISCOVERED_MODELS_CACHE.get(
+      getDiscoveredModelsCacheKey(settings.vision.provider, settings.vision.baseUrl),
+    );
+    if (cached) {
+      initial.vision = cached;
+    }
+  }
+  return initial;
 }
 
 const PROVIDER_DEFAULTS: Record<
@@ -582,8 +707,16 @@ function parseHeadersText(input: string): Record<string, string> | undefined {
 }
 
 export function SettingsModal() {
-  const { locale, setLocale, t } = useOsI18n();
   const settingsOpen = useOSStore((s) => s.settingsOpen);
+  return (
+    <AnimatePresence>
+      {settingsOpen && <SettingsModalInner key="settings-modal-inner" />}
+    </AnimatePresence>
+  );
+}
+
+function SettingsModalInner() {
+  const { locale, setLocale, t } = useOsI18n();
   const settingsTab = useOSStore((s) => s.settingsTab);
   const settings = useOSStore((s) => s.settings);
   const preferences = useOSStore((s) => s.preferences);
@@ -632,36 +765,29 @@ export function SettingsModal() {
   const isStandalone = runtimeMode === 'standalone';
   const desktopApp = isDesktopApp();
 
-  const [primary, setPrimary] = useState<EndpointDraft>({
-    provider: 'deepseek',
-    baseUrl: 'https://api.deepseek.com/v1',
-    model: 'deepseek-chat',
-    apiKey: '',
-  });
-  const [vision, setVision] = useState<EndpointDraft>({
-    provider: 'openai-compatible',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    model: 'qwen-vl-plus',
-    apiKey: '',
-    enabled: false,
-  });
-  const [transcription, setTranscription] = useState<TranscriptionDraft>({
-    enabled: false,
-    provider: 'openai-compatible',
-    baseUrl: 'https://api.openai.com/v1',
-    model: 'whisper-1',
-    apiKey: '',
-  });
-  const [remoteAccess, setRemoteAccess] = useState<RemoteAccessDraft>({
-    enabled: false,
-    publicUrl: '',
-    accessToken: '',
-  });
-  const [compactionPct, setCompactionPct] = useState(75);
-  const [maxTokens, setMaxTokens] = useState(128_000);
-  const [budgetMode, setBudgetMode] = useState<ContextBudgetMode>('agile');
-  const [customCeilingUnlocked, setCustomCeilingUnlocked] = useState(false);
-  const [permissionGate, setPermissionGate] = useState(true);
+  const [primary, setPrimary] = useState<EndpointDraft>(() => createPrimaryDraft(settings));
+  const [vision, setVision] = useState<EndpointDraft>(() => createVisionDraft(settings));
+  const [transcription, setTranscription] = useState<TranscriptionDraft>(() =>
+    createTranscriptionDraft(settings),
+  );
+  const [remoteAccess, setRemoteAccess] = useState<RemoteAccessDraft>(() =>
+    createRemoteAccessDraft(settings),
+  );
+  const [petAi, setPetAi] = useState<PetAiDraft>(() => createPetAiDraft(settings));
+  const [compactionPct, setCompactionPct] = useState(() => settings?.compactionThresholdPct ?? 75);
+  const [maxTokens, setMaxTokens] = useState(() => settings?.maxContextTokens ?? 128_000);
+  const [budgetMode, setBudgetMode] = useState<ContextBudgetMode>(
+    () => settings?.contextBudgetMode ?? 'agile',
+  );
+  const [customCeilingUnlocked, setCustomCeilingUnlocked] = useState(() =>
+    Boolean(
+      settings?.primaryModelContextLimit &&
+        settings.maxContextTokens > settings.primaryModelContextLimit,
+    ),
+  );
+  const [permissionGate, setPermissionGate] = useState(
+    () => settings?.permissionGateEnabled ?? true,
+  );
 
   const [saving, setSaving] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
@@ -672,7 +798,7 @@ export function SettingsModal() {
   const [fetchingModelsRole, setFetchingModelsRole] = useState<RoleKey | null>(null);
   const [availableModels, setAvailableModels] = useState<
     Partial<Record<RoleKey, DiscoveredModelsState>>
-  >({});
+  >(() => createInitialAvailableModels(settings));
 
   const [networkInfo, setNetworkInfo] = useState<NetworkInfoResponse | null>(null);
   const [loadingNetwork, setLoadingNetwork] = useState(false);
@@ -684,7 +810,9 @@ export function SettingsModal() {
 
   // Runtime mode switch & standalone optional PC peer sync + storage management state
   const [switchingMode, setSwitchingMode] = useState(false);
-  const [peerUrlDraft, setPeerUrlDraft] = useState('');
+  const [peerUrlDraft, setPeerUrlDraft] = useState(
+    () => peerSyncConfig.serverUrl || api.getStoredServerBaseUrl(),
+  );
   const [peerTokenDraft, setPeerTokenDraft] = useState('');
   const [peerSyncNotice, setPeerSyncNotice] = useState<string | null>(null);
   const [peerSyncLocalError, setPeerSyncLocalError] = useState<string | null>(null);
@@ -734,66 +862,37 @@ export function SettingsModal() {
   const [diagBundle, setDiagBundle] = useState<DiagnosticsBundle | null>(null);
   const [diagNotice, setDiagNotice] = useState<string | null>(null);
 
+  // Sync drafts ONLY if settings/peerSyncConfig change externally after mount (0 post-mount setStates on open)
+  const syncedSettingsRef = useRef<SettingsSnapshot>(settings);
+  const syncedPeerUrlRef = useRef<string>(peerSyncConfig.serverUrl);
   useEffect(() => {
-    if (!settingsOpen || !settings) return;
-    setPrimary({
-      provider: settings.primary?.provider ?? 'deepseek',
-      baseUrl: settings.primary?.baseUrl ?? 'https://api.deepseek.com/v1',
-      model: settings.primary?.model ?? 'deepseek-chat',
-      apiKey: '',
-    });
-    setVision({
-      provider: settings.vision?.provider ?? 'openai-compatible',
-      baseUrl: settings.vision?.baseUrl ?? 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-      model: settings.vision?.model ?? 'qwen-vl-plus',
-      apiKey: '',
-      enabled: Boolean(settings.vision?.enabled),
-    });
-    setTranscription({
-      enabled: Boolean(settings.transcription?.enabled),
-      provider: settings.transcription?.provider ?? 'openai-compatible',
-      baseUrl: settings.transcription?.baseUrl || 'https://api.openai.com/v1',
-      model: settings.transcription?.model || 'whisper-1',
-      apiKey: '',
-    });
-    setRemoteAccess({
-      enabled: Boolean(settings.remoteAccess?.enabled),
-      publicUrl: settings.remoteAccess?.publicUrl ?? '',
-      accessToken: '',
-    });
-    setCompactionPct(settings.compactionThresholdPct);
-    setMaxTokens(settings.maxContextTokens);
-    setBudgetMode(settings.contextBudgetMode ?? 'agile');
-    setCustomCeilingUnlocked(
-      Boolean(
-        settings.primaryModelContextLimit &&
-          settings.maxContextTokens > settings.primaryModelContextLimit,
-      ),
-    );
-    setPermissionGate(settings.permissionGateEnabled);
-    setSaveNotice(null);
-    setRemoteNotice(null);
-    setServerUrlDraft(api.getStoredServerBaseUrl());
-    setServerUrlNotice(null);
-    setPeerUrlDraft(peerSyncConfig.serverUrl || api.getStoredServerBaseUrl());
-    setPeerTokenDraft('');
-    setPeerSyncNotice(null);
-    setPeerSyncLocalError(null);
-    setConfirmPruneId(null);
-    setStorageNotice(null);
-    setTestResults({});
-    setConfirmDeleteToolId(null);
-  }, [settingsOpen, settings, peerSyncConfig.serverUrl]);
+    const settingsChanged = syncedSettingsRef.current !== settings;
+    const peerUrlChanged = syncedPeerUrlRef.current !== peerSyncConfig.serverUrl;
+    if (!settingsChanged && !peerUrlChanged) return;
+    syncedSettingsRef.current = settings;
+    syncedPeerUrlRef.current = peerSyncConfig.serverUrl;
 
-  useEffect(() => {
-    if (!settingsOpen) {
-      if (hideFreshTokenTimerRef.current !== null) {
-        window.clearTimeout(hideFreshTokenTimerRef.current);
-        hideFreshTokenTimerRef.current = null;
-      }
-      setFreshGeneratedToken(null);
+    if (peerUrlChanged) {
+      setPeerUrlDraft(peerSyncConfig.serverUrl || api.getStoredServerBaseUrl());
     }
-  }, [settingsOpen]);
+    if (settingsChanged && settings) {
+      setPrimary(createPrimaryDraft(settings));
+      setVision(createVisionDraft(settings));
+      setTranscription(createTranscriptionDraft(settings));
+      setRemoteAccess(createRemoteAccessDraft(settings));
+      setPetAi(createPetAiDraft(settings));
+      setCompactionPct(settings.compactionThresholdPct);
+      setMaxTokens(settings.maxContextTokens);
+      setBudgetMode(settings.contextBudgetMode ?? 'agile');
+      setCustomCeilingUnlocked(
+        Boolean(
+          settings.primaryModelContextLimit &&
+            settings.maxContextTokens > settings.primaryModelContextLimit,
+        ),
+      );
+      setPermissionGate(settings.permissionGateEnabled);
+    }
+  }, [settings, peerSyncConfig.serverUrl]);
 
   useEffect(() => {
     return () => {
@@ -804,7 +903,6 @@ export function SettingsModal() {
   }, []);
 
   useEffect(() => {
-    if (!settingsOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -813,7 +911,7 @@ export function SettingsModal() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [settingsOpen, setSettingsOpen]);
+  }, [setSettingsOpen]);
 
   // Auto-reset inline tool delete confirmation after 3 seconds
   useEffect(() => {
@@ -841,23 +939,37 @@ export function SettingsModal() {
     };
   }, []);
 
-  // Silently auto-detect model capabilities when opening Settings with an active key
+  // Silently auto-detect model capabilities only when not already cached for this provider+baseUrl
   useEffect(() => {
-    if (!settingsOpen || settingsTab !== 'api' || !settings) return;
-    if (!settings.primary?.hasApiKey && settings.primary?.provider !== 'ollama') return;
+    if (settingsTab !== 'api' || !settings?.primary) return;
+    if (!settings.primary.hasApiKey && settings.primary.provider !== 'ollama') return;
+
+    const cacheKey = getDiscoveredModelsCacheKey(
+      settings.primary.provider,
+      settings.primary.baseUrl,
+    );
+    const cached = DISCOVERED_MODELS_CACHE.get(cacheKey);
+    if (cached) {
+      setAvailableModels((prev) =>
+        prev.primary === cached ? prev : { ...prev, primary: cached },
+      );
+      return;
+    }
 
     let cancelled = false;
     void api
       .fetchAvailableModels('primary')
       .then((res) => {
         if (cancelled || !res.ok) return;
+        const nextEntry: DiscoveredModelsState = {
+          models: res.models,
+          modelDetails: res.modelDetails ?? [],
+          activeCapability: res.activeCapability,
+        };
+        DISCOVERED_MODELS_CACHE.set(cacheKey, nextEntry);
         setAvailableModels((prev) => ({
           ...prev,
-          primary: {
-            models: res.models,
-            modelDetails: res.modelDetails ?? [],
-            activeCapability: res.activeCapability,
-          },
+          primary: nextEntry,
         }));
       })
       .catch(() => undefined);
@@ -865,7 +977,12 @@ export function SettingsModal() {
     return () => {
       cancelled = true;
     };
-  }, [settingsOpen, settingsTab, settings?.primary?.hasApiKey, settings?.primary?.provider]);
+  }, [
+    settingsTab,
+    settings?.primary?.hasApiKey,
+    settings?.primary?.provider,
+    settings?.primary?.baseUrl,
+  ]);
 
   const loadNetwork = async () => {
     setLoadingNetwork(true);
@@ -949,17 +1066,19 @@ export function SettingsModal() {
   };
 
   useEffect(() => {
-    if (!settingsOpen) return;
+    if (settingsTab !== 'tools') return;
     void loadLearnerMemory();
-  }, [settingsOpen, learnerMemoryRevision, loadLearnerMemory]);
+  }, [settingsTab, learnerMemoryRevision, loadLearnerMemory]);
 
   useEffect(() => {
-    if (settingsOpen && settingsTab === 'mobile') {
-      void refreshStorageBreakdown();
+    if (settingsTab === 'mobile') {
+      if (!desktopApp) {
+        void refreshStorageBreakdown();
+      }
       if (!isStandalone) {
         void loadNetwork();
       }
-    } else if (settingsOpen && settingsTab === 'tools') {
+    } else if (settingsTab === 'tools') {
       if (runtimeCapabilities.canRunPythonTools) {
         void refreshCustomTools();
       }
@@ -968,8 +1087,8 @@ export function SettingsModal() {
       }
     }
   }, [
-    settingsOpen,
     settingsTab,
+    desktopApp,
     isStandalone,
     runtimeCapabilities.canRunPythonTools,
     runtimeCapabilities.canUseMcp,
@@ -1185,12 +1304,26 @@ export function SettingsModal() {
       transcriptionPayload.apiKey = transcription.apiKey.trim();
     }
 
+    const petAiPayload: Record<string, unknown> = {
+      enabled: Boolean(petAi.enabled),
+      usePrimaryApi: Boolean(petAi.usePrimaryApi),
+      provider: petAi.provider,
+      baseUrl: petAi.baseUrl.trim(),
+      model: petAi.model.trim(),
+      personaPrompt: petAi.personaPrompt.slice(0, 1200),
+      autoReact: Boolean(petAi.autoReact),
+    };
+    if (petAi.apiKey.trim()) {
+      petAiPayload.apiKey = petAi.apiKey.trim();
+    }
+
     const safeCompaction = Math.min(95, Math.max(40, Math.round(compactionPct || 75)));
     return {
       primary: cleanSlot(primary),
       reasoner: { enabled: false },
       vision: cleanSlot(vision, true),
       transcription: transcriptionPayload,
+      petAi: petAiPayload,
       compactionThresholdPct: safeCompaction,
       maxContextTokens: clampedMaxTokens,
       primaryModelContextLimit: detectedContextLimit,
@@ -1209,6 +1342,7 @@ export function SettingsModal() {
       setPrimary((p) => ({ ...p, apiKey: '' }));
       setVision((v) => ({ ...v, apiKey: '' }));
       setTranscription((tDraft) => ({ ...tDraft, apiKey: '' }));
+      setPetAi((p) => ({ ...p, apiKey: '' }));
       setSaveNotice(t('settings.saveSuccess'));
     } catch (err) {
       setSaveNotice(
@@ -1433,6 +1567,7 @@ export function SettingsModal() {
       setPrimary((p) => ({ ...p, apiKey: '' }));
       setVision((v) => ({ ...v, apiKey: '' }));
       setTranscription((tDraft) => ({ ...tDraft, apiKey: '' }));
+      setPetAi((p) => ({ ...p, apiKey: '' }));
       const result = await api.testSettings(role);
       setTestResults((prev) => ({ ...prev, [role]: result }));
     } catch (err) {
@@ -1455,15 +1590,24 @@ export function SettingsModal() {
       setPrimary((p) => ({ ...p, apiKey: '' }));
       setVision((v) => ({ ...v, apiKey: '' }));
       setTranscription((tDraft) => ({ ...tDraft, apiKey: '' }));
+      setPetAi((p) => ({ ...p, apiKey: '' }));
       const res = await api.fetchAvailableModels(role);
+      const nextEntry: DiscoveredModelsState = {
+        models: res.models,
+        modelDetails: res.modelDetails ?? [],
+        activeCapability: res.activeCapability,
+        error: res.ok ? undefined : (res.error ?? t('settings.fetchModelsEmpty')),
+      };
+      if (res.ok) {
+        const slot = role === 'primary' ? primary : vision;
+        DISCOVERED_MODELS_CACHE.set(
+          getDiscoveredModelsCacheKey(slot.provider, slot.baseUrl),
+          nextEntry,
+        );
+      }
       setAvailableModels((prev) => ({
         ...prev,
-        [role]: {
-          models: res.models,
-          modelDetails: res.modelDetails ?? [],
-          activeCapability: res.activeCapability,
-          error: res.ok ? undefined : (res.error ?? t('settings.fetchModelsEmpty')),
-        },
+        [role]: nextEntry,
       }));
     } catch (err) {
       setAvailableModels((prev) => ({
@@ -1654,75 +1798,87 @@ export function SettingsModal() {
     return peerCatalog.plugins.filter((p) => idSet.has(p.id)).length;
   }, [peerCatalog, peerSyncConfig.selectedPluginIds]);
 
-  return (
-    <AnimatePresence>
-      {settingsOpen && (
-        <motion.div
-          key="settings-backdrop"
-          data-no-ai-context="true"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          onClick={() => setSettingsOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center p-3"
-          style={{ backgroundColor: 'var(--backdrop)' }}
-        >
-          <motion.div
-            key="settings-dialog"
-            data-no-ai-context="true"
-            initial={{ opacity: 0, scale: 0.94, y: 12 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.95, y: 10 }}
-            transition={{ type: 'spring', stiffness: 420, damping: 30 }}
-            onClick={(e) => e.stopPropagation()}
-            className="ink-box w-full max-w-2xl max-h-[90dvh] flex flex-col overflow-hidden"
-          >
-            {/* Header + 3-Tab Switcher */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[var(--ink)] bg-[var(--bg-muted)] px-4 py-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSettingsTab('api')}
-                  className={`ink-btn px-3 py-1.5 text-xs ${
-                    settingsTab === 'api' ? 'fill-cream' : 'bg-[var(--bg-surface)]'
-                  }`}
-                >
-                  <KeyRound className="w-3.5 h-3.5" />
-                  <span>{t('settings.tabApi')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSettingsTab('mobile')}
-                  className={`ink-btn px-3 py-1.5 text-xs ${
-                    settingsTab === 'mobile' ? 'fill-mint' : 'bg-[var(--bg-surface)]'
-                  }`}
-                >
-                  <QrCode className="w-3.5 h-3.5" />
-                  <span>{t('settings.tabMobile')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSettingsTab('tools')}
-                  className={`ink-btn px-3 py-1.5 text-xs ${
-                    settingsTab === 'tools' ? 'fill-sky' : 'bg-[var(--bg-surface)]'
-                  }`}
-                >
-                  <Wrench className="w-3.5 h-3.5" />
-                  <span>{t('settings.tabTools', { count: customTools.length })}</span>
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(false)}
-                aria-label={t('settings.closeAria')}
-                className="ink-btn p-1.5"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+  const petAiDirty =
+    petAi.enabled !== Boolean(settings?.petAi?.enabled) ||
+    petAi.usePrimaryApi !== (settings?.petAi?.usePrimaryApi ?? true) ||
+    petAi.provider !== (settings?.petAi?.provider ?? 'deepseek') ||
+    petAi.baseUrl.trim() !== (settings?.petAi?.baseUrl || 'https://api.deepseek.com/v1') ||
+    petAi.model.trim() !== (settings?.petAi?.model || 'deepseek-chat') ||
+    petAi.apiKey.trim().length > 0 ||
+    petAi.personaPrompt !== (settings?.petAi?.personaPrompt ?? '') ||
+    petAi.autoReact !== Boolean(settings?.petAi?.autoReact);
 
-            {/* Body */}
-            <div className="flex-1 overflow-y-auto ink-scroll p-4">
+  return (
+    <motion.div
+      key="settings-backdrop"
+      data-no-ai-context="true"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.14 }}
+      onClick={() => setSettingsOpen(false)}
+      className="fixed inset-0 z-50 flex items-center justify-center p-3"
+      style={{ backgroundColor: 'var(--backdrop)' }}
+    >
+      <motion.div
+        key="settings-dialog"
+        data-no-ai-context="true"
+        initial={{ opacity: 0, y: 6 }}
+        animate={{ opacity: 1, y: 0 }}
+        exit={{ opacity: 0, y: 4 }}
+        transition={{ duration: 0.14, ease: [0.2, 0, 0, 1] }}
+        onClick={(e) => e.stopPropagation()}
+        className="ink-box w-full max-w-2xl max-h-[90dvh] flex flex-col overflow-hidden"
+      >
+        {/* Header + 3-Tab Switcher */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[var(--ink)] bg-[var(--bg-muted)] px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSettingsTab('api')}
+              className={`ink-btn px-3 py-1.5 text-xs ${
+                settingsTab === 'api' ? 'fill-cream' : 'bg-[var(--bg-surface)]'
+              }`}
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>{t('settings.tabApi')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsTab('mobile')}
+              className={`ink-btn px-3 py-1.5 text-xs ${
+                settingsTab === 'mobile' ? 'fill-mint' : 'bg-[var(--bg-surface)]'
+              }`}
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              <span>{t('settings.tabMobile')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsTab('tools')}
+              className={`ink-btn px-3 py-1.5 text-xs ${
+                settingsTab === 'tools' ? 'fill-sky' : 'bg-[var(--bg-surface)]'
+              }`}
+            >
+              <Wrench className="w-3.5 h-3.5" />
+              <span>{t('settings.tabTools', { count: customTools.length })}</span>
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(false)}
+            aria-label={t('settings.closeAria')}
+            className="ink-btn p-1.5"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div
+          className="flex-1 overflow-y-auto ink-scroll ink-scroll-stable p-4"
+          style={{ scrollbarGutter: 'stable' }}
+        >
               {settingsTab === 'api' && (
                 <form onSubmit={handleSave} className="space-y-3.5">
                   {isStandalone && (
@@ -2271,6 +2427,275 @@ export function SettingsModal() {
                               {mascotUploadError}
                             </p>
                           )}
+
+                          {/* Opt-in AI Interactive Pet Chat Sub-Section */}
+                          <div
+                            data-testid="pet-ai-settings"
+                            className="border-t-[1.5px] border-dashed border-[var(--ink-muted)] pt-2.5 space-y-2.5 min-w-0"
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2 min-w-0">
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-black leading-tight flex items-center gap-1.5">
+                                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                                  <span className="break-words">{t('fun.petAi.title')}</span>
+                                </p>
+                                <p className="text-[11px] font-bold text-[var(--ink-soft)] leading-snug mt-0.5 break-words">
+                                  {t('fun.petAi.desc')}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                data-testid="pet-ai-enabled-toggle"
+                                onClick={() =>
+                                  setPetAi((prev) => ({ ...prev, enabled: !prev.enabled }))
+                                }
+                                className={`ink-btn px-2.5 py-1 text-[11px] shrink-0 ${
+                                  petAi.enabled ? 'fill-mint' : 'bg-[var(--bg-surface)]'
+                                }`}
+                              >
+                                <Sparkles className="w-3 h-3" />
+                                <span>
+                                  {petAi.enabled
+                                    ? t('fun.petAi.toggleOn')
+                                    : t('fun.petAi.toggleOff')}
+                                </span>
+                              </button>
+                            </div>
+
+                            {petAi.enabled && (
+                              <div className="rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] p-2.5 space-y-2.5 min-w-0">
+                                {/* API Mode Pills */}
+                                <div className="space-y-1.5 min-w-0">
+                                  <p className="text-[11px] font-black">
+                                    {t('fun.petAi.apiModeLabel')}
+                                  </p>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      data-testid="pet-ai-mode-primary"
+                                      onClick={() =>
+                                        setPetAi((prev) => ({ ...prev, usePrimaryApi: true }))
+                                      }
+                                      className={`rounded-md border-[1.5px] border-[var(--ink)] px-2.5 py-1 text-[11px] font-black transition-colors ${
+                                        petAi.usePrimaryApi
+                                          ? 'fill-cream shadow-[2px_2px_0_var(--shadow-ink)]'
+                                          : 'bg-[var(--bg-muted)] hover:bg-[var(--fill-cream)]'
+                                      }`}
+                                    >
+                                      {t('fun.petAi.modePrimary')}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-testid="pet-ai-mode-independent"
+                                      onClick={() =>
+                                        setPetAi((prev) => ({ ...prev, usePrimaryApi: false }))
+                                      }
+                                      className={`rounded-md border-[1.5px] border-[var(--ink)] px-2.5 py-1 text-[11px] font-black transition-colors ${
+                                        !petAi.usePrimaryApi
+                                          ? 'fill-sky shadow-[2px_2px_0_var(--shadow-ink)]'
+                                          : 'bg-[var(--bg-muted)] hover:bg-[var(--fill-sky)]'
+                                      }`}
+                                    >
+                                      {t('fun.petAi.modeIndependent')}
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {/* Independent Lightweight API Fields */}
+                                {!petAi.usePrimaryApi && (
+                                  <div
+                                    data-testid="pet-ai-independent-fields"
+                                    className="rounded-lg border-[1.5px] border-dashed border-[var(--ink-muted)] bg-[var(--bg-muted)]/60 p-2 space-y-2 min-w-0"
+                                  >
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                      <div className="min-w-0">
+                                        <label className="block text-[10.5px] font-black mb-1">
+                                          {t('fun.petAi.providerLabel')}
+                                        </label>
+                                        <select
+                                          value={petAi.provider}
+                                          onChange={(e) => {
+                                            const nextProvider = e.target.value as ProviderKind;
+                                            const preset = PROVIDER_DEFAULTS[nextProvider];
+                                            setPetAi((prev) => ({
+                                              ...prev,
+                                              provider: nextProvider,
+                                              baseUrl: preset.baseUrl,
+                                              model: preset.primaryModel,
+                                            }));
+                                          }}
+                                          className="ink-input w-full min-w-0 px-2 py-1 text-xs font-extrabold"
+                                        >
+                                          <option value="deepseek">
+                                            {t('settings.providerDeepSeek')}
+                                          </option>
+                                          <option value="openai">OpenAI</option>
+                                          <option value="anthropic">Anthropic Claude</option>
+                                          <option value="google">Google Gemini</option>
+                                          <option value="openai-compatible">
+                                            {t('settings.providerOpenAICompat')}
+                                          </option>
+                                          <option value="ollama">
+                                            {t('settings.providerOllama')}
+                                          </option>
+                                        </select>
+                                      </div>
+                                      <div className="min-w-0">
+                                        <label className="block text-[10.5px] font-black mb-1">
+                                          {t('fun.petAi.modelLabel')}
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={petAi.model}
+                                          onChange={(e) =>
+                                            setPetAi((prev) => ({
+                                              ...prev,
+                                              model: e.target.value,
+                                            }))
+                                          }
+                                          className="ink-input w-full min-w-0 px-2 py-1 text-xs"
+                                        />
+                                      </div>
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                      <div className="min-w-0">
+                                        <label className="block text-[10.5px] font-black mb-1">
+                                          {t('fun.petAi.baseUrlLabel')}
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={petAi.baseUrl}
+                                          onChange={(e) =>
+                                            setPetAi((prev) => ({
+                                              ...prev,
+                                              baseUrl: e.target.value,
+                                            }))
+                                          }
+                                          className="ink-input w-full min-w-0 px-2 py-1 text-xs"
+                                        />
+                                      </div>
+                                      <div className="min-w-0">
+                                        <label className="block text-[10.5px] font-black mb-1">
+                                          {t('fun.petAi.apiKeyLabel')}
+                                        </label>
+                                        <input
+                                          type="password"
+                                          value={petAi.apiKey}
+                                          onChange={(e) =>
+                                            setPetAi((prev) => ({
+                                              ...prev,
+                                              apiKey: e.target.value,
+                                            }))
+                                          }
+                                          placeholder={
+                                            settings?.petAi?.hasApiKey
+                                              ? t('fun.petAi.apiKeySavedPlaceholder', {
+                                                  masked: settings.petAi.apiKeyMasked || '••••',
+                                                })
+                                              : t('fun.petAi.apiKeyPlaceholder')
+                                          }
+                                          className="ink-input w-full min-w-0 px-2 py-1 text-xs"
+                                        />
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {/* Persona Presets + Editable Prompt */}
+                                <div className="space-y-1.5 min-w-0">
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                    <span className="text-[11px] font-black">
+                                      {t('fun.petAi.personaLabel')}
+                                    </span>
+                                    <span className="font-mono text-[10px] font-bold text-[var(--ink-muted)]">
+                                      {petAi.personaPrompt.length}/1200
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {PET_AI_PRESETS.map((preset) => {
+                                      const presetText = t(preset.promptKey);
+                                      const isSelected =
+                                        petAi.personaPrompt.trim() === presetText.trim();
+                                      return (
+                                        <button
+                                          key={preset.id}
+                                          type="button"
+                                          data-testid={`pet-ai-preset-${preset.id}`}
+                                          onClick={() =>
+                                            setPetAi((prev) => ({
+                                              ...prev,
+                                              personaPrompt: presetText.slice(0, 1200),
+                                            }))
+                                          }
+                                          className={`rounded-md border-[1.5px] border-[var(--ink)] px-2 py-0.5 text-[11px] font-black transition-colors ${
+                                            isSelected
+                                              ? `${preset.fill} shadow-[1.5px_1.5px_0_var(--shadow-ink)]`
+                                              : 'bg-[var(--bg-muted)] hover:bg-[var(--fill-cream)]'
+                                          }`}
+                                        >
+                                          {t(preset.labelKey)}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                  <textarea
+                                    rows={3}
+                                    maxLength={1200}
+                                    value={petAi.personaPrompt}
+                                    onChange={(e) =>
+                                      setPetAi((prev) => ({
+                                        ...prev,
+                                        personaPrompt: e.target.value.slice(0, 1200),
+                                      }))
+                                    }
+                                    placeholder={t('fun.petAi.personaPlaceholder')}
+                                    className="ink-input w-full min-w-0 px-2.5 py-1.5 text-xs leading-relaxed resize-y"
+                                  />
+                                </div>
+
+                                {/* Optional Auto-React Toggle */}
+                                <label
+                                  data-testid="pet-ai-autoreact-toggle"
+                                  className="flex items-start gap-2 cursor-pointer select-none min-w-0"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={petAi.autoReact}
+                                    onChange={(e) =>
+                                      setPetAi((prev) => ({
+                                        ...prev,
+                                        autoReact: e.target.checked,
+                                      }))
+                                    }
+                                    className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[#1E1D1B]"
+                                  />
+                                  <span className="text-[11px] font-bold text-[var(--ink-soft)] leading-snug break-words">
+                                    {t('fun.petAi.autoReactLabel')}
+                                  </span>
+                                </label>
+                              </div>
+                            )}
+
+                            {petAiDirty && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                                <span className="text-[10.5px] font-black text-[var(--em-blue)]">
+                                  {t('fun.petAi.saveHint')}
+                                </span>
+                                <button
+                                  type="submit"
+                                  disabled={saving}
+                                  className="ink-btn fill-cream px-2.5 py-1 text-[11px]"
+                                >
+                                  {saving ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <Check className="w-3 h-3" />
+                                  )}
+                                  <span>{t('fun.petAi.saveBtn')}</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         </div>
                       );
                     })()}
@@ -3587,11 +4012,12 @@ export function SettingsModal() {
                     </>
                   )}
 
-                  {/* ==================== DEVICE STORAGE USAGE & CLEANUP CARD ==================== */}
-                  <div
-                    data-testid="storage-cleanup-card"
-                    className="rounded-xl border-2 border-[var(--ink)] fill-paper p-3 space-y-2.5"
-                  >
+                  {/* ==================== DEVICE STORAGE USAGE & CLEANUP CARD (Browser / Mobile PWA only) ==================== */}
+                  {!desktopApp && (
+                    <div
+                      data-testid="storage-cleanup-card"
+                      className="rounded-xl border-2 border-[var(--ink)] fill-paper p-3 space-y-2.5"
+                    >
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
                         <h4 className="text-sm font-black tracking-tight flex items-center gap-1.5">
@@ -3841,7 +4267,8 @@ export function SettingsModal() {
                     {storageNotice && (
                       <p className="text-xs font-black text-[var(--em-green)]">{storageNotice}</p>
                     )}
-                  </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -4491,10 +4918,8 @@ export function SettingsModal() {
                     : t('settings.modeLabelServer')}
               </span>
             </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+      </motion.div>
+    </motion.div>
   );
 }
 

@@ -32,6 +32,9 @@ import {
   type ModelEndpointConfig,
   type NetworkInfoResponse,
   type OSCommandRequest,
+  type PetAiConfig,
+  type PetChatRequest,
+  type PetChatResponse,
   type PluginChatSessionsResponse,
   type ProviderKind,
   type PublicSettings,
@@ -208,6 +211,16 @@ export function buildDefaultLocalSettings(): AppSettings {
       publicUrl: '',
       accessToken: '',
     },
+    petAi: {
+      enabled: false,
+      usePrimaryApi: true,
+      provider: 'openai-compatible',
+      baseUrl: '',
+      model: '',
+      apiKey: '',
+      personaPrompt: '',
+      autoReact: false,
+    },
     compactionThresholdPct: 75,
     maxContextTokens: 128_000,
     permissionGateEnabled: true,
@@ -234,6 +247,17 @@ export function toPublicSettings(s: AppSettings): PublicSettings {
     accessToken: '',
   };
   const remoteMask = maskApiKey(remoteCfg.accessToken);
+  const petAiCfg: PetAiConfig = s.petAi ?? {
+    enabled: false,
+    usePrimaryApi: true,
+    provider: 'openai-compatible',
+    baseUrl: '',
+    model: '',
+    apiKey: '',
+    personaPrompt: '',
+    autoReact: false,
+  };
+  const petAiMask = maskApiKey(petAiCfg.apiKey);
 
   return {
     theme: s.theme === 'chalk-dark' ? 'chalk-dark' : 'sketch-light',
@@ -269,6 +293,16 @@ export function toPublicSettings(s: AppSettings): PublicSettings {
       publicUrl: remoteCfg.publicUrl,
       hasAccessToken: remoteMask.hasApiKey,
       accessTokenMasked: remoteMask.apiKeyMasked,
+    },
+    petAi: {
+      enabled: Boolean(petAiCfg.enabled),
+      usePrimaryApi: petAiCfg.usePrimaryApi !== false,
+      provider: petAiCfg.provider,
+      baseUrl: petAiCfg.baseUrl,
+      model: petAiCfg.model,
+      ...petAiMask,
+      personaPrompt: petAiCfg.personaPrompt,
+      autoReact: Boolean(petAiCfg.autoReact),
     },
     compactionThresholdPct: s.compactionThresholdPct,
     maxContextTokens: s.maxContextTokens,
@@ -1551,6 +1585,10 @@ export class LocalWorkspaceDriver implements WorkspaceDriver {
       patch.remoteAccess && typeof patch.remoteAccess === 'object'
         ? (patch.remoteAccess as Record<string, unknown>)
         : null;
+    const incPetAi =
+      patch.petAi && typeof patch.petAi === 'object'
+        ? (patch.petAi as Record<string, unknown>)
+        : null;
 
     const curTrans = current.transcription!;
     let nextTransKey = curTrans.apiKey;
@@ -1642,6 +1680,63 @@ export class LocalWorkspaceDriver implements WorkspaceDriver {
             : curRemote.publicUrl,
         accessToken: nextRemoteToken,
       },
+      petAi: (() => {
+        const curPetAi: PetAiConfig = current.petAi ?? {
+          enabled: false,
+          usePrimaryApi: true,
+          provider: 'openai-compatible',
+          baseUrl: '',
+          model: '',
+          apiKey: '',
+          personaPrompt: '',
+          autoReact: false,
+        };
+        if (!incPetAi) return { ...curPetAi };
+        let nextPetKey = curPetAi.apiKey;
+        if (
+          incPetAi.clearApiKey === true ||
+          incPetAi.apiKey === CLEAR_KEY_SENTINEL ||
+          incPetAi.apiKey === null
+        ) {
+          nextPetKey = '';
+        } else if (
+          typeof incPetAi.apiKey === 'string' &&
+          incPetAi.apiKey.trim().length > 0 &&
+          !incPetAi.apiKey.includes('****')
+        ) {
+          nextPetKey = incPetAi.apiKey.trim();
+        }
+        return {
+          enabled:
+            typeof incPetAi.enabled === 'boolean'
+              ? incPetAi.enabled
+              : curPetAi.enabled,
+          usePrimaryApi:
+            typeof incPetAi.usePrimaryApi === 'boolean'
+              ? incPetAi.usePrimaryApi
+              : curPetAi.usePrimaryApi,
+          provider: isProviderKind(incPetAi.provider)
+            ? incPetAi.provider
+            : curPetAi.provider,
+          baseUrl:
+            typeof incPetAi.baseUrl === 'string'
+              ? incPetAi.baseUrl.trim()
+              : curPetAi.baseUrl,
+          model:
+            typeof incPetAi.model === 'string'
+              ? incPetAi.model.trim()
+              : curPetAi.model,
+          apiKey: nextPetKey,
+          personaPrompt:
+            typeof incPetAi.personaPrompt === 'string'
+              ? incPetAi.personaPrompt.slice(0, 1200)
+              : curPetAi.personaPrompt,
+          autoReact:
+            typeof incPetAi.autoReact === 'boolean'
+              ? incPetAi.autoReact
+              : curPetAi.autoReact,
+        };
+      })(),
       compactionThresholdPct:
         typeof patch.compactionThresholdPct === 'number' &&
         Number.isFinite(patch.compactionThresholdPct)
@@ -2153,6 +2248,14 @@ export class LocalWorkspaceDriver implements WorkspaceDriver {
     const settings = await this.getRawSettings();
     const host = this.createAgentHost();
     return runLocalOSCommand(host, settings, req, handlers, signal);
+  }
+
+  async petChat(_payload: PetChatRequest): Promise<PetChatResponse> {
+    return {
+      ok: true,
+      mode: 'offline',
+      reply: '',
+    };
   }
 
   // -------------------- Server-Only Operations (Graceful Standalone Stubs) --------------------

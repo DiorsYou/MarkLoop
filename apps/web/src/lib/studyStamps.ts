@@ -57,8 +57,8 @@ export const STUDY_STAMP_DEFS: StudyStampDef[] = [
     title: { 'zh-CN': '初落墨痕', en: 'First Ink' },
     subtitle: { 'zh-CN': 'START', en: 'START' },
     criteria: {
-      'zh-CN': '完成任意 1 次复习、计划、专注或精读',
-      en: 'Complete your first review, plan, focus block, or card study',
+      'zh-CN': '完成任意 1 次复习、计划、专注、精读或 AI 互动',
+      en: 'Complete your first review, plan, focus block, card study, or AI turn',
     },
   },
   {
@@ -152,7 +152,7 @@ function getYesterdayDateStamp(date = new Date()): string {
   return getLocalDateStamp(prev);
 }
 
-export function loadStudyStampStats(): StudyStampStats {
+export function loadStudyStampStats(now = new Date()): StudyStampStats {
   if (typeof window === 'undefined') return { ...DEFAULT_STUDY_STAMP_STATS };
   try {
     const raw = localStorage.getItem(STUDY_STAMPS_STORAGE_KEY);
@@ -160,32 +160,62 @@ export function loadStudyStampStats(): StudyStampStats {
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_STUDY_STAMP_STATS };
     const obj = parsed as Record<string, unknown>;
-    return {
-      streakDays:
-        typeof obj.streakDays === 'number' && obj.streakDays >= 0
-          ? Math.floor(obj.streakDays)
-          : 0,
-      lastStudyDate: typeof obj.lastStudyDate === 'string' ? obj.lastStudyDate : null,
-      reviewsCompleted:
-        typeof obj.reviewsCompleted === 'number' && obj.reviewsCompleted >= 0
-          ? Math.floor(obj.reviewsCompleted)
-          : 0,
-      plansCompleted:
-        typeof obj.plansCompleted === 'number' && obj.plansCompleted >= 0
-          ? Math.floor(obj.plansCompleted)
-          : 0,
-      focusCompleted:
-        typeof obj.focusCompleted === 'number' && obj.focusCompleted >= 0
-          ? Math.floor(obj.focusCompleted)
-          : 0,
-      cardsStudied:
-        typeof obj.cardsStudied === 'number' && obj.cardsStudied >= 0
-          ? Math.floor(obj.cardsStudied)
-          : 0,
-      unlockedStamps: Array.isArray(obj.unlockedStamps)
-        ? obj.unlockedStamps.filter((id): id is string => typeof id === 'string')
-        : [],
+
+    const rawStreakDays =
+      typeof obj.streakDays === 'number' && obj.streakDays >= 0
+        ? Math.floor(obj.streakDays)
+        : 0;
+    const lastStudyDate = typeof obj.lastStudyDate === 'string' ? obj.lastStudyDate : null;
+    const reviewsCompleted =
+      typeof obj.reviewsCompleted === 'number' && obj.reviewsCompleted >= 0
+        ? Math.floor(obj.reviewsCompleted)
+        : 0;
+    const plansCompleted =
+      typeof obj.plansCompleted === 'number' && obj.plansCompleted >= 0
+        ? Math.floor(obj.plansCompleted)
+        : 0;
+    const focusCompleted =
+      typeof obj.focusCompleted === 'number' && obj.focusCompleted >= 0
+        ? Math.floor(obj.focusCompleted)
+        : 0;
+    const cardsStudied =
+      typeof obj.cardsStudied === 'number' && obj.cardsStudied >= 0
+        ? Math.floor(obj.cardsStudied)
+        : 0;
+    const unlockedStamps = Array.isArray(obj.unlockedStamps)
+      ? obj.unlockedStamps.filter((id): id is string => typeof id === 'string')
+      : [];
+
+    const today = getLocalDateStamp(now);
+    const yesterday = getYesterdayDateStamp(now);
+    const streakStillActive =
+      lastStudyDate !== null && (lastStudyDate === today || lastStudyDate === yesterday);
+    const streakDays = streakStillActive ? rawStreakDays : 0;
+
+    const rawUnlockedLen = unlockedStamps.length;
+    const hasAnyStudyRecord =
+      rawStreakDays >= 1 ||
+      unlockedStamps.includes('harness_explorer') ||
+      reviewsCompleted + plansCompleted + focusCompleted + cardsStudied >= 1;
+    if (hasAnyStudyRecord && !unlockedStamps.includes('first_step')) {
+      unlockedStamps.push('first_step');
+    }
+
+    const normalized: StudyStampStats = {
+      streakDays,
+      lastStudyDate,
+      reviewsCompleted,
+      plansCompleted,
+      focusCompleted,
+      cardsStudied,
+      unlockedStamps,
     };
+
+    if (streakDays !== rawStreakDays || unlockedStamps.length !== rawUnlockedLen) {
+      saveStudyStampStats(normalized);
+    }
+
+    return normalized;
   } catch {
     return { ...DEFAULT_STUDY_STAMP_STATS };
   }
@@ -247,7 +277,7 @@ export function applyStudyActivity(
   const totalCoreActions =
     next.reviewsCompleted + next.plansCompleted + next.focusCompleted + next.cardsStudied;
 
-  tryUnlock('first_step', totalCoreActions >= 1);
+  tryUnlock('first_step', totalCoreActions >= 1 || kind === 'harness' || next.streakDays >= 1);
   tryUnlock('streak_3', next.streakDays >= 3);
   tryUnlock('streak_7', next.streakDays >= 7);
   tryUnlock('plan_hunter', next.plansCompleted >= 5);
@@ -257,6 +287,31 @@ export function applyStudyActivity(
   tryUnlock('harness_explorer', kind === 'harness');
 
   return { next, newlyUnlocked };
+}
+
+export function getStampProgress(
+  id: StudyStampId,
+  stats: StudyStampStats,
+): { current: number; target: number } {
+  const unlocked = stats.unlockedStamps.includes(id);
+  switch (id) {
+    case 'first_step':
+      return { current: unlocked ? 1 : 0, target: 1 };
+    case 'streak_3':
+      return { current: unlocked ? 3 : Math.min(stats.streakDays, 3), target: 3 };
+    case 'streak_7':
+      return { current: unlocked ? 7 : Math.min(stats.streakDays, 7), target: 7 };
+    case 'plan_hunter':
+      return { current: unlocked ? 5 : Math.min(stats.plansCompleted, 5), target: 5 };
+    case 'review_master':
+      return { current: unlocked ? 10 : Math.min(stats.reviewsCompleted, 10), target: 10 };
+    case 'focus_iron':
+      return { current: unlocked ? 3 : Math.min(stats.focusCompleted, 3), target: 3 };
+    case 'mascot_pal':
+      return { current: unlocked ? 1 : 0, target: 1 };
+    case 'harness_explorer':
+      return { current: unlocked ? 1 : 0, target: 1 };
+  }
 }
 
 export function getStudyStampDef(id: string): StudyStampDef | undefined {

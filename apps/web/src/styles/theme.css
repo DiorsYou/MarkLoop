@@ -433,6 +433,10 @@
   background-color: var(--ink);
 }
 
+.ink-scroll-stable {
+  scrollbar-gutter: stable;
+}
+
 /* Clean prose styling for Markdown cards & reading preferences */
 .sketch-prose {
   color: var(--ink);

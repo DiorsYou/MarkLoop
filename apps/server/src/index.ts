@@ -6,35 +6,39 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { serve } from '@hono/node-server';
+import { generateText } from 'ai';
 import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { streamSSE } from 'hono/streaming';
 import QRCode from 'qrcode';
 import { z } from 'zod';
-import type {
-  AccentToken,
-  AgentChatRequest,
-  AppLocale,
-  AppSettings,
-  BentoSpan,
-  CardRenderKind,
-  CustomToolDefinition,
-  ExtractCardsRequest,
-  ForgePluginRequest,
-  InkStroke,
-  KnowledgeCard,
-  McpServerConfig,
-  NetworkInfoResponse,
-  OSCommandRequest,
-  PluginIconKind,
-  StickyNote,
-  SyncFilterOptions,
-  SyncPushRequest,
-  UIPreferences,
+import {
+  PROVIDER_DEFAULT_BASE_URLS,
+  type AccentToken,
+  type AgentChatRequest,
+  type AppLocale,
+  type AppSettings,
+  type BentoSpan,
+  type CardRenderKind,
+  type CustomToolDefinition,
+  type ExtractCardsRequest,
+  type ForgePluginRequest,
+  type InkStroke,
+  type KnowledgeCard,
+  type McpServerConfig,
+  type NetworkInfoResponse,
+  type OSCommandRequest,
+  type PetChatResponse,
+  type PluginIconKind,
+  type StickyNote,
+  type SyncFilterOptions,
+  type SyncPushRequest,
+  type UIPreferences,
 } from '@learning-os/shared';
 import { createVaultStore, getDefaultVaultStore, type VaultStore } from './vault/store.js';
 import {
   fetchAvailableModels,
+  resolveLanguageModel,
   testEndpointConnection,
   type ModelRole,
 } from './llm/router.js';
@@ -119,7 +123,8 @@ export function classifyNetworkInterfaces(
   for (const [ifaceName, entries] of Object.entries(nets)) {
     if (!entries) continue;
     const lowerName = ifaceName.toLowerCase();
-    const isTailscaleIface = /tailscale/.test(lowerName);
+    const isTailscaleIface = /tailscale/i.test(lowerName);
+    const isTunnelIface = /^(utun\d*|tun\d*|wg\d*)|wireguard|wintun/i.test(lowerName);
     const isVirtualBridge =
       /vethernet|wsl|docker|vmware|virtualbox|vboxnet|hyper-v|loopback|^br-|^veth/.test(lowerName);
 
@@ -127,7 +132,7 @@ export function classifyNetworkInterfaces(
       if (info.family !== 'IPv4' || info.internal) continue;
       if (info.address.startsWith('169.254.')) continue; // APIPA link-local
 
-      if (isTailscaleIface || isTailscaleIpv4(info.address)) {
+      if (isTailscaleIface || (isTunnelIface && isTailscaleIpv4(info.address))) {
         tailscaleIps.push(info.address);
       } else if (isPrivateLanIpv4(info.address) && !isVirtualBridge) {
         preferredLan.push(info.address);
@@ -507,6 +512,103 @@ const chunkNotesSchema = z.object({
   transcriptText: z.string().min(1),
   chunkMinutes: z.number().min(5).max(20).optional(),
 });
+
+const petChatSchema = z.object({
+  message: z.string().max(1000).optional(),
+  trigger: z.enum(['chat', 'poke', 'study_event']).optional().default('chat'),
+  locale: z.enum(['zh-CN', 'en']).optional(),
+  context: z
+    .object({
+      pluginName: z.string().max(160).optional(),
+      cardTitle: z.string().max(200).optional(),
+      cardSnippet: z.string().max(600).optional(),
+      mood: z.string().max(64).optional(),
+      eventNote: z.string().max(300).optional(),
+    })
+    .optional(),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        content: z.string().max(600),
+      }),
+    )
+    .max(20)
+    .optional(),
+});
+
+function buildOfflinePetReply(
+  locale: AppLocale,
+  trigger: 'chat' | 'poke' | 'study_event',
+  reason: 'disabled' | 'unconfigured' | 'error',
+): string {
+  if (locale === 'en') {
+    if (reason === 'unconfigured') {
+      return 'AI companion is on, but the API endpoint needs a base URL, model, and API key first. Staying in offline companion mode for now!';
+    }
+    if (reason === 'error') {
+      return 'Oops, my cloud brain blinked for a second — still right here cheering you on!';
+    }
+    if (trigger === 'study_event') {
+      return 'Awesome milestone! Every focused step compounds — keep going!';
+    }
+    if (trigger === 'poke') {
+      return 'Right here on your desk! Enable AI Companion Chat in Settings whenever you want to chat.';
+    }
+    return 'AI companion chat is currently off (0 token usage). Turn it on in Settings anytime to chat!';
+  }
+
+  if (reason === 'unconfigured') {
+    return 'AI 桌宠已开启，但当前 API 尚未配置完整（需填写地址、模型与密钥），先用离线陪伴模式陪你学习～';
+  }
+  if (reason === 'error') {
+    return '哎呀刚才云端信号晃了一下，我还在桌边陪着你，稍后再试一次吧～';
+  }
+  if (trigger === 'study_event') {
+    return '太棒啦！每完成一个小目标都在稳步积累，继续保持这个好节奏～';
+  }
+  if (trigger === 'poke') {
+    return '我在桌面陪着你呢！随时去「设置 → 学习桌宠」开启 AI 灵动对话就能跟我聊天啦～';
+  }
+  return 'AI 灵动对话当前未开启（不消耗任何额度）。去「设置 → 学习桌宠」打开后就能随时和我聊天啦～';
+}
+
+function formatPetContextBlock(
+  ctx: z.infer<typeof petChatSchema>['context'],
+  locale: AppLocale,
+): string {
+  if (!ctx) return '';
+  const parts: string[] = [];
+  if (ctx.pluginName?.trim()) {
+    parts.push(
+      locale === 'en' ? `Library: ${ctx.pluginName.trim()}` : `知识库：${ctx.pluginName.trim()}`,
+    );
+  }
+  if (ctx.cardTitle?.trim()) {
+    parts.push(
+      locale === 'en' ? `Card: ${ctx.cardTitle.trim()}` : `当前卡片：${ctx.cardTitle.trim()}`,
+    );
+  }
+  if (ctx.cardSnippet?.trim()) {
+    parts.push(
+      locale === 'en'
+        ? `Excerpt: ${ctx.cardSnippet.trim()}`
+        : `内容摘录：${ctx.cardSnippet.trim()}`,
+    );
+  }
+  if (ctx.eventNote?.trim()) {
+    parts.push(
+      locale === 'en'
+        ? `Recent event: ${ctx.eventNote.trim()}`
+        : `刚刚动态：${ctx.eventNote.trim()}`,
+    );
+  }
+  if (ctx.mood?.trim()) {
+    parts.push(locale === 'en' ? `Mood: ${ctx.mood.trim()}` : `当前情绪：${ctx.mood.trim()}`);
+  }
+  const combined = parts.join('\n').trim();
+  return combined.length > 400 ? `${combined.slice(0, 397)}...` : combined;
+}
 
 const inkStrokeSchema = z.object({
   id: z.string().min(1).max(120),
@@ -1731,6 +1833,169 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
   app.get('/api/skills', (c) => {
     const locale: AppLocale = c.req.query('locale') === 'en' ? 'en' : 'zh-CN';
     return c.json(defaultSkillRegistry.listSkills(store.getVaultDir(), locale));
+  });
+
+  // Opt-in AI Study Pet Companion Chat (zero network calls when petAi.enabled is false)
+  app.post('/api/pet/chat', async (c) => {
+    let rawBody: unknown;
+    try {
+      rawBody = await c.req.json();
+    } catch {
+      rawBody = {};
+    }
+    const parsed = petChatSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      const resp: PetChatResponse = {
+        ok: false,
+        mode: 'offline',
+        reply: buildOfflinePetReply('zh-CN', 'chat', 'error'),
+        error: parsed.error.issues[0]?.message || 'Invalid pet chat payload',
+      };
+      return c.json(resp, 400);
+    }
+
+    const req = parsed.data;
+    const locale: AppLocale = req.locale ?? store.getPreferences().locale ?? 'zh-CN';
+    const trigger = req.trigger ?? 'chat';
+    const defaultMood: PetChatResponse['mood'] =
+      trigger === 'study_event' ? 'celebrate' : trigger === 'poke' ? 'encourage' : 'idle';
+
+    const settings = store.getSettings();
+    const petAi = settings.petAi;
+
+    if (!petAi?.enabled) {
+      const resp: PetChatResponse = {
+        ok: true,
+        mode: 'offline',
+        reply: buildOfflinePetReply(locale, trigger, 'disabled'),
+        mood: defaultMood,
+      };
+      return c.json(resp);
+    }
+
+    const effective = petAi.usePrimaryApi ? settings.primary : petAi;
+    const effectiveBaseUrl =
+      effective.baseUrl?.trim() || PROVIDER_DEFAULT_BASE_URLS[effective.provider] || '';
+    const effectiveModel = effective.model?.trim() || '';
+    const effectiveApiKey = effective.apiKey?.trim() || '';
+
+    if (
+      !effectiveBaseUrl ||
+      !effectiveModel ||
+      (effective.provider !== 'ollama' && !effectiveApiKey)
+    ) {
+      const resp: PetChatResponse = {
+        ok: true,
+        mode: 'offline',
+        reply: buildOfflinePetReply(locale, trigger, 'unconfigured'),
+        mood: 'encourage',
+      };
+      return c.json(resp);
+    }
+
+    const petRuntimeSettings: AppSettings = petAi.usePrimaryApi
+      ? settings
+      : {
+          ...settings,
+          primary: {
+            provider: petAi.provider,
+            baseUrl: effectiveBaseUrl,
+            model: effectiveModel,
+            apiKey: effectiveApiKey,
+          },
+        };
+
+    const resolved = resolveLanguageModel(petRuntimeSettings, 'primary', {
+      sessionId: 'pet-companion',
+    });
+    if (!resolved) {
+      const resp: PetChatResponse = {
+        ok: true,
+        mode: 'offline',
+        reply: buildOfflinePetReply(locale, trigger, 'unconfigured'),
+        mood: 'encourage',
+      };
+      return c.json(resp);
+    }
+
+    const defaultPersona =
+      locale === 'en'
+        ? 'You are a warm, lively miniature study desk companion inside MarkLoop. Speak concisely in 1-3 natural sentences, encouraging the learner with wit and warmth.'
+        : '你是「圈圈划划」桌面上的一只元气灵动学习桌宠伙伴。用轻松、鲜活、自然的一两句话陪伴与鼓励学习者，不要长篇大论。';
+    const persona = petAi.personaPrompt?.trim().slice(0, 1200) || defaultPersona;
+    const contextBlock = formatPetContextBlock(req.context, locale);
+    const styleDirective =
+      locale === 'en'
+        ? 'Reply in English. Plain conversational text only (no Markdown headings, code fences, or bullet lists). Keep it brief, expressive, and grounded in what the user is studying when relevant.'
+        : '使用自然口语中文回复。仅输出纯文本气泡对话（禁止 Markdown 标题、表格或长列表），简短灵动，可自然呼应用户当前学习内容。';
+
+    const systemPrompt = [
+      persona,
+      styleDirective,
+      contextBlock
+        ? locale === 'en'
+          ? `[Current Study Context]\n${contextBlock}`
+          : `[当前学习上下文]\n${contextBlock}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const rollingHistory = (req.history ?? [])
+      .slice(-6)
+      .map((turn) => ({
+        role: turn.role,
+        content: turn.content.trim().slice(0, 300),
+      }))
+      .filter((turn) => turn.content.length > 0);
+
+    const trimmedMsg = req.message?.trim().slice(0, 600) || '';
+    const userCue =
+      trigger === 'chat' && trimmedMsg
+        ? trimmedMsg
+        : trigger === 'poke'
+          ? locale === 'en'
+            ? '(The user playfully poked you on their desk. Give a lively 1-sentence reaction or quick study cheer in character.)'
+            : '（用户轻轻戳了你一下，用你的角色性格给一句俏皮的回应或学习小打气。）'
+          : locale === 'en'
+            ? `(The user just hit a study milestone${req.context?.eventNote ? `: ${req.context.eventNote.trim().slice(0, 160)}` : ''}. Celebrate briefly in character!)`
+            : `（用户刚刚完成了一个学习小里程碑${req.context?.eventNote ? `：${req.context.eventNote.trim().slice(0, 160)}` : ''}。用角色口吻简短夸夸并鼓励一下！）`;
+
+    const messages: Array<{ role: 'user' | 'assistant'; content: string }> = [
+      ...rollingHistory,
+      { role: 'user', content: userCue },
+    ];
+
+    try {
+      const result = await generateText({
+        model: resolved.model,
+        system: systemPrompt,
+        messages,
+        maxTokens: trigger === 'chat' ? 280 : 120,
+        temperature: 0.8,
+        abortSignal: AbortSignal.timeout(15_000),
+      });
+      const reply =
+        result.text.trim() || buildOfflinePetReply(locale, trigger, 'error');
+      const resp: PetChatResponse = {
+        ok: true,
+        mode: 'ai',
+        reply,
+        mood: defaultMood,
+      };
+      return c.json(resp);
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const safeErr = redactSensitiveText(rawMsg).slice(0, 240);
+      const resp: PetChatResponse = {
+        ok: false,
+        mode: 'offline',
+        reply: buildOfflinePetReply(locale, trigger, 'error'),
+        mood: 'encourage',
+        error: safeErr,
+      };
+      return c.json(resp);
+    }
   });
 
   // Audio / Video Speech-to-Text Transcription (OpenAI-compatible Whisper or local whisper CLI)

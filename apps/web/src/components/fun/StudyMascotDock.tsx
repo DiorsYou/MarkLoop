@@ -6,15 +6,20 @@ import {
   Coffee,
   EyeOff,
   Flame,
+  Loader2,
   Monitor,
   Pencil,
   RotateCcw,
+  Send,
+  Sparkles,
+  Trash2,
   Upload,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import type { AccentToken } from '@learning-os/shared';
+import * as api from '../../lib/api';
 import type { AmbientSoundMode } from '../../lib/ambientAudio';
 import { isDesktopApp } from '../../lib/desktop';
 import {
@@ -67,6 +72,7 @@ export function StudyMascotDock() {
   const studyStampStats = useOSStore((s) => s.studyStampStats);
   const mascotMood = useOSStore((s) => s.mascotMood);
   const recentUnlockedStampId = useOSStore((s) => s.recentUnlockedStampId);
+  const settings = useOSStore((s) => s.settings);
 
   const setMascotEnabled = useOSStore((s) => s.setMascotEnabled);
   const setCustomMascot = useOSStore((s) => s.setCustomMascot);
@@ -81,6 +87,14 @@ export function StudyMascotDock() {
   const [customNameDraft, setCustomNameDraft] = useState(customMascot?.name ?? '');
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [petChatInput, setPetChatInput] = useState('');
+  const [petChatHistory, setPetChatHistory] = useState<
+    Array<{ role: 'user' | 'assistant'; content: string }>
+  >([]);
+  const [petChatSending, setPetChatSending] = useState(false);
+  const [petChatError, setPetChatError] = useState<string | null>(null);
+
+  const petAiEnabled = Boolean(settings?.petAi?.enabled);
 
   const dockRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -213,6 +227,61 @@ export function StudyMascotDock() {
     const cleaned = customNameDraft.trim();
     if (!cleaned || cleaned === customMascot.name) return;
     setCustomMascot({ name: cleaned.slice(0, 24), imageSrc: customMascot.imageSrc });
+  };
+
+  const handleSendPetChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const message = petChatInput.trim();
+    if (!message || petChatSending || !petAiEnabled) return;
+
+    setPetChatInput('');
+    setPetChatError(null);
+    setPetChatSending(true);
+    const prevHistory = petChatHistory.slice(-6);
+    setPetChatHistory((prev) => [...prev.slice(-5), { role: 'user', content: message }]);
+
+    try {
+      const state = useOSStore.getState();
+      const activePlugin = state.plugins.find((p) => p.id === state.activePluginId);
+      const activeCard = activePlugin?.cards.find((c) => c.id === state.activeCardId);
+      const cardSnippet = activeCard
+        ? (activeCard.summary || activeCard.content || '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 180)
+        : undefined;
+
+      const res = await api.petChat({
+        message,
+        trigger: 'chat',
+        locale,
+        context:
+          activePlugin || activeCard
+            ? {
+                pluginName: activePlugin?.name,
+                cardTitle: activeCard?.title,
+                cardSnippet,
+              }
+            : undefined,
+        history: prevHistory,
+      });
+
+      if (res.reply) {
+        setPetChatHistory((prev) => [
+          ...prev.slice(-5),
+          { role: 'assistant', content: res.reply },
+        ]);
+      }
+      if (!res.ok && res.error) {
+        setPetChatError(res.error);
+      }
+    } catch (err) {
+      setPetChatError(
+        err instanceof Error && err.message ? err.message : t('fun.petAi.miniChatError'),
+      );
+    } finally {
+      setPetChatSending(false);
+    }
   };
 
   const renderAmbientIcon = (mode: AmbientSoundMode) => {
@@ -463,6 +532,94 @@ export function StudyMascotDock() {
                   </p>
                 )}
               </div>
+
+              {/* Opt-in AI Pet Mini Chat (only rendered when AI Pet is explicitly enabled) */}
+              {petAiEnabled && (
+                <div
+                  data-testid="mascot-mini-chat"
+                  className="border-t-2 border-dashed border-[var(--ink-muted)] pt-2.5 space-y-2 min-w-0"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-black flex items-center gap-1">
+                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t('fun.petAi.miniChatTitle')}</span>
+                    </span>
+                    {petChatHistory.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPetChatHistory([]);
+                          setPetChatError(null);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md border border-[var(--ink-muted)] bg-[var(--bg-paper)] px-1.5 py-0.5 text-[10px] font-black text-[var(--ink-soft)] hover:border-[var(--ink)]"
+                      >
+                        <Trash2 className="w-2.5 h-2.5" />
+                        <span>{t('fun.petAi.miniChatClear')}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {petChatHistory.length === 0 ? (
+                    <p className="rounded-lg border-[1.5px] border-dashed border-[var(--ink-muted)] bg-[var(--bg-paper)] px-2.5 py-1.5 text-[10.5px] font-bold leading-snug text-[var(--ink-soft)] break-words">
+                      {t('fun.petAi.miniChatEmpty')}
+                    </p>
+                  ) : (
+                    <div className="max-h-32 overflow-y-auto ink-scroll space-y-1.5 pr-0.5">
+                      {petChatHistory.map((item, idx) => (
+                        <div
+                          key={`${item.role}-${idx}`}
+                          className={`rounded-xl border-[1.5px] border-[var(--ink)] px-2.5 py-1.5 text-[11px] font-bold leading-snug break-words ${
+                            item.role === 'user'
+                              ? 'fill-cream ml-5'
+                              : 'bg-[var(--bg-paper)] mr-3'
+                          }`}
+                        >
+                          {item.content}
+                        </div>
+                      ))}
+                      {petChatSending && (
+                        <div className="inline-flex items-center gap-1.5 rounded-xl border-[1.5px] border-[var(--ink)] bg-[var(--bg-paper)] px-2.5 py-1 text-[10.5px] font-bold text-[var(--ink-soft)]">
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <span>...</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {petChatError && (
+                    <p className="text-[10.5px] font-black text-[var(--em-red)] break-words">
+                      {petChatError}
+                    </p>
+                  )}
+
+                  <form
+                    onSubmit={(e) => void handleSendPetChat(e)}
+                    className="flex items-center gap-1.5 min-w-0"
+                  >
+                    <input
+                      type="text"
+                      value={petChatInput}
+                      onChange={(e) => setPetChatInput(e.target.value)}
+                      disabled={petChatSending}
+                      maxLength={300}
+                      placeholder={t('fun.petAi.miniChatPlaceholder')}
+                      className="ink-input flex-1 min-w-0 px-2.5 py-1 text-xs"
+                    />
+                    <button
+                      type="submit"
+                      disabled={petChatSending || !petChatInput.trim()}
+                      aria-label={t('fun.petAi.miniChatSendAria')}
+                      className="ink-btn fill-mint p-1.5 shrink-0"
+                    >
+                      {petChatSending ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </form>
+                </div>
+              )}
 
               {/* Offline Ambience Audio Controls */}
               <div className="border-t-2 border-dashed border-[var(--ink-muted)] pt-2.5 space-y-2 min-w-0">

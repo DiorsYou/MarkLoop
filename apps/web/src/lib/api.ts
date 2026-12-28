@@ -21,7 +21,11 @@ import type {
   NetworkInfoResponse,
   OSCommandRequest,
   PeerSyncConfig,
+  PetAiConfig,
+  PetChatRequest,
+  PetChatResponse,
   PluginChatSessionsResponse,
+  PublicPetAiConfig,
   PublicSettings,
   StickyNote,
   StorageBreakdown,
@@ -709,4 +713,18 @@ export async function streamOSCommand(
   return getActiveDriver().streamOSCommand(req, handlers, signal);
 }
 
-export type { PeerSyncConfig, StorageBreakdown, SyncCatalogResponse };
+export async function petChat(
+  payload: PetChatRequest,
+): Promise<PetChatResponse> {
+  return getActiveDriver().petChat(payload);
+}
+
+export type {
+  PeerSyncConfig,
+  PetAiConfig,
+  PetChatRequest,
+  PetChatResponse,
+  PublicPetAiConfig,
+  StorageBreakdown,
+  SyncCatalogResponse,
+};

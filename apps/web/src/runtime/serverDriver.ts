@@ -20,6 +20,8 @@ import type {
   McpServerStatus,
   NetworkInfoResponse,
   OSCommandRequest,
+  PetChatRequest,
+  PetChatResponse,
   PluginChatSessionGroup,
   PluginChatSessionsResponse,
   PublicMcpServerConfig,
@@ -981,6 +983,31 @@ export class ServerWorkspaceDriver implements WorkspaceDriver {
     signal?: AbortSignal,
   ): Promise<void> {
     return streamSseEndpoint('/agent/os-command', req, handlers, signal);
+  }
+
+  async petChat(payload: PetChatRequest): Promise<PetChatResponse> {
+    try {
+      const data = await requestJson<Partial<PetChatResponse>>('/pet/chat', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      return {
+        ok: Boolean(data?.ok),
+        mode: data?.mode === 'ai' ? 'ai' : 'offline',
+        reply: typeof data?.reply === 'string' ? data.reply : '',
+        ...(data?.mood ? { mood: data.mood } : {}),
+        ...(typeof data?.error === 'string' && data.error
+          ? { error: data.error }
+          : {}),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        mode: 'offline',
+        reply: '',
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 
   // -------------------- Server-Only Operations --------------------

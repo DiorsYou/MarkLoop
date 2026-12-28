@@ -506,6 +506,7 @@ export function ForgePluginModal() {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
+          transition={{ duration: 0.14 }}
           onClick={handleClose}
           className="fixed inset-0 z-50 flex items-center justify-center p-3"
           style={{ backgroundColor: 'var(--backdrop)' }}
@@ -513,12 +514,13 @@ export function ForgePluginModal() {
           <motion.div
             key="forge-card"
             data-no-ai-context="true"
-            initial={{ opacity: 0, scale: 0.94, y: 14 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.95, y: 10 }}
-            transition={{ type: 'spring', stiffness: 420, damping: 30 }}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 4 }}
+            transition={{ duration: 0.14, ease: [0.2, 0, 0, 1] }}
             onClick={(e) => e.stopPropagation()}
-            className="ink-box w-full max-w-2xl p-4 sm:p-5 max-h-[92dvh] overflow-y-auto ink-scroll"
+            className="ink-box w-full max-w-2xl p-4 sm:p-5 max-h-[92dvh] overflow-y-auto ink-scroll ink-scroll-stable"
+            style={{ scrollbarGutter: 'stable' }}
           >
             {/* Header */}
             <div className="flex items-start justify-between gap-3">

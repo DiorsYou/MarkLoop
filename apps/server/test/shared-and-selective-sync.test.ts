@@ -719,6 +719,14 @@ describe('Server selective sync and video frame externalization', () => {
     expect(virtualOnly.lanIps).toEqual(['172.24.160.1']);
     expect(virtualOnly.tailscaleIps).toEqual(['100.64.0.9']);
 
+    // Regression: physical NIC ("以太网") carrying ISP/campus CGNAT 100.64.0.0/10 stays in lanIps (never stolen into tailscaleIps)
+    const physicalCgnat = classifyNetworkInterfaces({
+      '以太网': [mkInfo('100.67.69.59')],
+      'vEthernet (WSL)': [mkInfo('172.24.160.1')],
+    });
+    expect(physicalCgnat.lanIps).toEqual(['100.67.69.59']);
+    expect(physicalCgnat.tailscaleIps).toEqual([]);
+
     // getNetworkInfo exposes tailscaleUrls array alongside lanUrls
     const netInfo = await getNetworkInfo(3456, 3456, true);
     expect(Array.isArray(netInfo.lanUrls)).toBe(true);
@@ -1047,5 +1055,147 @@ describe('Server selective sync and video frame externalization', () => {
     } finally {
       fs.rmSync(researchDir, { recursive: true, force: true });
     }
+  });
+
+  it('persists & masks PetAiConfig cleanly and keeps POST /api/pet/chat strictly offline with zero LLM call when disabled', async () => {
+    // 1. Default petAi is disabled, uses primary API, autoReact off, no API key
+    const initialPub = store.getPublicSettings();
+    expect(initialPub.petAi).toEqual({
+      enabled: false,
+      usePrimaryApi: true,
+      provider: 'openai-compatible',
+      baseUrl: '',
+      model: '',
+      hasApiKey: false,
+      apiKeyMasked: '',
+      personaPrompt: '',
+      autoReact: false,
+    });
+
+    const app = createApp(store);
+
+    // 2. When petAi.enabled is false, POST /api/pet/chat returns offline zero-token response without invoking any LLM
+    const offlineChatRes = await app.request('/api/pet/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: '今天学什么？',
+        trigger: 'chat',
+        locale: 'zh-CN',
+        context: { pluginName: '算法库', cardTitle: 'LRU 缓存' },
+      }),
+    });
+    expect(offlineChatRes.status).toBe(200);
+    const offlineChatJson = (await offlineChatRes.json()) as {
+      ok: boolean;
+      mode: string;
+      reply: string;
+    };
+    expect(offlineChatJson.ok).toBe(true);
+    expect(offlineChatJson.mode).toBe('offline');
+    expect(offlineChatJson.reply.length).toBeGreaterThan(0);
+
+    // English poke offline path
+    const offlinePokeEnRes = await app.request('/api/pet/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ trigger: 'poke', locale: 'en' }),
+    });
+    expect(offlinePokeEnRes.status).toBe(200);
+    const offlinePokeEnJson = (await offlinePokeEnRes.json()) as {
+      ok: boolean;
+      mode: string;
+      reply: string;
+    };
+    expect(offlinePokeEnJson.ok).toBe(true);
+    expect(offlinePokeEnJson.mode).toBe('offline');
+    expect(offlinePokeEnJson.reply).toContain('Settings');
+
+    // 3. PUT /api/settings persists petAi, masks apiKey, preserves key on empty string, and clears on __CLEAR__
+    const putRes = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        petAi: {
+          enabled: true,
+          usePrimaryApi: false,
+          provider: 'openai-compatible',
+          baseUrl: 'https://api.example.invalid/v1',
+          model: 'mini-pet-model',
+          apiKey: 'sk-pet-secret-1234567890',
+          personaPrompt: '元气小助手',
+          autoReact: true,
+        },
+      }),
+    });
+    expect(putRes.status).toBe(200);
+    const pubAfterPut = (await putRes.json()) as {
+      petAi?: {
+        enabled: boolean;
+        usePrimaryApi: boolean;
+        provider: string;
+        baseUrl: string;
+        model: string;
+        hasApiKey: boolean;
+        apiKeyMasked: string;
+        personaPrompt: string;
+        autoReact: boolean;
+        apiKey?: string;
+      };
+    };
+    expect(pubAfterPut.petAi?.enabled).toBe(true);
+    expect(pubAfterPut.petAi?.usePrimaryApi).toBe(false);
+    expect(pubAfterPut.petAi?.baseUrl).toBe('https://api.example.invalid/v1');
+    expect(pubAfterPut.petAi?.model).toBe('mini-pet-model');
+    expect(pubAfterPut.petAi?.hasApiKey).toBe(true);
+    expect(pubAfterPut.petAi?.apiKeyMasked).toContain('****');
+    expect(pubAfterPut.petAi?.apiKeyMasked).not.toContain('secret-1234');
+    expect(pubAfterPut.petAi?.apiKey).toBeUndefined();
+    expect(pubAfterPut.petAi?.personaPrompt).toBe('元气小助手');
+    expect(pubAfterPut.petAi?.autoReact).toBe(true);
+
+    // Sending empty apiKey preserves stored secret
+    const preserveRes = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        petAi: {
+          apiKey: '',
+          personaPrompt: '温柔学姐',
+        },
+      }),
+    });
+    expect(preserveRes.status).toBe(200);
+    expect(store.getSettings().petAi?.apiKey).toBe('sk-pet-secret-1234567890');
+    expect(store.getSettings().petAi?.personaPrompt).toBe('温柔学姐');
+
+    // Sending __CLEAR__ clears stored secret & switches /api/pet/chat to offline hint without throwing
+    const clearRes = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        petAi: {
+          apiKey: '__CLEAR__',
+        },
+      }),
+    });
+    expect(clearRes.status).toBe(200);
+    expect(store.getSettings().petAi?.apiKey).toBe('');
+    expect(store.getPublicSettings().petAi?.hasApiKey).toBe(false);
+
+    const unconfiguredRes = await app.request('/api/pet/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'hi', trigger: 'chat', locale: 'en' }),
+    });
+    expect(unconfiguredRes.status).toBe(200);
+    const unconfiguredJson = (await unconfiguredRes.json()) as {
+      ok: boolean;
+      mode: string;
+      reply: string;
+    };
+    expect(unconfiguredJson.ok).toBe(true);
+    expect(unconfiguredJson.mode).toBe('offline');
+    expect(unconfiguredJson.reply).toContain('API key');
   });
 });

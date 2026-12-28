@@ -1078,12 +1078,17 @@ export function App() {
       }
       if (ev.type === 'open_stamps') {
         setStampsOpen(true);
+        return;
+      }
+      if (ev.type === 'open_settings') {
+        setSettingsOpen(true, 'api');
       }
     });
-  }, [setDesktopPetOpenState, setMascotId, setStampsOpen]);
+  }, [setDesktopPetOpenState, setMascotId, setSettingsOpen, setStampsOpen]);
 
-  // Live-sync active mascot, locale, mood bubble, and focus timer clock to Desktop Pet
+  // Live-sync active mascot, AI enabled flag, active study context, locale, mood bubble, and focus timer clock to Desktop Pet
   const focusTimerRemaining = focusTimer ? focusTimer.remainingSec : null;
+  const petAiEnabled = Boolean(settings?.petAi?.enabled);
   useEffect(() => {
     if (!isDesktopApp()) return;
     if (!mascotEnabled && desktopPetOpen) {
@@ -1115,6 +1120,10 @@ export function App() {
     mascotMood,
     recentUnlockedStampId,
     focusTimerRemaining,
+    petAiEnabled,
+    level,
+    activePluginId,
+    activeCardId,
     dismissDesktopPet,
     syncDesktopPet,
   ]);

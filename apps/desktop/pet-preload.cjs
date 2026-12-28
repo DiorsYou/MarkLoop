@@ -15,8 +15,9 @@ contextBridge.exposeInMainWorld('petBridge', {
   closePet: () => ipcRenderer.invoke('desktop:pet-close'),
   notifyPoked: () => ipcRenderer.send('desktop:pet-poked'),
   switchNextMascot: () => ipcRenderer.invoke('desktop:pet-switch-next'),
-  setIgnoreMouseEvents: (ignore) =>
-    ipcRenderer.send('desktop:pet-set-ignore-mouse', Boolean(ignore)),
+  sendChat: (payload) => ipcRenderer.invoke('desktop:pet-chat', payload),
+  setChatExpanded: (expanded) => ipcRenderer.invoke('desktop:pet-set-chat-expanded', Boolean(expanded)),
+  openSettings: () => ipcRenderer.invoke('desktop:pet-open-settings'),
   onPowerState: (handler) => {
     if (typeof handler !== 'function') return () => {};
     const listener = (_event, payload) => {
@@ -29,6 +30,20 @@ contextBridge.exposeInMainWorld('petBridge', {
     ipcRenderer.on('desktop:pet-power', listener);
     return () => {
       ipcRenderer.removeListener('desktop:pet-power', listener);
+    };
+  },
+  onOpenChat: (handler) => {
+    if (typeof handler !== 'function') return () => {};
+    const listener = () => {
+      try {
+        handler();
+      } catch {
+        // Ignore renderer callback errors
+      }
+    };
+    ipcRenderer.on('desktop:pet-open-chat', listener);
+    return () => {
+      ipcRenderer.removeListener('desktop:pet-open-chat', listener);
     };
   },
   onUpdate: (handler) => {

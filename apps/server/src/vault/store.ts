@@ -34,6 +34,7 @@ import {
   type LearnerMemoryDoc,
   type McpServerConfig,
   type ModelEndpointConfig,
+  type PetAiConfig,
   type PluginChatSessionGroup,
   type PluginChatSessionsResponse,
   type PluginIconKind,
@@ -170,6 +171,7 @@ interface StoredSettings extends Partial<AppSettings> {
     vision?: boolean;
     transcription?: boolean;
     remoteAccess?: boolean;
+    petAi?: boolean;
   };
 }
 
@@ -186,14 +188,19 @@ type RemoteAccessPatch = Partial<RemoteAccessConfig> & {
   clearAccessToken?: boolean;
 };
 
+type PetAiPatch = Partial<PetAiConfig> & {
+  clearApiKey?: boolean;
+};
+
 type SettingsPatch = Partial<
-  Omit<AppSettings, 'primary' | 'reasoner' | 'vision' | 'transcription' | 'remoteAccess'>
+  Omit<AppSettings, 'primary' | 'reasoner' | 'vision' | 'transcription' | 'remoteAccess' | 'petAi'>
 > & {
   primary?: EndpointPatch;
   reasoner?: EndpointPatch;
   vision?: EndpointPatch;
   transcription?: TranscriptionPatch;
   remoteAccess?: RemoteAccessPatch;
+  petAi?: PetAiPatch;
 };
 
 const STARTER_PLUGIN_ORDER: Record<string, number> = {
@@ -5097,6 +5104,16 @@ export class VaultStore {
         publicUrl: remotePublicUrl,
         accessToken: remoteToken,
       },
+      petAi: {
+        enabled: false,
+        usePrimaryApi: true,
+        provider: 'openai-compatible',
+        baseUrl: '',
+        model: '',
+        apiKey: '',
+        personaPrompt: '',
+        autoReact: false,
+      },
       compactionThresholdPct: 75,
       maxContextTokens: DEFAULT_MAX_CONTEXT_TOKENS,
       permissionGateEnabled: true,
@@ -5116,6 +5133,7 @@ export class VaultStore {
     const storedVisionKey = stored.vision?.apiKey?.trim() || '';
     const storedTranscriptionKey = stored.transcription?.apiKey?.trim() || '';
     const storedRemoteToken = stored.remoteAccess?.accessToken?.trim() || '';
+    const storedPetAiKey = stored.petAi?.apiKey?.trim() || '';
 
     const primaryUsesEnvFallback = !storedPrimaryKey && !cleared.primary;
     const shouldUpgradePrimaryToOc =
@@ -5189,6 +5207,12 @@ export class VaultStore {
       ? ''
       : storedRemoteToken || defaultRemote.accessToken;
 
+    const defaultPetAi = defaults.petAi!;
+    const petAiProvider = isProviderKind(stored.petAi?.provider)
+      ? stored.petAi.provider
+      : defaultPetAi.provider;
+    const petAiApiKey = cleared.petAi ? '' : storedPetAiKey || defaultPetAi.apiKey;
+
     return {
       theme: stored.theme === 'chalk-dark' ? 'chalk-dark' : 'sketch-light',
       primary: {
@@ -5241,6 +5265,28 @@ export class VaultStore {
         publicUrl: (stored.remoteAccess?.publicUrl ?? defaultRemote.publicUrl).trim(),
         accessToken: remoteAccessToken,
       },
+      petAi: {
+        enabled:
+          typeof stored.petAi?.enabled === 'boolean'
+            ? stored.petAi.enabled
+            : defaultPetAi.enabled,
+        usePrimaryApi:
+          typeof stored.petAi?.usePrimaryApi === 'boolean'
+            ? stored.petAi.usePrimaryApi
+            : defaultPetAi.usePrimaryApi,
+        provider: petAiProvider,
+        baseUrl: (stored.petAi?.baseUrl ?? defaultPetAi.baseUrl).trim(),
+        model: (stored.petAi?.model ?? defaultPetAi.model).trim(),
+        apiKey: petAiApiKey,
+        personaPrompt:
+          typeof stored.petAi?.personaPrompt === 'string'
+            ? stored.petAi.personaPrompt.trim().slice(0, 1200)
+            : defaultPetAi.personaPrompt,
+        autoReact:
+          typeof stored.petAi?.autoReact === 'boolean'
+            ? stored.petAi.autoReact
+            : defaultPetAi.autoReact,
+      },
       compactionThresholdPct:
         typeof stored.compactionThresholdPct === 'number' &&
         Number.isFinite(stored.compactionThresholdPct)
@@ -5285,6 +5331,8 @@ export class VaultStore {
     const transcriptionMask = maskApiKey(transcriptionCfg.apiKey);
     const remoteCfg = s.remoteAccess!;
     const remoteMask = maskApiKey(remoteCfg.accessToken);
+    const petAiCfg = s.petAi!;
+    const petAiMask = maskApiKey(petAiCfg.apiKey);
 
     return {
       theme: s.theme,
@@ -5320,6 +5368,16 @@ export class VaultStore {
         publicUrl: remoteCfg.publicUrl,
         hasAccessToken: remoteMask.hasApiKey,
         accessTokenMasked: remoteMask.apiKeyMasked,
+      },
+      petAi: {
+        enabled: petAiCfg.enabled,
+        usePrimaryApi: petAiCfg.usePrimaryApi,
+        provider: petAiCfg.provider,
+        baseUrl: petAiCfg.baseUrl,
+        model: petAiCfg.model,
+        ...petAiMask,
+        personaPrompt: petAiCfg.personaPrompt,
+        autoReact: petAiCfg.autoReact,
       },
       compactionThresholdPct: s.compactionThresholdPct,
       maxContextTokens: s.maxContextTokens,
@@ -5476,6 +5534,47 @@ export class VaultStore {
       accessToken: nextRemoteToken,
     };
 
+    const curPetAi = current.petAi!;
+    const prevPetAiKey = prevStored?.petAi?.apiKey?.trim() || '';
+    const incPetAi = typedPatch.petAi;
+    let nextPetAiKey = prevPetAiKey;
+    if (incPetAi) {
+      const clearP =
+        incPetAi.clearApiKey === true ||
+        incPetAi.apiKey === CLEAR_KEY_SENTINEL ||
+        (incPetAi.apiKey as unknown) === null;
+      if (clearP) {
+        nextPetAiKey = '';
+        cleared.petAi = true;
+      } else if (
+        typeof incPetAi.apiKey === 'string' &&
+        incPetAi.apiKey.trim().length > 0 &&
+        !incPetAi.apiKey.includes('****')
+      ) {
+        nextPetAiKey = incPetAi.apiKey.trim();
+        cleared.petAi = false;
+      }
+    }
+    const nextPetAi: PetAiConfig = {
+      enabled:
+        typeof incPetAi?.enabled === 'boolean' ? incPetAi.enabled : curPetAi.enabled,
+      usePrimaryApi:
+        typeof incPetAi?.usePrimaryApi === 'boolean'
+          ? incPetAi.usePrimaryApi
+          : curPetAi.usePrimaryApi,
+      provider: isProviderKind(incPetAi?.provider) ? incPetAi.provider : curPetAi.provider,
+      baseUrl:
+        typeof incPetAi?.baseUrl === 'string' ? incPetAi.baseUrl.trim() : curPetAi.baseUrl,
+      model: typeof incPetAi?.model === 'string' ? incPetAi.model.trim() : curPetAi.model,
+      apiKey: nextPetAiKey,
+      personaPrompt:
+        typeof incPetAi?.personaPrompt === 'string'
+          ? incPetAi.personaPrompt.trim().slice(0, 1200)
+          : curPetAi.personaPrompt,
+      autoReact:
+        typeof incPetAi?.autoReact === 'boolean' ? incPetAi.autoReact : curPetAi.autoReact,
+    };
+
     const nextStored: StoredSettings = {
       theme:
         typedPatch.theme === 'chalk-dark' || typedPatch.theme === 'sketch-light'
@@ -5498,6 +5597,7 @@ export class VaultStore {
       },
       transcription: nextTranscription,
       remoteAccess: nextRemoteAccess,
+      petAi: nextPetAi,
       compactionThresholdPct:
         typeof typedPatch.compactionThresholdPct === 'number' &&
         Number.isFinite(typedPatch.compactionThresholdPct)

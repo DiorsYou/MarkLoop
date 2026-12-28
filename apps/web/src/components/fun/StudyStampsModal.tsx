@@ -2,7 +2,7 @@ import React, { useEffect } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Award, Flame, X } from 'lucide-react';
 import type { AccentToken } from '@learning-os/shared';
-import { STUDY_STAMP_DEFS, type StudyStampId } from '../../lib/studyStamps';
+import { getStampProgress, STUDY_STAMP_DEFS, type StudyStampId } from '../../lib/studyStamps';
 import { useOsI18n } from '../../lib/i18n';
 import { useOSStore } from '../../store/useOSStore';
 
@@ -241,6 +241,7 @@ export function StudyStampsModal() {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
+          transition={{ duration: 0.14 }}
           onClick={() => setStampsOpen(false)}
           className="fixed inset-0 z-[65] flex items-center justify-center p-3"
           style={{ backgroundColor: 'var(--backdrop)' }}
@@ -249,10 +250,10 @@ export function StudyStampsModal() {
             key="stamps-dialog"
             data-testid="study-stamps-modal"
             data-no-ai-context="true"
-            initial={{ opacity: 0, scale: 0.94, y: 12 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.95, y: 10 }}
-            transition={{ type: 'spring', stiffness: 420, damping: 30 }}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 4 }}
+            transition={{ duration: 0.14, ease: [0.2, 0, 0, 1] }}
             onClick={(e) => e.stopPropagation()}
             className="ink-box w-full max-w-xl max-h-[88dvh] flex flex-col overflow-hidden"
           >
@@ -278,7 +279,10 @@ export function StudyStampsModal() {
             </div>
 
             {/* Body */}
-            <div className="flex-1 min-h-0 overflow-y-auto ink-scroll p-3.5 space-y-3 bg-[var(--bg-paper)]">
+            <div
+              className="flex-1 min-h-0 overflow-y-auto ink-scroll ink-scroll-stable p-3.5 space-y-3 bg-[var(--bg-paper)]"
+              style={{ scrollbarGutter: 'stable' }}
+            >
               {/* Compact Local Stats Strip */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <div className="rounded-xl border-2 border-[var(--ink)] fill-coral px-2.5 py-2 text-center shadow-[2px_2px_0_var(--shadow-ink)]">
@@ -330,13 +334,14 @@ export function StudyStampsModal() {
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 {STUDY_STAMP_DEFS.map((stamp) => {
                   const unlocked = unlockedSet.has(stamp.id);
+                  const progress = getStampProgress(stamp.id, stats);
                   return (
                     <div
                       key={stamp.id}
                       className={`rounded-2xl border-2 p-2.5 flex flex-col items-center text-center gap-1.5 min-w-0 transition-all ${
                         unlocked
                           ? `border-[var(--ink)] ${stampAccentFill(stamp.accent)} shadow-[3px_3px_0_var(--shadow-ink)]`
-                          : 'border-dashed border-[var(--ink-muted)] bg-[var(--bg-surface)]/75 opacity-75'
+                          : 'border-dashed border-[var(--ink-muted)] bg-[var(--bg-surface)]/75 opacity-80'
                       }`}
                     >
                       <div
@@ -347,15 +352,25 @@ export function StudyStampsModal() {
                       >
                         <StampGlyph id={stamp.id} unlocked={unlocked} />
                       </div>
-                      <span
-                        className={`rounded-md border px-1.5 py-0 text-[9.5px] font-black tracking-wide ${
-                          unlocked
-                            ? 'border-[var(--ink)] bg-[var(--bg-surface)]'
-                            : 'border-[var(--ink-muted)] text-[var(--ink-muted)]'
-                        }`}
-                      >
-                        {unlocked ? t('fun.stamps.unlockedTag') : t('fun.stamps.lockedTag')}
-                      </span>
+                      <div className="flex flex-wrap items-center justify-center gap-1">
+                        <span
+                          className={`rounded-md border px-1.5 py-0 text-[9.5px] font-black tracking-wide ${
+                            unlocked
+                              ? 'border-[var(--ink)] bg-[var(--bg-surface)]'
+                              : 'border-[var(--ink-muted)] text-[var(--ink-muted)]'
+                          }`}
+                        >
+                          {unlocked ? t('fun.stamps.unlockedTag') : t('fun.stamps.lockedTag')}
+                        </span>
+                        {!unlocked && (
+                          <span
+                            data-testid={`stamp-progress-${stamp.id}`}
+                            className="rounded-md border border-[var(--ink-muted)] bg-[var(--bg-muted)] px-1.5 py-0 font-mono text-[9.5px] font-black text-[var(--ink-soft)]"
+                          >
+                            {progress.current} / {progress.target}
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs font-black leading-tight break-words">
                         {stamp.title[locale]}
                       </p>

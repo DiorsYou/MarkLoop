@@ -517,6 +517,7 @@ const VALID_PET_EVENT_TYPES = new Set<DesktopPetEvent['type']>([
   'focus_main',
   'switch_mascot',
   'open_stamps',
+  'open_settings',
   'poked',
 ]);
 

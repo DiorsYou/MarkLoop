@@ -277,6 +277,51 @@ export interface RemoteAccessConfig {
   accessToken: string;
 }
 
+export interface PetAiConfig {
+  enabled: boolean;
+  usePrimaryApi: boolean;
+  provider: ProviderKind;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  personaPrompt: string;
+  autoReact: boolean;
+}
+
+export interface PublicPetAiConfig {
+  enabled: boolean;
+  usePrimaryApi: boolean;
+  provider: ProviderKind;
+  baseUrl: string;
+  model: string;
+  hasApiKey: boolean;
+  apiKeyMasked: string;
+  personaPrompt: string;
+  autoReact: boolean;
+}
+
+export interface PetChatRequest {
+  message?: string;
+  trigger?: 'chat' | 'poke' | 'study_event';
+  locale?: AppLocale;
+  context?: {
+    pluginName?: string;
+    cardTitle?: string;
+    cardSnippet?: string;
+    mood?: string;
+    eventNote?: string;
+  };
+  history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+}
+
+export interface PetChatResponse {
+  ok: boolean;
+  mode: 'ai' | 'offline';
+  reply: string;
+  mood?: 'idle' | 'celebrate' | 'encourage' | 'thinking' | 'focus_done';
+  error?: string;
+}
+
 export interface CustomToolDefinition {
   id: string;
   name: string;
@@ -318,6 +363,7 @@ export interface AppSettings {
   vision: ModelEndpointConfig & { enabled: boolean };
   transcription?: TranscriptionConfig;
   remoteAccess?: RemoteAccessConfig;
+  petAi?: PetAiConfig;
   compactionThresholdPct: number;
   maxContextTokens: number;
   permissionGateEnabled: boolean;
@@ -352,6 +398,7 @@ export interface PublicSettings {
     hasAccessToken: boolean;
     accessTokenMasked: string;
   };
+  petAi?: PublicPetAiConfig;
   compactionThresholdPct: number;
   maxContextTokens: number;
   permissionGateEnabled: boolean;
@@ -513,10 +560,16 @@ export interface DesktopPetPayload {
   mood?: 'idle' | 'thinking' | 'celebrate' | 'encourage' | 'focus_done' | 'error';
   focusTimerText?: string;
   availableMascots?: Array<{ id: string; name: string }>;
+  aiEnabled?: boolean;
+  activeContext?: {
+    pluginName?: string;
+    cardTitle?: string;
+    cardSnippet?: string;
+  };
 }
 
 export interface DesktopPetEvent {
-  type: 'closed' | 'focus_main' | 'switch_mascot' | 'open_stamps' | 'poked';
+  type: 'closed' | 'focus_main' | 'switch_mascot' | 'open_stamps' | 'open_settings' | 'poked';
   mascotId?: string;
 }
 

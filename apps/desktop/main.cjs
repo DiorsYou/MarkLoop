@@ -16,6 +16,7 @@ const {
   Tray,
 } = require('electron');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -47,6 +48,8 @@ const {
   STICKY_ACCENTS,
   PET_WIN_WIDTH,
   PET_WIN_HEIGHT,
+  PET_CHAT_WIDTH,
+  PET_CHAT_HEIGHT,
   buildSplashHtml,
   buildStickyHtml,
   buildDesktopPetHtml,
@@ -240,6 +243,7 @@ const stickyPendingStates = new Map();
 const sessionPickedPaths = new Set();
 let petWindow = null;
 let petWindowReady = false;
+let petChatExpanded = false;
 let currentPetState = null;
 let petClosingSilently = false;
 let appTray = null;
@@ -957,14 +961,27 @@ function registerIpcHandlers() {
     return isDesktopPetOpen();
   });
 
-  ipcMain.on('desktop:pet-set-ignore-mouse', (event, ignore) => {
-    if (IS_SMOKE_TEST) return;
-    if (!petWindow || petWindow.isDestroyed() || event.sender !== petWindow.webContents) return;
-    try {
-      petWindow.setIgnoreMouseEvents(Boolean(ignore), { forward: true });
-    } catch {
-      // Ignore teardown race
+  ipcMain.handle('desktop:pet-chat', async (event, rawPayload) => {
+    if (!petWindow || petWindow.isDestroyed() || event.sender !== petWindow.webContents) {
+      return { ok: false, mode: 'offline', reply: '' };
     }
+    return requestLocalPetChat(rawPayload);
+  });
+
+  ipcMain.handle('desktop:pet-set-chat-expanded', async (event, expanded) => {
+    if (!petWindow || petWindow.isDestroyed() || event.sender !== petWindow.webContents) {
+      return { ok: false, expanded: false };
+    }
+    return setDesktopPetChatExpanded(Boolean(expanded));
+  });
+
+  ipcMain.handle('desktop:pet-open-settings', async (event) => {
+    if (!petWindow || petWindow.isDestroyed() || event.sender !== petWindow.webContents) {
+      return { ok: false };
+    }
+    showAndFocusMainWindow();
+    emitDesktopPetEvent({ type: 'open_settings' });
+    return { ok: true };
   });
 
   ipcMain.on('desktop:pet-set-position', (event, coords) => {
@@ -1013,7 +1030,9 @@ function registerIpcHandlers() {
     }
     const saved = savePetPosition(rawX, rawY);
     try {
-      petWindow.setPosition(saved.x, saved.y, false);
+      const size = getCurrentPetSize();
+      const clampedForCurrent = clampPetPositionForSize(rawX, rawY, size.width, size.height);
+      petWindow.setPosition(clampedForCurrent.x, clampedForCurrent.y, false);
     } catch {
       // Ignore teardown race
     }
@@ -1549,16 +1568,22 @@ function getDefaultPetPosition() {
   }
 }
 
-function clampPetPosition(x, y) {
+function getCurrentPetSize() {
+  return petChatExpanded
+    ? { width: PET_CHAT_WIDTH, height: PET_CHAT_HEIGHT }
+    : { width: PET_WIN_WIDTH, height: PET_WIN_HEIGHT };
+}
+
+function clampPetPositionForSize(x, y, width, height) {
   try {
-    const cx = Math.round(x + PET_WIN_WIDTH / 2);
-    const cy = Math.round(y + PET_WIN_HEIGHT / 2);
+    const cx = Math.round(x + width / 2);
+    const cy = Math.round(y + height / 2);
     const display = screen.getDisplayNearestPoint({ x: cx, y: cy }) || screen.getPrimaryDisplay();
     const area = display.workArea;
     const minX = area.x;
-    const maxX = Math.max(area.x, area.x + area.width - PET_WIN_WIDTH);
+    const maxX = Math.max(area.x, area.x + area.width - width);
     const minY = area.y;
-    const maxY = Math.max(area.y, area.y + area.height - PET_WIN_HEIGHT);
+    const maxY = Math.max(area.y, area.y + area.height - height);
     return {
       x: Math.round(Math.min(maxX, Math.max(minX, x))),
       y: Math.round(Math.min(maxY, Math.max(minY, y))),
@@ -1568,14 +1593,19 @@ function clampPetPosition(x, y) {
   }
 }
 
+function clampPetPosition(x, y) {
+  return clampPetPositionForSize(x, y, PET_WIN_WIDTH, PET_WIN_HEIGHT);
+}
+
 function clampPetDragPosition(x, y) {
   try {
-    const cx = Math.round(x + PET_WIN_WIDTH / 2);
-    const cy = Math.round(y + PET_WIN_HEIGHT / 2);
+    const size = getCurrentPetSize();
+    const cx = Math.round(x + size.width / 2);
+    const cy = Math.round(y + size.height / 2);
     const display = screen.getDisplayNearestPoint({ x: cx, y: cy }) || screen.getPrimaryDisplay();
     const area = display.workArea;
     const margin = 48;
-    const minX = area.x - PET_WIN_WIDTH + margin;
+    const minX = area.x - size.width + margin;
     const maxX = area.x + area.width - margin;
     const minY = area.y - 24;
     const maxY = area.y + area.height - margin;
@@ -1609,7 +1639,10 @@ function readSavedPetPosition() {
 }
 
 function savePetPosition(x, y) {
-  const clamped = clampPetPosition(x, y);
+  // Always persist the compact 240x240 bottom-right-anchored coordinates so cold launches restore consistently
+  const compactX = petChatExpanded ? x + (PET_CHAT_WIDTH - PET_WIN_WIDTH) : x;
+  const compactY = petChatExpanded ? y + (PET_CHAT_HEIGHT - PET_WIN_HEIGHT) : y;
+  const clamped = clampPetPosition(compactX, compactY);
   const posPath = getDesktopPetPosFilePath();
   try {
     atomicWriteJson(posPath, { x: clamped.x, y: clamped.y });
@@ -1617,6 +1650,161 @@ function savePetPosition(x, y) {
     bootLog('PET_POS_WRITE_ERR', err instanceof Error ? err.message : String(err));
   }
   return clamped;
+}
+
+function httpPostJson(url, payload, timeoutMs = 18000) {
+  return new Promise((resolve, reject) => {
+    const data = Buffer.from(JSON.stringify(payload || {}), 'utf8');
+    const req = http.request(
+      url,
+      {
+        method: 'POST',
+        timeout: timeoutMs,
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': data.byteLength,
+        },
+      },
+      (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          if (body.length < 256_000) {
+            body += chunk;
+          }
+        });
+        res.on('end', () => {
+          let json = null;
+          try {
+            json = JSON.parse(body);
+          } catch {
+            json = null;
+          }
+          resolve({ statusCode: res.statusCode || 0, json });
+        });
+      },
+    );
+    req.on('timeout', () => {
+      req.destroy(new Error('HTTP POST timed out'));
+    });
+    req.on('error', reject);
+    req.write(data);
+    req.end();
+  });
+}
+
+async function requestLocalPetChat(rawPayload) {
+  if (!embeddedServerHandle || !Number.isInteger(serverPort) || serverPort <= 0) {
+    return { ok: false, mode: 'offline', reply: '' };
+  }
+  const src = rawPayload && typeof rawPayload === 'object' ? rawPayload : {};
+  const trigger =
+    src.trigger === 'chat' || src.trigger === 'poke' || src.trigger === 'study_event'
+      ? src.trigger
+      : 'chat';
+  const locale =
+    src.locale === 'en'
+      ? 'en'
+      : src.locale === 'zh-CN'
+        ? 'zh-CN'
+        : (currentPetState && currentPetState.locale) || readLocaleFromDisk();
+  const message =
+    typeof src.message === 'string' && src.message.trim()
+      ? src.message.trim().slice(0, 300)
+      : undefined;
+  const history = Array.isArray(src.history)
+    ? src.history
+        .filter(
+          (item) =>
+            item &&
+            typeof item === 'object' &&
+            (item.role === 'user' || item.role === 'assistant') &&
+            typeof item.content === 'string' &&
+            item.content.trim().length > 0,
+        )
+        .slice(-12)
+        .map((item) => ({
+          role: item.role,
+          content: item.content.trim().slice(0, 300),
+        }))
+    : undefined;
+
+  const body = {
+    trigger,
+    locale,
+    ...(message ? { message } : {}),
+    ...(currentPetState && currentPetState.activeContext
+      ? { context: currentPetState.activeContext }
+      : {}),
+    ...(history && history.length > 0 ? { history } : {}),
+  };
+
+  try {
+    const res = await httpPostJson(`http://127.0.0.1:${serverPort}/api/pet/chat`, body, 18000);
+    if (res && res.statusCode >= 200 && res.statusCode < 300 && res.json && typeof res.json === 'object') {
+      const reply = typeof res.json.reply === 'string' ? res.json.reply.trim().slice(0, 600) : '';
+      const mode = res.json.mode === 'ai' ? 'ai' : 'offline';
+      const mood =
+        typeof res.json.mood === 'string' && VALID_PET_MOODS.has(res.json.mood)
+          ? res.json.mood
+          : undefined;
+      return {
+        ok: Boolean(res.json.ok),
+        mode,
+        reply,
+        ...(mood ? { mood } : {}),
+      };
+    }
+    return { ok: false, mode: 'offline', reply: '' };
+  } catch (err) {
+    bootLog('PET_CHAT_ERR', err instanceof Error ? err.message : 'pet chat failed');
+    return { ok: false, mode: 'offline', reply: '' };
+  }
+}
+
+function setDesktopPetChatExpanded(expanded) {
+  if (!petWindow || petWindow.isDestroyed()) {
+    petChatExpanded = false;
+    return { ok: false, expanded: false };
+  }
+  const nextExpanded = Boolean(expanded);
+  const nextW = nextExpanded ? PET_CHAT_WIDTH : PET_WIN_WIDTH;
+  const nextH = nextExpanded ? PET_CHAT_HEIGHT : PET_WIN_HEIGHT;
+
+  try {
+    const [curX, curY] = petWindow.getPosition();
+    const [curW, curH] = petWindow.getSize();
+    const anchorRight = curX + curW;
+    const anchorBottom = curY + curH;
+    const rawX = anchorRight - nextW;
+    const rawY = anchorBottom - nextH;
+    const clamped = clampPetPositionForSize(rawX, rawY, nextW, nextH);
+
+    petChatExpanded = nextExpanded;
+    petWindow.setResizable(true);
+    petWindow.setBounds(
+      { x: clamped.x, y: clamped.y, width: nextW, height: nextH },
+      false,
+    );
+    petWindow.setResizable(false);
+    petWindow.setAlwaysOnTop(true, 'floating');
+    petWindow.setIgnoreMouseEvents(false);
+    if (typeof petWindow.setFocusable === 'function') {
+      petWindow.setFocusable(nextExpanded);
+    }
+    if (nextExpanded && !IS_SMOKE_TEST) {
+      if (!petWindow.isVisible()) petWindow.show();
+      petWindow.focus();
+    }
+    return {
+      ok: true,
+      expanded: petChatExpanded,
+      bounds: petWindow.getBounds(),
+    };
+  } catch (err) {
+    bootLog('PET_EXPAND_ERR', err instanceof Error ? err.message : String(err));
+    return { ok: false, expanded: petChatExpanded };
+  }
 }
 
 function normalizeDesktopPetPayload(raw) {
@@ -1702,6 +1890,39 @@ function normalizeDesktopPetPayload(raw) {
         .slice(0, 16)
     : [];
 
+  const hasExplicitAiEnabled = Object.prototype.hasOwnProperty.call(src, 'aiEnabled');
+  const aiEnabled = hasExplicitAiEnabled
+    ? Boolean(src.aiEnabled)
+    : Boolean(currentPetState && currentPetState.aiEnabled);
+
+  const hasExplicitContext = Object.prototype.hasOwnProperty.call(src, 'activeContext');
+  let activeContext = null;
+  if (hasExplicitContext) {
+    if (src.activeContext && typeof src.activeContext === 'object') {
+      const pluginName =
+        typeof src.activeContext.pluginName === 'string'
+          ? src.activeContext.pluginName.trim().slice(0, 80)
+          : '';
+      const cardTitle =
+        typeof src.activeContext.cardTitle === 'string'
+          ? src.activeContext.cardTitle.trim().slice(0, 120)
+          : '';
+      const cardSnippet =
+        typeof src.activeContext.cardSnippet === 'string'
+          ? src.activeContext.cardSnippet.trim().slice(0, 320)
+          : '';
+      if (pluginName || cardTitle || cardSnippet) {
+        activeContext = {
+          ...(pluginName ? { pluginName } : {}),
+          ...(cardTitle ? { cardTitle } : {}),
+          ...(cardSnippet ? { cardSnippet } : {}),
+        };
+      }
+    }
+  } else if (currentPetState && currentPetState.activeContext) {
+    activeContext = currentPetState.activeContext;
+  }
+
   return {
     id,
     name,
@@ -1713,6 +1934,8 @@ function normalizeDesktopPetPayload(raw) {
     mood,
     focusTimerText,
     availableMascots,
+    aiEnabled,
+    activeContext,
   };
 }
 
@@ -1745,6 +1968,8 @@ function showDesktopPetContextMenu() {
       : [];
   const activeId = currentPetState ? currentPetState.id : DEFAULT_PET_PROFILE.id;
 
+  const aiEnabled = Boolean(currentPetState && currentPetState.aiEnabled);
+
   const template = [
     {
       label: isEn ? 'Show MarkLoop Main Window' : '打开圈圈划划主窗口',
@@ -1753,6 +1978,22 @@ function showDesktopPetContextMenu() {
         emitDesktopPetEvent({ type: 'focus_main' });
       },
     },
+    aiEnabled
+      ? {
+          label: isEn ? 'Chat with Pet' : '聊两句',
+          click: () => {
+            if (petWindow && !petWindow.isDestroyed() && petWindow.webContents && !petWindow.webContents.isDestroyed()) {
+              petWindow.webContents.send('desktop:pet-open-chat');
+            }
+          },
+        }
+      : {
+          label: isEn ? 'Enable AI Pet Settings…' : '开启 AI 桌宠设置…',
+          click: () => {
+            showAndFocusMainWindow();
+            emitDesktopPetEvent({ type: 'open_settings' });
+          },
+        },
     ...(list.length > 1
       ? [
           {
@@ -1850,7 +2091,9 @@ function openOrUpdateDesktopPetWindow(rawPayload, options = {}) {
 
     petWindow = win;
     petWindowReady = false;
+    petChatExpanded = false;
     win.setAlwaysOnTop(true, 'floating');
+    win.setIgnoreMouseEvents(false);
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', (event, url) => {
       if (petWindowReady || !url.startsWith('data:text/html')) {
@@ -1862,11 +2105,9 @@ function openOrUpdateDesktopPetWindow(rawPayload, options = {}) {
       if (petWindow !== win || win.isDestroyed()) return;
       petWindowReady = true;
       try {
-        // Re-assert topmost after transparent layered HWND initialization on Windows
+        // Re-assert topmost and ensure clicks/drags never fall through on Windows
         win.setAlwaysOnTop(true, 'floating');
-        if (!IS_SMOKE_TEST) {
-          win.setIgnoreMouseEvents(true, { forward: true });
-        }
+        win.setIgnoreMouseEvents(false);
       } catch {
         // Ignore teardown race
       }
@@ -1885,7 +2126,7 @@ function openOrUpdateDesktopPetWindow(rawPayload, options = {}) {
       revealed = true;
       try {
         win.setAlwaysOnTop(true, 'floating');
-        win.setIgnoreMouseEvents(true, { forward: true });
+        win.setIgnoreMouseEvents(false);
         win.showInactive();
         bootLog('PET_OPEN', JSON.stringify({ id: nextState.id, reason, bounds: win.getBounds() }));
       } catch (err) {
@@ -1906,6 +2147,7 @@ function openOrUpdateDesktopPetWindow(rawPayload, options = {}) {
       if (petWindow === win) {
         petWindow = null;
         petWindowReady = false;
+        petChatExpanded = false;
       }
       refreshTrayMenu();
       if (!wasSilent && !isQuitting && !isShuttingDown) {
@@ -1937,6 +2179,7 @@ function closeDesktopPetWindow(options = {}) {
   }
   petWindow = null;
   petWindowReady = false;
+  petChatExpanded = false;
   const prevSilent = petClosingSilently;
   if (silent) {
     petClosingSilently = true;
@@ -2332,7 +2575,8 @@ function clampAllWindowsToVisibleDisplays() {
   if (petWindow && !petWindow.isDestroyed()) {
     try {
       const [px, py] = petWindow.getPosition();
-      const clamped = clampPetPosition(px, py);
+      const size = getCurrentPetSize();
+      const clamped = clampPetPositionForSize(px, py, size.width, size.height);
       if (clamped.x !== px || clamped.y !== py) {
         petWindow.setPosition(clamped.x, clamped.y, false);
       }
@@ -2609,19 +2853,54 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
               const fallback = document.getElementById('petFallbackSvg');
               const svg = fallback ? fallback.querySelector('svg') : null;
               return {
-                hasBridge: Boolean(window.petBridge && typeof window.petBridge.setPosition === 'function' && typeof window.petBridge.openContextMenu === 'function'),
+                hasBridge: Boolean(
+                  window.petBridge &&
+                    typeof window.petBridge.setPosition === 'function' &&
+                    typeof window.petBridge.openContextMenu === 'function' &&
+                    typeof window.petBridge.sendChat === 'function' &&
+                    typeof window.petBridge.setChatExpanded === 'function' &&
+                    typeof window.petBridge.openSettings === 'function'
+                ),
                 imgHiddenWithoutSrc: Boolean(img && img.classList.contains('hidden') && !img.hasAttribute('src')),
                 fallbackSvgVisible: Boolean(fallback && !fallback.classList.contains('hidden') && svg),
                 hasBubble: Boolean(document.getElementById('speechBubble')),
                 hasHoverBar: Boolean(document.getElementById('hoverBar')),
+                hasChatBar: Boolean(document.getElementById('petChatBar') && document.getElementById('btnChat')),
               };
             })()`,
             true,
           )
           .catch(() => null);
+        const expandRes = await petWindow.webContents
+          .executeJavaScript(
+            `(async () => {
+              const r1 = await window.petBridge.setChatExpanded(true);
+              const r2 = await window.petBridge.setChatExpanded(false);
+              return { r1, r2 };
+            })()`,
+            true,
+          )
+          .catch(() => null);
+        const expandOk = Boolean(
+          expandRes &&
+            expandRes.r1 &&
+            expandRes.r1.ok === true &&
+            expandRes.r1.expanded === true &&
+            expandRes.r1.bounds &&
+            Math.abs(expandRes.r1.bounds.width - PET_CHAT_WIDTH) <= 2 &&
+            Math.abs(expandRes.r1.bounds.height - PET_CHAT_HEIGHT) <= 2 &&
+            expandRes.r2 &&
+            expandRes.r2.ok === true &&
+            expandRes.r2.expanded === false &&
+            expandRes.r2.bounds &&
+            Math.abs(expandRes.r2.bounds.width - PET_WIN_WIDTH) <= 2 &&
+            Math.abs(expandRes.r2.bounds.height - PET_WIN_HEIGHT) <= 2,
+        );
         const petAlwaysOnTop = petWindow.isAlwaysOnTop();
         desktopPetFallbackDetail = {
           fallbackProbe,
+          expandRes,
+          expandOk,
           petAlwaysOnTop,
           petWindowReady,
         };
@@ -2632,6 +2911,8 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
             fallbackProbe.fallbackSvgVisible &&
             fallbackProbe.hasBubble &&
             fallbackProbe.hasHoverBar &&
+            fallbackProbe.hasChatBar &&
+            expandOk &&
             petAlwaysOnTop,
         );
       }
