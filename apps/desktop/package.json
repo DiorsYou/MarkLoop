@@ -1,7 +1,7 @@
 {
   "name": "markloop-desktop",
   "productName": "圈圈划划",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "author": "MarkLoop",
   "private": true,
   "description": "圈圈划划 (MarkLoop) — Standalone desktop application",

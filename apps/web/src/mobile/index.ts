@@ -23,9 +23,17 @@ export {
 
 export {
   useSwipeTabs,
+  computeRubberBandOffset,
   type UseSwipeTabsOptions,
   type UseSwipeTabsResult,
 } from './useSwipeTabs';
+
+export {
+  SwipeTabPager,
+  SWIPE_PAGER_EASING,
+  type SwipeTabPagerProps,
+  type SwipeTabRenderState,
+} from './SwipeTabPager';
 
 export {
   MOBILE_PREFS_STORAGE_KEY,

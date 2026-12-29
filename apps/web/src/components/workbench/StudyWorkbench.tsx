@@ -31,9 +31,9 @@ import { getPluginChatScopeId, useOSStore } from '../../store/useOSStore';
 import { useIsDesktopViewport } from '../../lib/viewport';
 import {
   BACK_PRIORITY,
+  SwipeTabPager,
   useBackHandler,
   useMobileKeyboardOpen,
-  useSwipeTabs,
 } from '../../mobile';
 import { SketchMarkdown } from '../common/SketchMarkdown';
 import { AgentPane } from './AgentPane';
@@ -245,17 +245,6 @@ function StudyWorkbenchImpl() {
     !isDesktopViewport && Boolean(compareCardId),
     () => setCompareCard(null),
   );
-
-  const {
-    containerProps: swipeContainerProps,
-    dragOffsetPx,
-    isSwiping,
-  } = useSwipeTabs({
-    tabs: MOBILE_WORKBENCH_TABS,
-    activeTab: mobileView,
-    onChangeTab: setMobileView,
-    enabled: !isDesktopViewport,
-  });
 
   const openMobileAgent = useCallback(() => {
     setMobileView('agent');
@@ -863,94 +852,90 @@ function StudyWorkbenchImpl() {
       </DndContext>
       ) : (
       /* ================================================================
-         MOBILE / PORTRAIT TABLET (< 1024px) — Clean 3-Tab Bottom-Bar Paginated Layout
+         MOBILE / PORTRAIT TABLET (< 1024px) — Smooth Native-Style 3-Tab Pager
          ================================================================ */
       <div className="flex flex-col flex-1 min-h-0 min-w-0 max-w-full overflow-hidden gap-1.5">
-        {/* Full-Height Active Tab Content (Single-Layer Context AppBar rendered in App.tsx) */}
-        <div
-          {...swipeContainerProps}
-          className="flex-1 min-h-0 min-w-0 max-w-full flex flex-col overflow-hidden"
-        >
-          <div
-            style={{
-              transform: dragOffsetPx
-                ? `translate3d(${dragOffsetPx}px, 0, 0)`
-                : undefined,
-            }}
-            className={`flex-1 min-h-0 min-w-0 max-w-full flex flex-col overflow-hidden ${
-              !isSwiping ? 'transition-transform duration-150 ease-out' : ''
-            }`}
-          >
-          {mobileView === 'study' && (
-            <div className="ink-box fill-paper flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
-              {activeCard ? (
-                <KnowledgeSurface
+        {/* Full-Height Continuous Horizontal Tab Track (GPU-driven, zero re-render drag) */}
+        <SwipeTabPager
+          testId="workbench-mobile-pager"
+          tabs={MOBILE_WORKBENCH_TABS}
+          activeTab={mobileView}
+          onChangeTab={setMobileView}
+          enabled={!isDesktopViewport}
+          slideClassName="pr-[2px] pb-[2px]"
+          renderTab={(tab) => {
+            if (tab === 'study') {
+              return (
+                <div className="ink-box fill-paper flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
+                  {activeCard ? (
+                    <KnowledgeSurface
+                      plugin={activePlugin}
+                      card={activeCard}
+                      onOpenAgentMobile={openMobileAgent}
+                    />
+                  ) : (
+                    <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-2.5">
+                      <div className="text-sm font-black">{t('workbench.mobileEmptyStudy')}</div>
+                      <button
+                        type="button"
+                        onClick={() => setMobileView('wall')}
+                        className="ink-btn fill-cream min-h-[44px] px-4 py-2 text-xs font-black cursor-pointer touch-manipulation"
+                      >
+                        {t('workbench.mobileGoWall')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            }
+            if (tab === 'agent') {
+              return (
+                <div className="ink-box fill-paper flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
+                  {activeCard ? (
+                    <AgentPane
+                      plugin={activePlugin}
+                      activeCard={activeCard}
+                      compareCard={compareCard}
+                    />
+                  ) : (
+                    <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-2.5">
+                      <div className="text-sm font-black">{t('workbench.mobileEmptyStudy')}</div>
+                      <button
+                        type="button"
+                        onClick={() => setMobileView('wall')}
+                        className="ink-btn fill-cream min-h-[44px] px-4 py-2 text-xs font-black cursor-pointer touch-manipulation"
+                      >
+                        {t('workbench.mobileGoWall')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            }
+            return (
+              <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
+                <BentoCardWall
                   plugin={activePlugin}
-                  card={activeCard}
+                  activeCardId={activeCard?.id ?? null}
+                  compareCardId={compareCardId}
+                  mobileLayout
+                  onSelectCard={(cardId) => {
+                    void selectCard(cardId);
+                    setMobileView('study');
+                  }}
+                  onCompareCard={(cardId) => {
+                    const target = activePlugin.cards.find((c) => c.id === cardId);
+                    if (target) {
+                      triggerCompareWithAgent(target);
+                      setMobileView('agent');
+                    }
+                  }}
                   onOpenAgentMobile={openMobileAgent}
                 />
-              ) : (
-                <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-2.5">
-                  <div className="text-sm font-black">{t('workbench.mobileEmptyStudy')}</div>
-                  <button
-                    type="button"
-                    onClick={() => setMobileView('wall')}
-                    className="ink-btn fill-cream min-h-[44px] px-4 py-2 text-xs font-black cursor-pointer touch-manipulation"
-                  >
-                    {t('workbench.mobileGoWall')}
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
-          {mobileView === 'agent' && (
-            <div className="ink-box fill-paper flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
-              {activeCard ? (
-                <AgentPane
-                  plugin={activePlugin}
-                  activeCard={activeCard}
-                  compareCard={compareCard}
-                />
-              ) : (
-                <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-2.5">
-                  <div className="text-sm font-black">{t('workbench.mobileEmptyStudy')}</div>
-                  <button
-                    type="button"
-                    onClick={() => setMobileView('wall')}
-                    className="ink-btn fill-cream min-h-[44px] px-4 py-2 text-xs font-black cursor-pointer touch-manipulation"
-                  >
-                    {t('workbench.mobileGoWall')}
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
-          {mobileView === 'wall' && (
-            <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
-              <BentoCardWall
-                plugin={activePlugin}
-                activeCardId={activeCard?.id ?? null}
-                compareCardId={compareCardId}
-                mobileLayout
-                onSelectCard={(cardId) => {
-                  void selectCard(cardId);
-                  setMobileView('study');
-                }}
-                onCompareCard={(cardId) => {
-                  const target = activePlugin.cards.find((c) => c.id === cardId);
-                  if (target) {
-                    triggerCompareWithAgent(target);
-                    setMobileView('agent');
-                  }
-                }}
-                onOpenAgentMobile={openMobileAgent}
-              />
-            </div>
-          )}
-          </div>
-        </div>
+              </div>
+            );
+          }}
+        />
 
         {/* Docked Bottom 3-Tab Navigation Bar (auto-hidden when soft keyboard is open) */}
         {!keyboardOpen && (

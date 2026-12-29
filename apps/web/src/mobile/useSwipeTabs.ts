@@ -37,13 +37,29 @@ interface SwipeGestureState {
 
 const DEFAULT_EDGE_GUARD_PX = 28;
 const DEFAULT_THRESHOLD_PX = 56;
-const DIRECTION_LOCK_DEADZONE_PX = 12;
-const HORIZONTAL_LOCK_RATIO = 1.35;
-const FLICK_VELOCITY_THRESHOLD_PX_PER_MS = 0.35;
-const FLICK_MIN_DISTANCE_PX = 24;
-const EDGE_RUBBER_BAND_FACTOR = 0.18;
-const EDGE_RUBBER_BAND_MAX_PX = 24;
-const ACTIVE_DRAG_MAX_OFFSET_PX = 128;
+const DIRECTION_LOCK_DEADZONE_PX = 10;
+const HORIZONTAL_LOCK_RATIO = 1.25;
+const FLICK_VELOCITY_THRESHOLD_PX_PER_MS = 0.32;
+const FLICK_MIN_DISTANCE_PX = 22;
+const ACTIVE_DRAG_MAX_OFFSET_PX = 160;
+
+/**
+ * iOS UIScrollView-style asymptotic rubber-band curve:
+ * smooth non-linear resistance at edges instead of a hard linear clamp wall.
+ */
+export function computeRubberBandOffset(
+  overPullPx: number,
+  dimensionPx: number,
+  coefficient = 0.55,
+  maxPullCapPx = 76,
+): number {
+  const abs = Math.abs(overPullPx);
+  if (abs <= 0) return 0;
+  const dim = Math.max(dimensionPx, 200);
+  const maxPull = Math.min(maxPullCapPx, dim * 0.22);
+  const damped = (1 - 1 / (1 + (abs * coefficient) / dim)) * maxPull;
+  return Math.sign(overPullPx) * damped;
+}
 
 const NO_SWIPE_SELECTOR = [
   '[data-no-swipe="true"]',
@@ -56,14 +72,16 @@ const NO_SWIPE_SELECTOR = [
   'canvas[data-ink-canvas="true"]',
 ].join(', ');
 
-function resolveTargetElement(target: EventTarget | null): HTMLElement | null {
+export function resolveSwipeTargetElement(
+  target: EventTarget | null,
+): HTMLElement | null {
   if (!target) return null;
   if (target instanceof HTMLElement) return target;
   if (target instanceof Node) return target.parentElement;
   return null;
 }
 
-function isOptedOutTarget(
+export function isOptedOutSwipeTarget(
   target: HTMLElement | null,
   boundary: HTMLElement,
 ): boolean {
@@ -74,7 +92,7 @@ function isOptedOutTarget(
   return false;
 }
 
-function collectHorizontalScrollAncestors(
+export function collectHorizontalScrollAncestors(
   startEl: HTMLElement | null,
   boundary: HTMLElement,
 ): HTMLElement[] {
@@ -95,7 +113,7 @@ function collectHorizontalScrollAncestors(
   return result;
 }
 
-function canAncestorScrollInDirection(
+export function canAncestorScrollInDirection(
   ancestors: HTMLElement[],
   dx: number,
 ): boolean {
@@ -205,8 +223,8 @@ export function useSwipeTabs<T extends string>(
     }
 
     // Rule 2: External opt-out targets
-    const targetEl = resolveTargetElement(e.target);
-    if (isOptedOutTarget(targetEl, e.currentTarget)) {
+    const targetEl = resolveSwipeTargetElement(e.target);
+    if (isOptedOutSwipeTarget(targetEl, e.currentTarget)) {
       gestureRef.current = createIdleGesture();
       return;
     }
@@ -290,15 +308,13 @@ export function useSwipeTabs<T extends string>(
       const isAtLeftEdge = currentIndex <= 0;
       const isAtRightEdge = currentIndex >= cfg.tabs.length - 1;
 
-      // Rule 5: Single-direction edge rubber-band damping
+      // Rule 5: Single-direction asymptotic rubber-band damping
+      const dim = typeof window !== 'undefined' ? window.innerWidth : 390;
       let offset: number;
       if (dx > 0 && isAtLeftEdge) {
-        offset = Math.min(EDGE_RUBBER_BAND_MAX_PX, dx * EDGE_RUBBER_BAND_FACTOR);
+        offset = computeRubberBandOffset(dx, dim);
       } else if (dx < 0 && isAtRightEdge) {
-        offset = -Math.min(
-          EDGE_RUBBER_BAND_MAX_PX,
-          Math.abs(dx) * EDGE_RUBBER_BAND_FACTOR,
-        );
+        offset = -computeRubberBandOffset(Math.abs(dx), dim);
       } else {
         offset = Math.max(
           -ACTIVE_DRAG_MAX_OFFSET_PX,

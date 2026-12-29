@@ -36,9 +36,9 @@ import { getMascotQuote, resolveActiveMascot } from '../../lib/mascots';
 import { useIsDesktopViewport, useIsShortViewport } from '../../lib/viewport';
 import {
   BACK_PRIORITY,
+  SwipeTabPager,
   useBackHandler,
   useMobileKeyboardOpen,
-  useSwipeTabs,
 } from '../../mobile';
 import { useOSStore } from '../../store/useOSStore';
 import { PluginIcon } from '../icons/PluginIcons';
@@ -472,17 +472,6 @@ export function OSHome() {
     () => setMobileTab('libraries'),
   );
 
-  const {
-    containerProps: swipeContainerProps,
-    dragOffsetPx,
-    isSwiping,
-  } = useSwipeTabs({
-    tabs: MOBILE_HOME_TABS,
-    activeTab: mobileTab,
-    onChangeTab: setMobileTab,
-    enabled: !isDesktopViewport,
-  });
-
   useEffect(() => {
     const onScrollTop = () => {
       mobileScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
@@ -630,33 +619,29 @@ export function OSHome() {
   return (
     <div className="h-full min-h-0 w-full min-w-0">
       {!isDesktopViewport ? (
-        /* ==================== MOBILE / NARROW VIEWPORT (< 1024px): SPACIOUS 4-TAB PAGINATION ==================== */
+        /* ==================== MOBILE / NARROW VIEWPORT (< 1024px): SMOOTH 4-TAB VIEWPAGER ==================== */
         <div className="flex flex-col h-full min-h-0 gap-1.5 w-full min-w-0">
-          <div
-            {...swipeContainerProps}
-            className="flex-1 min-h-0 flex flex-col min-w-0 overflow-hidden"
-          >
-            <div
-              style={{
-                transform: dragOffsetPx
-                  ? `translate3d(${dragOffsetPx}px, 0, 0)`
-                  : undefined,
-              }}
-              className={`flex-1 min-h-0 flex flex-col min-w-0 ${
-                !isSwiping ? 'transition-transform duration-150 ease-out' : ''
-              }`}
-            >
-              {mobileTab === 'ai' ? (
-                <div className="flex-1 min-h-0 flex flex-col min-w-0">
-                  <OSHarnessBar mobileFullPage />
-                </div>
-              ) : (
-                <div
-                  ref={mobileScrollRef}
-                  className="flex-1 min-h-0 overflow-y-auto ink-scroll flex flex-col gap-2.5 pb-1 min-w-0"
-                >
-              {mobileTab === 'libraries' && (
-                <>
+          <SwipeTabPager
+            testId="home-mobile-pager"
+            tabs={MOBILE_HOME_TABS}
+            activeTab={mobileTab}
+            onChangeTab={setMobileTab}
+            enabled={!isDesktopViewport}
+            slideClassName="pr-[2px] pb-[2px]"
+            renderTab={(tab) => {
+              if (tab === 'ai') {
+                return (
+                  <div className="flex-1 min-h-0 flex flex-col min-w-0">
+                    <OSHarnessBar mobileFullPage />
+                  </div>
+                );
+              }
+              if (tab === 'libraries') {
+                return (
+                  <div
+                    ref={mobileScrollRef}
+                    className="flex-1 min-h-0 overflow-y-auto ink-scroll flex flex-col gap-2.5 pb-1 min-w-0"
+                  >
                   <div className="ink-box p-3 space-y-3 min-w-0 grow shrink-0 flex flex-col">
                     <div className="flex items-center justify-between gap-2 min-w-0">
                       <div className="flex items-center gap-2 min-w-0">
@@ -804,10 +789,12 @@ export function OSHome() {
                     </button>
                   </div>
                 </div>
-              </>
-            )}
-
-            {mobileTab === 'plans' && (
+                  </div>
+                );
+              }
+              if (tab === 'plans') {
+                return (
+                  <div className="flex-1 min-h-0 overflow-y-auto ink-scroll flex flex-col gap-2.5 pb-1 min-w-0">
               <div className="ink-box p-3 space-y-3 min-w-0 grow shrink-0 flex flex-col">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
@@ -948,9 +935,11 @@ export function OSHome() {
                   )}
                 </div>
               </div>
-            )}
-
-            {mobileTab === 'stickies' && (
+                  </div>
+                );
+              }
+              return (
+                <div className="flex-1 min-h-0 overflow-y-auto ink-scroll flex flex-col gap-2.5 pb-1 min-w-0">
               <div className="ink-box p-3 space-y-3 min-w-0 grow shrink-0 flex flex-col">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
@@ -1005,11 +994,10 @@ export function OSHome() {
                   </div>
                 )}
               </div>
-            )}
-          </div>
-          )}
-            </div>
-          </div>
+                </div>
+              );
+            }}
+          />
 
         {/* Docked Mobile Bottom 4-Tab Bar (auto-hidden when soft keyboard is open) */}
         {!keyboardOpen && (
