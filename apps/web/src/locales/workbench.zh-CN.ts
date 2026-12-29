@@ -915,6 +915,25 @@ export const workbenchZhCN = {
   'wall.refDeleteFailed': '删除参考文件失败：{error}',
   'wall.refQuickUpload': '导入文件',
   'wall.refQuickUrl': '导入网址',
+
+  // Mobile UX & Navigation Overhaul
+  'mobile.nav.backHome': '返回主页',
+  'mobile.font.label': '字号',
+  'mobile.font.compact': '紧凑',
+  'mobile.font.normal': '标准',
+  'mobile.font.large': '大号',
+  'mobile.agent.expandControls': '展开选项',
+  'mobile.agent.collapseControls': '收起选项',
+  'mobile.agent.moreTools': '更多工具',
+  'mobile.agent.dragComposerAria': '上下拖动调整输入框高度，双击重置',
+  'mobile.agent.dragHeaderAria': '上下拖动调整顶部工具栏',
+  'mobile.agent.resetHeight': '恢复默认高度',
+  'mobile.ink.closeDock': '收起画笔栏',
+  'mobile.ink.exitDraw': '退出画笔',
+  'mobile.ink.compactToggle': '切换紧凑画笔栏',
+  'mobile.ink.dockHint': '双指缩放/滚动 · 单指批注',
+  'mobile.sheet.close': '关闭面板',
+  'mobile.sheet.resizeAria': '上下拖动调整面板高度，向下滑关闭',
 } as const;
 
 export type WorkbenchMessages = {

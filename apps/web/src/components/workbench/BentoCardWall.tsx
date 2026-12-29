@@ -45,6 +45,11 @@ import {
   pickDesktopFolder,
   revealDesktopPath,
 } from '../../lib/desktop';
+import {
+  BACK_PRIORITY,
+  MobileBottomSheet,
+  useBackHandler,
+} from '../../mobile';
 import { useOSStore } from '../../store/useOSStore';
 import { PluginIcon } from '../icons/PluginIcons';
 import {
@@ -646,6 +651,23 @@ export function BentoCardWall({
 
   const canMountLocalDir = runtimeCapabilities.canMountLocalDir;
   const trashedCards = trashedCardsByPlugin[plugin.id] ?? [];
+
+  // Unified hardware/gesture back handlers for modals & inline popovers inside BentoCardWall
+  useBackHandler(BACK_PRIORITY.MODAL, createOpen, () => setCreateOpen(false));
+  useBackHandler(BACK_PRIORITY.POPOVER, importMenuOpen, () =>
+    setImportMenuOpen(false),
+  );
+  useBackHandler(BACK_PRIORITY.MODAL, !mobileLayout && trashOpen, () =>
+    setTrashOpen(false),
+  );
+  useBackHandler(BACK_PRIORITY.POPOVER, !mobileLayout && urlPopoverOpen, () =>
+    setUrlPopoverOpen(false),
+  );
+  useBackHandler(
+    BACK_PRIORITY.POPOVER,
+    !mobileLayout && linkPopoverOpen && canMountLocalDir,
+    () => setLinkPopoverOpen(false),
+  );
 
   useEffect(() => {
     return () => {
@@ -1334,8 +1356,8 @@ export function BentoCardWall({
         )}
       </div>
 
-      {/* Inline URL / GitHub Popover */}
-      {urlPopoverOpen && (
+      {/* Inline URL / GitHub Popover (Desktop inline; Mobile bottom sheet) */}
+      {!mobileLayout && urlPopoverOpen && (
         <form
           onSubmit={(e) => void handleImportUrlReference(e)}
           className="ink-box fill-lilac p-2.5 flex flex-col gap-2 shrink-0"
@@ -1408,8 +1430,77 @@ export function BentoCardWall({
         </form>
       )}
 
-      {/* Inline Browser-Mode Local Path Popover */}
-      {linkPopoverOpen && canMountLocalDir && (
+      {mobileLayout && (
+        <MobileBottomSheet
+          open={urlPopoverOpen}
+          onClose={() => setUrlPopoverOpen(false)}
+          testId="wall-url-import-sheet"
+          initialSnap="half"
+          title={
+            <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+              <Globe className="w-4 h-4 shrink-0" />
+              <span className="truncate">{t('wall.urlPopoverTitle')}</span>
+            </span>
+          }
+        >
+          <form
+            onSubmit={(e) => void handleImportUrlReference(e)}
+            className="flex flex-col gap-3"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'auto', label: t('wall.urlKindAuto') },
+                  { id: 'webpage', label: t('wall.urlKindWebpage') },
+                  { id: 'llms-txt', label: 'llms.txt' },
+                  { id: 'github', label: 'GitHub' },
+                ] as Array<{
+                  id: 'auto' | 'webpage' | 'llms-txt' | 'github';
+                  label: string;
+                }>
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setUrlKind(opt.id)}
+                  className={`min-h-[36px] px-2.5 py-1 rounded-lg border-[1.5px] border-current text-xs font-black cursor-pointer touch-manipulation ${
+                    urlKind === opt.id ? 'fill-cream' : 'fill-paper opacity-75'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <input
+              type="url"
+              required
+              autoFocus
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              placeholder={t('wall.urlPlaceholder')}
+              className="w-full min-w-0 rounded-xl border-2 border-current fill-paper px-3 py-2.5 text-sm font-mono font-bold focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={importingUrl || !urlInput.trim()}
+              className="ink-btn fill-mint min-h-[44px] px-4 py-2 text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
+            >
+              {importingUrl ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  {t('wall.fetching')}
+                </>
+              ) : (
+                t('wall.fetchImport')
+              )}
+            </button>
+          </form>
+        </MobileBottomSheet>
+      )}
+
+      {/* Inline Browser-Mode Local Path Popover (Desktop inline; Mobile bottom sheet) */}
+      {!mobileLayout && linkPopoverOpen && canMountLocalDir && (
         <form
           onSubmit={(e) => void handleLinkLocalReferenceSubmit(e)}
           className="ink-box fill-cream p-2.5 flex flex-col gap-2 shrink-0"
@@ -1454,8 +1545,48 @@ export function BentoCardWall({
         </form>
       )}
 
-      {/* Apple-Style Trash Bin Recovery Drawer */}
-      {trashOpen && (
+      {mobileLayout && canMountLocalDir && (
+        <MobileBottomSheet
+          open={linkPopoverOpen}
+          onClose={() => setLinkPopoverOpen(false)}
+          testId="wall-link-local-sheet"
+          initialSnap="half"
+          title={
+            <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+              <HardDrive className="w-4 h-4 shrink-0" />
+              <span className="truncate">{t('wall.linkPopoverTitle')}</span>
+            </span>
+          }
+        >
+          <form
+            onSubmit={(e) => void handleLinkLocalReferenceSubmit(e)}
+            className="flex flex-col gap-3"
+          >
+            <input
+              type="text"
+              required
+              autoFocus
+              value={localPathInput}
+              onChange={(e) => setLocalPathInput(e.target.value)}
+              placeholder={t('wall.linkPlaceholder')}
+              className="w-full min-w-0 rounded-xl border-2 border-current fill-paper px-3 py-2.5 text-sm font-mono font-bold focus:outline-none"
+            />
+            <div className="text-xs font-bold opacity-80 leading-snug">
+              {t('wall.linkNotice')}
+            </div>
+            <button
+              type="submit"
+              disabled={linkingLocal || !localPathInput.trim()}
+              className="ink-btn fill-mint min-h-[44px] px-4 py-2 text-xs font-black cursor-pointer touch-manipulation"
+            >
+              {linkingLocal ? t('wall.linking') : t('wall.linkNow')}
+            </button>
+          </form>
+        </MobileBottomSheet>
+      )}
+
+      {/* Apple-Style Trash Bin Recovery Drawer (Desktop inline; Mobile draggable bottom sheet) */}
+      {!mobileLayout && trashOpen && (
         <div
           data-testid="wall-trash-drawer"
           className="ink-box fill-paper p-2.5 flex flex-col gap-2 shrink-0 max-h-[260px] overflow-hidden"
@@ -1567,15 +1698,122 @@ export function BentoCardWall({
         </div>
       )}
 
-      {/* Modular Unified Reference Library Panel (Collapsed by Default, Zero Duplicate Lists) */}
+      {mobileLayout && (
+        <MobileBottomSheet
+          open={trashOpen}
+          onClose={() => setTrashOpen(false)}
+          testId="wall-trash-drawer"
+          initialSnap="half"
+          title={
+            <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+              <Trash2 className="w-4 h-4 shrink-0" />
+              <span className="truncate">
+                {t('wall.trash.drawerTitle', { count: trashedCards.length })}
+              </span>
+            </span>
+          }
+          headerExtra={
+            trashedCards.length > 0 ? (
+              <button
+                type="button"
+                data-testid="wall-trash-empty-btn"
+                onClick={() => {
+                  if (confirmEmptyTrash) {
+                    setConfirmEmptyTrash(false);
+                    void emptyTrash(plugin.id);
+                  } else {
+                    setConfirmEmptyTrash(true);
+                  }
+                }}
+                className={`min-h-[36px] px-2.5 py-1 rounded-lg border border-current text-[11px] font-black cursor-pointer touch-manipulation ${
+                  confirmEmptyTrash
+                    ? 'bg-[#C82829] text-white border-[#1E1D1B]'
+                    : 'fill-coral hover:brightness-95'
+                }`}
+              >
+                {confirmEmptyTrash
+                  ? t('wall.trash.emptyAllConfirmBtn')
+                  : t('wall.trash.emptyAllBtn')}
+              </button>
+            ) : undefined
+          }
+        >
+          <div className="space-y-2">
+            {trashedCards.length === 0 ? (
+              <div className="py-8 px-2 text-center text-xs font-bold opacity-70">
+                {t('wall.trash.empty')}
+              </div>
+            ) : (
+              trashedCards.map((card) => {
+                const isConfirmPurge = confirmPurgeId === card.id;
+                return (
+                  <div
+                    key={card.id}
+                    className="rounded-xl border-[1.5px] border-current/65 bg-[var(--bg-muted)] px-3 py-2 flex items-start justify-between gap-2 min-w-0"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-black truncate">{card.title}</div>
+                      {card.summary && (
+                        <p className="m-0 text-[11px] font-semibold opacity-75 truncate">
+                          {card.summary}
+                        </p>
+                      )}
+                      <div className="text-[10px] font-bold opacity-65 mt-0.5">
+                        {formatDeletedRelativeTime(card.deletedAt, t)}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmPurgeId(null);
+                          void restoreCard(plugin.id, card.id);
+                        }}
+                        className="min-h-[36px] px-2.5 py-1 rounded-lg border border-current fill-mint hover:brightness-95 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer touch-manipulation"
+                      >
+                        <RotateCcw className="w-3 h-3 shrink-0" />
+                        {t('wall.trash.restoreBtn')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isConfirmPurge) {
+                            setConfirmPurgeId(null);
+                            void permanentlyDeleteCard(plugin.id, card.id);
+                          } else {
+                            setConfirmPurgeId(card.id);
+                          }
+                        }}
+                        className={`min-h-[36px] px-2.5 py-1 rounded-lg border border-current text-[11px] font-black cursor-pointer touch-manipulation ${
+                          isConfirmPurge
+                            ? 'bg-[#C82829] text-white border-[#1E1D1B]'
+                            : 'fill-paper hover:bg-[var(--fill-coral)]'
+                        }`}
+                      >
+                        {isConfirmPurge
+                          ? t('wall.trash.purgeConfirmBtn')
+                          : t('wall.trash.purgeBtn')}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </MobileBottomSheet>
+      )}
+
+      {/* Modular Unified Reference Library Panel (Desktop inline expand; Mobile summary bar + draggable bottom sheet) */}
       <ReferenceLibraryPanel
         references={references}
         linkedRefs={linkedRefs}
         desktopMode={desktopMode}
         canMountLocalDir={canMountLocalDir}
         refNotice={refNotice}
-        expanded={refPanelExpanded}
-        onToggleExpanded={() => setRefPanelExpanded((v) => !v)}
+        expanded={mobileLayout ? false : refPanelExpanded}
+        onToggleExpanded={() =>
+          setRefPanelExpanded((v) => (mobileLayout ? true : !v))
+        }
         togglingRefName={togglingRefName}
         deletingRefName={deletingRefName}
         unlinkingId={unlinkingId}
@@ -1596,6 +1834,63 @@ export function BentoCardWall({
           setImportMenuOpen(false);
         }}
       />
+
+      {mobileLayout && (
+        <MobileBottomSheet
+          open={refPanelExpanded}
+          onClose={() => setRefPanelExpanded(false)}
+          testId="wall-refs-sheet"
+          initialSnap="tall"
+          title={
+            <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+              <Paperclip className="w-4 h-4 shrink-0" />
+              <span className="truncate">{t('wall.refLibTitle')}</span>
+            </span>
+          }
+        >
+          <ReferenceLibraryPanel
+            references={references}
+            linkedRefs={linkedRefs}
+            desktopMode={desktopMode}
+            canMountLocalDir={canMountLocalDir}
+            refNotice={refNotice}
+            expanded={true}
+            onToggleExpanded={() => setRefPanelExpanded(false)}
+            togglingRefName={togglingRefName}
+            deletingRefName={deletingRefName}
+            unlinkingId={unlinkingId}
+            reindexing={reindexing}
+            streamingActive={streamingCardId !== null}
+            onToggleSource={(ref) => void handleToggleSourceEnabled(ref)}
+            onDeleteSource={(ref) => void handleDeleteReference(ref)}
+            onUnlink={(link) => void handleUnlinkReference(link)}
+            onRevealPath={(localPath) => void revealDesktopPath(localPath)}
+            onReindex={() => void handleReindexLibrary()}
+            onOpenExtract={() => {
+              setRefPanelExpanded(false);
+              openCreatorModal('ai-extract');
+            }}
+            onAskAgentDigest={() => {
+              setRefPanelExpanded(false);
+              handleAskAgentToDigestRefs();
+            }}
+            onOpenVideoCompanion={(ref) => {
+              setRefPanelExpanded(false);
+              void handleOpenVideoCompanion(ref);
+            }}
+            onOpenPdfReader={(ref) => {
+              setRefPanelExpanded(false);
+              void handleOpenPdfReader(ref);
+            }}
+            onTriggerUpload={() => refFileInputRef.current?.click()}
+            onOpenUrlImport={() => {
+              setRefPanelExpanded(false);
+              setUrlPopoverOpen(true);
+              setImportMenuOpen(false);
+            }}
+          />
+        </MobileBottomSheet>
+      )}
 
       {/* Spacious Centered Card Creator Modal (Zero Column Cramping) */}
       <CardCreatorModal

@@ -937,6 +937,16 @@ export const osZhCN = {
   'fun.petAi.miniChatSendAria': '发送消息给桌宠',
   'fun.petAi.miniChatClear': '清空',
   'fun.petAi.miniChatError': '桌宠暂时走神了，请检查 AI 接口配置后再试',
+
+  // Mobile UX & Navigation Overhaul
+  'mobile.back.exitPrompt': '再按一次退出圈圈划划',
+  'mobile.nav.backHome': '返回主页',
+  'mobile.font.label': '字号',
+  'mobile.font.compact': '紧凑',
+  'mobile.font.normal': '标准',
+  'mobile.font.large': '大号',
+  'mobile.sheet.close': '关闭面板',
+  'mobile.sheet.resizeAria': '上下拖动调整面板高度，向下滑关闭',
 } as const;
 
 export type OsMessages = { [K in keyof typeof osZhCN]: string };

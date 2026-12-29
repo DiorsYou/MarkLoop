@@ -29,17 +29,24 @@ import type {
 import {
   floatDesktopSticky,
   getFloatStickyLabel,
+  isDesktopApp,
 } from '../../lib/desktop';
 import { useOsI18n } from '../../lib/i18n';
 import { getMascotQuote, resolveActiveMascot } from '../../lib/mascots';
 import { useIsDesktopViewport, useIsShortViewport } from '../../lib/viewport';
+import {
+  BACK_PRIORITY,
+  useBackHandler,
+  useMobileKeyboardOpen,
+  useSwipeTabs,
+} from '../../mobile';
 import { useOSStore } from '../../store/useOSStore';
 import { PluginIcon } from '../icons/PluginIcons';
 import { OSHarnessBar } from './OSHarnessBar';
 
 const STICKY_ACCENTS: AccentToken[] = ['cream', 'mint', 'sky', 'coral', 'lilac'];
 
-type MobileHomeTab = 'libraries' | 'ai' | 'plans' | 'stickies';
+const MOBILE_HOME_TABS = ['libraries', 'ai', 'plans', 'stickies'] as const;
 
 function accentFillClass(accent: AccentToken): string {
   switch (accent) {
@@ -445,15 +452,46 @@ export function OSHome() {
   const setForgeOpen = useOSStore((s) => s.setForgeOpen);
   const setSettingsOpen = useOSStore((s) => s.setSettingsOpen);
   const setXrayOpen = useOSStore((s) => s.setXrayOpen);
+  const mobileTab = useOSStore((s) => s.mobileHomeTab);
+  const setMobileTab = useOSStore((s) => s.setMobileHomeTab);
 
   const isDesktopViewport = useIsDesktopViewport(1024);
   const isShortViewport = useIsShortViewport(720);
+  const { keyboardOpen } = useMobileKeyboardOpen();
+
+  const mobileScrollRef = useRef<HTMLDivElement | null>(null);
 
   const [planText, setPlanText] = useState('');
   const [planPluginId, setPlanPluginId] = useState('');
   const [planMinutes, setPlanMinutes] = useState(10);
   const [loadingDemo, setLoadingDemo] = useState(false);
-  const [mobileTab, setMobileTab] = useState<MobileHomeTab>('libraries');
+
+  useBackHandler(
+    BACK_PRIORITY.HOME_TAB,
+    !isDesktopViewport && mobileTab !== 'libraries',
+    () => setMobileTab('libraries'),
+  );
+
+  const {
+    containerProps: swipeContainerProps,
+    dragOffsetPx,
+    isSwiping,
+  } = useSwipeTabs({
+    tabs: MOBILE_HOME_TABS,
+    activeTab: mobileTab,
+    onChangeTab: setMobileTab,
+    enabled: !isDesktopViewport,
+  });
+
+  useEffect(() => {
+    const onScrollTop = () => {
+      mobileScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+    window.addEventListener('markloop:home-scroll-top', onScrollTop);
+    return () => {
+      window.removeEventListener('markloop:home-scroll-top', onScrollTop);
+    };
+  }, []);
 
   const isStandalone = runtimeMode === 'standalone';
   const hasLinkedPeer = Boolean(peerSyncConfig.serverUrl.trim());
@@ -593,13 +631,30 @@ export function OSHome() {
     <div className="h-full min-h-0 w-full min-w-0">
       {!isDesktopViewport ? (
         /* ==================== MOBILE / NARROW VIEWPORT (< 1024px): SPACIOUS 4-TAB PAGINATION ==================== */
-        <div className="flex flex-col h-full min-h-0 gap-2 w-full min-w-0">
-          {mobileTab === 'ai' ? (
-            <div className="flex-1 min-h-0 flex flex-col min-w-0">
-              <OSHarnessBar mobileFullPage />
-            </div>
-          ) : (
-            <div className="flex-1 min-h-0 overflow-y-auto ink-scroll flex flex-col gap-2.5 pb-1 min-w-0">
+        <div className="flex flex-col h-full min-h-0 gap-1.5 w-full min-w-0">
+          <div
+            {...swipeContainerProps}
+            className="flex-1 min-h-0 flex flex-col min-w-0 overflow-hidden"
+          >
+            <div
+              style={{
+                transform: dragOffsetPx
+                  ? `translate3d(${dragOffsetPx}px, 0, 0)`
+                  : undefined,
+              }}
+              className={`flex-1 min-h-0 flex flex-col min-w-0 ${
+                !isSwiping ? 'transition-transform duration-150 ease-out' : ''
+              }`}
+            >
+              {mobileTab === 'ai' ? (
+                <div className="flex-1 min-h-0 flex flex-col min-w-0">
+                  <OSHarnessBar mobileFullPage />
+                </div>
+              ) : (
+                <div
+                  ref={mobileScrollRef}
+                  className="flex-1 min-h-0 overflow-y-auto ink-scroll flex flex-col gap-2.5 pb-1 min-w-0"
+                >
               {mobileTab === 'libraries' && (
                 <>
                   <div className="ink-box p-3 space-y-3 min-w-0 grow shrink-0 flex flex-col">
@@ -952,9 +1007,12 @@ export function OSHome() {
               </div>
             )}
           </div>
-        )}
+          )}
+            </div>
+          </div>
 
-        {/* Docked Mobile Bottom 4-Tab Bar */}
+        {/* Docked Mobile Bottom 4-Tab Bar (auto-hidden when soft keyboard is open) */}
+        {!keyboardOpen && (
         <nav
           aria-label={t('home.mobileNavAria')}
           className="shrink-0 ink-box p-1 grid grid-cols-4 gap-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] min-w-0"
@@ -1024,6 +1082,7 @@ export function OSHome() {
             )}
           </button>
         </nav>
+        )}
       </div>
 
       ) : (
@@ -1433,7 +1492,7 @@ export function OSHome() {
           {/* Compact Engine & Harness Status Footer Strip */}
           <div
             className={`ink-box px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0 fill-paper ${
-              mascotEnabled ? 'pr-14' : ''
+              isDesktopApp() && mascotEnabled ? 'pr-14' : ''
             }`}
           >
             <div className="flex items-center gap-2 min-w-0">

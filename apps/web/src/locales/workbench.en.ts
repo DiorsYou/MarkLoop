@@ -989,4 +989,24 @@ The final piece is the Permission Gate: before an Agent modifies your workspace 
   'wall.refDeleteFailed': 'Failed to delete reference: {error}',
   'wall.refQuickUpload': 'Import File',
   'wall.refQuickUrl': 'Import URL',
+
+  // Mobile UX & Navigation Overhaul
+  'mobile.nav.backHome': 'Back to home',
+  'mobile.font.label': 'Font Size',
+  'mobile.font.compact': 'Compact',
+  'mobile.font.normal': 'Normal',
+  'mobile.font.large': 'Large',
+  'mobile.agent.expandControls': 'Expand controls',
+  'mobile.agent.collapseControls': 'Collapse controls',
+  'mobile.agent.moreTools': 'More tools',
+  'mobile.agent.dragComposerAria':
+    'Drag vertically to resize composer height, double-tap to reset',
+  'mobile.agent.dragHeaderAria': 'Drag vertically to resize top controls',
+  'mobile.agent.resetHeight': 'Reset height',
+  'mobile.ink.closeDock': 'Close ink dock',
+  'mobile.ink.exitDraw': 'Exit drawing',
+  'mobile.ink.compactToggle': 'Toggle compact ink bar',
+  'mobile.ink.dockHint': 'Two fingers to scroll · One finger to draw',
+  'mobile.sheet.close': 'Close sheet',
+  'mobile.sheet.resizeAria': 'Drag to resize sheet height, swipe down to close',
 };

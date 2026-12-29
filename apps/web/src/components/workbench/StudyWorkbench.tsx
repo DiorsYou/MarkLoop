@@ -29,8 +29,13 @@ import {
 } from 'lucide-react';
 import { getPluginChatScopeId, useOSStore } from '../../store/useOSStore';
 import { useIsDesktopViewport } from '../../lib/viewport';
+import {
+  BACK_PRIORITY,
+  useBackHandler,
+  useMobileKeyboardOpen,
+  useSwipeTabs,
+} from '../../mobile';
 import { SketchMarkdown } from '../common/SketchMarkdown';
-import { PluginIcon } from '../icons/PluginIcons';
 import { AgentPane } from './AgentPane';
 import {
   getFootprint,
@@ -50,6 +55,8 @@ const cardGridCollisionDetection: CollisionDetection = (args) => {
 };
 
 const SPLITS_STORAGE_KEY = 'learningos:workbench-splits-v1';
+
+const MOBILE_WORKBENCH_TABS = ['study', 'agent', 'wall'] as const;
 
 let lastConsumedBentoSeq = 0;
 
@@ -231,6 +238,24 @@ function StudyWorkbenchImpl() {
   const [draggingCard, setDraggingCard] = useState<KnowledgeCard | null>(null);
   const [mobileView, setMobileView] = useState<'study' | 'agent' | 'wall'>('study');
   const isDesktopViewport = useIsDesktopViewport(1024);
+  const { keyboardOpen } = useMobileKeyboardOpen();
+
+  useBackHandler(
+    BACK_PRIORITY.SUBMODE,
+    !isDesktopViewport && Boolean(compareCardId),
+    () => setCompareCard(null),
+  );
+
+  const {
+    containerProps: swipeContainerProps,
+    dragOffsetPx,
+    isSwiping,
+  } = useSwipeTabs({
+    tabs: MOBILE_WORKBENCH_TABS,
+    activeTab: mobileView,
+    onChangeTab: setMobileView,
+    enabled: !isDesktopViewport,
+  });
 
   const openMobileAgent = useCallback(() => {
     setMobileView('agent');
@@ -840,41 +865,22 @@ function StudyWorkbenchImpl() {
       /* ================================================================
          MOBILE / PORTRAIT TABLET (< 1024px) — Clean 3-Tab Bottom-Bar Paginated Layout
          ================================================================ */
-      <div className="flex flex-col flex-1 min-h-0 min-w-0 max-w-full overflow-hidden gap-2">
-        {/* Compact Top Sub-Bar (Back + Plugin + Optional Active Compare Badge) */}
-        <div className="ink-box fill-paper px-2 py-1.5 flex items-center justify-between gap-2 shrink-0 min-w-0 max-w-full overflow-hidden">
-          <div className="flex items-center gap-1.5 min-w-0 flex-1">
-            <button
-              type="button"
-              onClick={goHome}
-              aria-label={t('workbench.backDesktopAria')}
-              className="ink-btn fill-paper min-h-[40px] min-w-[40px] inline-flex items-center justify-center shrink-0 cursor-pointer touch-manipulation"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </button>
-            <PluginIcon kind={activePlugin.icon} className="w-6 h-6 shrink-0" />
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-black truncate">
-                {activePlugin.name}
-              </div>
-              {activeCard && (
-                <div className="text-[10.5px] font-bold opacity-70 truncate">
-                  {activeCard.title}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {compareCard && (
-            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-current fill-lilac text-[10px] font-black max-w-[125px] shrink-0">
-              <Link2 className="w-3 h-3 shrink-0" />
-              <span className="truncate">{compareCard.title}</span>
-            </span>
-          )}
-        </div>
-
-        {/* Full-Height Active Tab Content (Zero Floating Pill Obstruction) */}
-        <div className="flex-1 min-h-0 min-w-0 max-w-full flex flex-col overflow-hidden">
+      <div className="flex flex-col flex-1 min-h-0 min-w-0 max-w-full overflow-hidden gap-1.5">
+        {/* Full-Height Active Tab Content (Single-Layer Context AppBar rendered in App.tsx) */}
+        <div
+          {...swipeContainerProps}
+          className="flex-1 min-h-0 min-w-0 max-w-full flex flex-col overflow-hidden"
+        >
+          <div
+            style={{
+              transform: dragOffsetPx
+                ? `translate3d(${dragOffsetPx}px, 0, 0)`
+                : undefined,
+            }}
+            className={`flex-1 min-h-0 min-w-0 max-w-full flex flex-col overflow-hidden ${
+              !isSwiping ? 'transition-transform duration-150 ease-out' : ''
+            }`}
+          >
           {mobileView === 'study' && (
             <div className="ink-box fill-paper flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
               {activeCard ? (
@@ -943,9 +949,11 @@ function StudyWorkbenchImpl() {
               />
             </div>
           )}
+          </div>
         </div>
 
-        {/* Docked Bottom 3-Tab Navigation Bar (48px Touch Targets + Safe Area Inset) */}
+        {/* Docked Bottom 3-Tab Navigation Bar (auto-hidden when soft keyboard is open) */}
+        {!keyboardOpen && (
         <nav
           aria-label={activePlugin.name}
           className="shrink-0 pb-[env(safe-area-inset-bottom)] min-w-0 max-w-full"
@@ -1010,6 +1018,7 @@ function StudyWorkbenchImpl() {
             </button>
           </div>
         </nav>
+        )}
       </div>
       )}
 
@@ -1018,7 +1027,7 @@ function StudyWorkbenchImpl() {
         <div
           role="status"
           data-testid="trash-undo-toast"
-          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[70] ink-box fill-cream px-3 py-1.5 flex items-center gap-2 shadow-[3px_3px_0_var(--shadow-ink)] max-w-[calc(100vw-24px)]"
+          className="fixed bottom-20 lg:bottom-4 left-1/2 -translate-x-1/2 z-[70] ink-box fill-cream px-3 py-1.5 flex items-center gap-2 shadow-[3px_3px_0_var(--shadow-ink)] max-w-[calc(100vw-24px)]"
         >
           <Trash2 className="w-3.5 h-3.5 shrink-0" />
           <span className="text-xs font-black truncate max-w-[240px]">

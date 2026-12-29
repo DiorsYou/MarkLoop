@@ -12,6 +12,12 @@ import {
   Clock,
   StickyNote,
 } from 'lucide-react';
+import { useIsDesktopViewport } from '../../lib/viewport';
+import {
+  DragResizeHandle,
+  useMobilePrefs,
+  type MobileFontScale,
+} from '../../mobile';
 import { useOSStore } from '../../store/useOSStore';
 import { CardRevisionPopover } from './CardRevisionPopover';
 import { getCardRenderer, getCardRendererMeta } from './renderers';
@@ -99,23 +105,43 @@ function areKnowledgePropsEqual(
 }
 
 const HEADER_PREF_STORAGE_KEY = 'markloop:knowledge-header-v1';
+const HEADER_COLLAPSED_HEIGHT_PX = 40;
 const HEADER_MIN_PX = 56;
 const HEADER_MAX_PX = 340;
 const HEADER_COLLAPSE_SNAP_PX = 68;
 const HEADER_EXPAND_SNAP_PX = 80;
+const MOBILE_HEADER_SNAP_POINTS = [40, 140, 220, 320];
+
+const MOBILE_FONT_CYCLE: readonly MobileFontScale[] = [
+  'compact',
+  'normal',
+  'large',
+];
+
+const MOBILE_FONT_PILL_LABEL: Record<MobileFontScale, string> = {
+  compact: 'A-',
+  normal: 'A',
+  large: 'A+',
+};
+
+const MOBILE_FONT_LABEL_KEY: Record<MobileFontScale, WorkbenchMessageKey> = {
+  compact: 'mobile.font.compact',
+  normal: 'mobile.font.normal',
+  large: 'mobile.font.large',
+};
 
 interface KnowledgeHeaderPref {
   collapsed: boolean;
   customHeightPx: number | null;
 }
 
-function loadHeaderPref(): KnowledgeHeaderPref {
+function readSavedHeaderPref(): KnowledgeHeaderPref | null {
   if (typeof window === 'undefined') {
-    return { collapsed: false, customHeightPx: null };
+    return null;
   }
   try {
     const raw = window.localStorage.getItem(HEADER_PREF_STORAGE_KEY);
-    if (!raw) return { collapsed: false, customHeightPx: null };
+    if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<KnowledgeHeaderPref>;
     const collapsed = Boolean(parsed.collapsed);
     const customHeightPx =
@@ -128,8 +154,17 @@ function loadHeaderPref(): KnowledgeHeaderPref {
         : null;
     return { collapsed, customHeightPx };
   } catch {
-    return { collapsed: false, customHeightPx: null };
+    return null;
   }
+}
+
+function loadHeaderPref(defaultCollapsed = false): KnowledgeHeaderPref {
+  return (
+    readSavedHeaderPref() ?? {
+      collapsed: defaultCollapsed,
+      customHeightPx: null,
+    }
+  );
 }
 
 function saveHeaderPref(pref: KnowledgeHeaderPref): void {
@@ -148,13 +183,17 @@ function KnowledgeSurfaceImpl({
   onOpenAgentMobile,
 }: KnowledgeSurfaceProps) {
   const { locale, t } = useWorkbenchI18n();
+  const isDesktopViewport = useIsDesktopViewport();
+  const { fontScale, setFontScale } = useMobilePrefs();
   const [selectedText, setSelectedText] = useState('');
   const [stickySaved, setStickySaved] = useState(false);
   const [lastRated, setLastRated] = useState<1 | 2 | 3 | 4 | null>(null);
   const [reviewing, setReviewing] = useState(false);
+  const hasUserHeaderPrefRef = useRef<boolean>(readSavedHeaderPref() !== null);
   const [headerPref, setHeaderPref] = useState<KnowledgeHeaderPref>(() =>
-    loadHeaderPref()
+    loadHeaderPref(!isDesktopViewport)
   );
+  const [measuredHeaderHeight, setMeasuredHeaderHeight] = useState<number>(168);
   const [isResizingHeader, setIsResizingHeader] = useState(false);
   const headerRef = useRef<HTMLDivElement | null>(null);
   const dragStateRef = useRef<{
@@ -169,9 +208,38 @@ function KnowledgeSurfaceImpl({
   const reviewCard = useOSStore((s) => s.reviewCard);
   const addSticky = useOSStore((s) => s.addSticky);
 
+  // If user has never customized header collapse state, keep default synced with viewport breakpoint
   useEffect(() => {
-    saveHeaderPref(headerPref);
-  }, [headerPref]);
+    if (hasUserHeaderPrefRef.current) return;
+    const defaultCollapsed = !isDesktopViewport;
+    setHeaderPref((prev) =>
+      prev.collapsed === defaultCollapsed && prev.customHeightPx === null
+        ? prev
+        : { collapsed: defaultCollapsed, customHeightPx: null }
+    );
+  }, [isDesktopViewport]);
+
+  // Keep measured header height fresh for smooth mobile drag start from auto-height
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const h = Math.round(el.getBoundingClientRect().height);
+    if (h > 0) {
+      setMeasuredHeaderHeight(h);
+    }
+  }, [card.id, headerPref.collapsed, headerPref.customHeightPx, isDesktopViewport]);
+
+  const commitHeaderPref = (next: KnowledgeHeaderPref) => {
+    hasUserHeaderPrefRef.current = true;
+    setHeaderPref(next);
+    saveHeaderPref(next);
+  };
+
+  const cycleMobileFontScale = () => {
+    const idx = MOBILE_FONT_CYCLE.indexOf(fontScale);
+    const next = MOBILE_FONT_CYCLE[(idx + 1) % MOBILE_FONT_CYCLE.length];
+    setFontScale(next);
+  };
 
   useEffect(() => {
     setSelectedText('');
@@ -191,10 +259,38 @@ function KnowledgeSurfaceImpl({
   const CardRenderer = getCardRenderer(card.renderKind);
 
   const toggleHeaderCollapsed = () => {
-    setHeaderPref((prev) => ({
-      collapsed: !prev.collapsed,
+    const next: KnowledgeHeaderPref = {
+      collapsed: !headerPref.collapsed,
       customHeightPx: null,
-    }));
+    };
+    commitHeaderPref(next);
+  };
+
+  const applyMobileHeaderHeight = (nextHeight: number, persist: boolean) => {
+    let next: KnowledgeHeaderPref;
+    if (headerPref.collapsed) {
+      if (nextHeight >= HEADER_EXPAND_SNAP_PX) {
+        const clamped = Math.round(
+          Math.min(HEADER_MAX_PX, Math.max(HEADER_EXPAND_SNAP_PX, nextHeight))
+        );
+        next = { collapsed: false, customHeightPx: clamped };
+      } else {
+        next = { collapsed: true, customHeightPx: null };
+      }
+    } else if (nextHeight < HEADER_COLLAPSE_SNAP_PX) {
+      next = { collapsed: true, customHeightPx: null };
+    } else {
+      const clamped = Math.round(
+        Math.min(HEADER_MAX_PX, Math.max(HEADER_MIN_PX, nextHeight))
+      );
+      next = { collapsed: false, customHeightPx: clamped };
+    }
+    if (persist) {
+      commitHeaderPref(next);
+    } else {
+      hasUserHeaderPrefRef.current = true;
+      setHeaderPref(next);
+    }
   };
 
   const handleSplitterPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -226,20 +322,20 @@ function KnowledgeSurfaceImpl({
         const clamped = Math.round(
           Math.min(HEADER_MAX_PX, Math.max(HEADER_EXPAND_SNAP_PX, rawHeight))
         );
-        setHeaderPref({ collapsed: false, customHeightPx: clamped });
+        commitHeaderPref({ collapsed: false, customHeightPx: clamped });
       } else {
-        setHeaderPref({ collapsed: true, customHeightPx: null });
+        commitHeaderPref({ collapsed: true, customHeightPx: null });
       }
       return;
     }
 
     if (rawHeight < HEADER_COLLAPSE_SNAP_PX) {
-      setHeaderPref({ collapsed: true, customHeightPx: null });
+      commitHeaderPref({ collapsed: true, customHeightPx: null });
     } else {
       const clamped = Math.round(
         Math.min(HEADER_MAX_PX, Math.max(HEADER_MIN_PX, rawHeight))
       );
-      setHeaderPref({ collapsed: false, customHeightPx: clamped });
+      commitHeaderPref({ collapsed: false, customHeightPx: clamped });
     }
   };
 
@@ -311,6 +407,21 @@ function KnowledgeSurfaceImpl({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {!isDesktopViewport && (
+              <button
+                type="button"
+                data-testid="mobile-font-scale-btn"
+                data-font-scale={fontScale}
+                onClick={cycleMobileFontScale}
+                title={`${t('mobile.font.label')}: ${t(MOBILE_FONT_LABEL_KEY[fontScale])}`}
+                aria-label={`${t('mobile.font.label')}: ${t(MOBILE_FONT_LABEL_KEY[fontScale])}`}
+                className={`ink-btn px-2 py-0.5 min-h-[28px] min-w-[32px] text-[11px] font-black inline-flex items-center justify-center cursor-pointer shrink-0 ${
+                  fontScale === 'normal' ? 'fill-paper' : 'fill-sky'
+                }`}
+              >
+                {MOBILE_FONT_PILL_LABEL[fontScale]}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void handlePinSticky()}
@@ -356,7 +467,9 @@ function KnowledgeSurfaceImpl({
               ? { height: `${headerPref.customHeightPx}px` }
               : undefined
           }
-          className="px-3 pt-2.5 pb-2 shrink-0 min-w-0 space-y-2 max-h-[38%] overflow-y-auto overflow-x-hidden ink-scroll"
+          className={`px-3 pt-2.5 pb-2 shrink-0 min-w-0 space-y-2 ${
+            headerPref.customHeightPx !== null ? 'max-h-[65%]' : 'max-h-[38%]'
+          } overflow-y-auto overflow-x-hidden ink-scroll`}
         >
           {/* Top Meta Strip + Pin Sticky + Collapse Button */}
           <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -386,6 +499,21 @@ function KnowledgeSurfaceImpl({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {!isDesktopViewport && (
+                <button
+                  type="button"
+                  data-testid="mobile-font-scale-btn"
+                  data-font-scale={fontScale}
+                  onClick={cycleMobileFontScale}
+                  title={`${t('mobile.font.label')}: ${t(MOBILE_FONT_LABEL_KEY[fontScale])}`}
+                  aria-label={`${t('mobile.font.label')}: ${t(MOBILE_FONT_LABEL_KEY[fontScale])}`}
+                  className={`ink-btn px-2 py-1 min-h-[28px] min-w-[32px] text-[11px] font-black inline-flex items-center justify-center cursor-pointer shrink-0 ${
+                    fontScale === 'normal' ? 'fill-paper' : 'fill-sky'
+                  }`}
+                >
+                  {MOBILE_FONT_PILL_LABEL[fontScale]}
+                </button>
+              )}
               {card.renderKind !== 'interactive-html' && (
                 <CardRevisionPopover
                   pluginId={plugin.id}
@@ -484,35 +612,59 @@ function KnowledgeSurfaceImpl({
         </div>
       )}
 
-      {/* Tactile Horizontal Drag Splitter (Resize Header Vertically / Double-Click Collapse) */}
-      <div
-        role="separator"
-        aria-orientation="horizontal"
-        aria-label={t('knowledge.headerSplitterAria')}
-        title={t('knowledge.headerSplitterTitle')}
-        data-testid="knowledge-header-splitter"
-        onPointerDown={handleSplitterPointerDown}
-        onPointerMove={handleSplitterPointerMove}
-        onPointerUp={finishSplitterDrag}
-        onPointerCancel={finishSplitterDrag}
-        onDoubleClick={toggleHeaderCollapsed}
-        className={`h-3 shrink-0 cursor-row-resize select-none touch-none flex items-center justify-center border-t border-current/20 border-b-2 border-b-current transition-colors group ${
-          isResizingHeader
-            ? 'fill-cream'
-            : 'bg-[var(--bg-muted)] hover:bg-[var(--fill-cream)]'
-        }`}
-      >
-        <span
-          className={`w-10 h-1 rounded-full transition-colors ${
+      {/* Tactile Horizontal Drag Splitter (Resize Header Vertically / Double-Tap Collapse) */}
+      {isDesktopViewport ? (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label={t('knowledge.headerSplitterAria')}
+          title={t('knowledge.headerSplitterTitle')}
+          data-testid="knowledge-header-splitter"
+          onPointerDown={handleSplitterPointerDown}
+          onPointerMove={handleSplitterPointerMove}
+          onPointerUp={finishSplitterDrag}
+          onPointerCancel={finishSplitterDrag}
+          onDoubleClick={toggleHeaderCollapsed}
+          className={`h-3 shrink-0 cursor-row-resize select-none touch-none flex items-center justify-center border-t border-current/20 border-b-2 border-b-current transition-colors group ${
             isResizingHeader
-              ? 'bg-current'
-              : 'bg-current/35 group-hover:bg-current/80'
+              ? 'fill-cream'
+              : 'bg-[var(--bg-muted)] hover:bg-[var(--fill-cream)]'
           }`}
-        />
-      </div>
+        >
+          <span
+            className={`w-10 h-1 rounded-full transition-colors ${
+              isResizingHeader
+                ? 'bg-current'
+                : 'bg-current/35 group-hover:bg-current/80'
+            }`}
+          />
+        </div>
+      ) : (
+        <div
+          data-testid="knowledge-header-splitter"
+          className="shrink-0 border-t border-current/20 border-b-2 border-b-current bg-[var(--bg-muted)]"
+        >
+          <DragResizeHandle
+            direction="down"
+            currentHeight={
+              headerPref.collapsed
+                ? HEADER_COLLAPSED_HEIGHT_PX
+                : (headerPref.customHeightPx ?? measuredHeaderHeight)
+            }
+            minHeight={HEADER_COLLAPSED_HEIGHT_PX}
+            maxHeight={HEADER_MAX_PX}
+            snapPoints={MOBILE_HEADER_SNAP_POINTS}
+            onResize={(nextHeight) => applyMobileHeaderHeight(nextHeight, false)}
+            onCommit={(finalHeight) => applyMobileHeaderHeight(finalHeight, true)}
+            onDoubleTap={toggleHeaderCollapsed}
+            ariaLabel={t('knowledge.headerSplitterAria')}
+            className="min-h-[26px]"
+          />
+        </div>
+      )}
 
       {/* Main Scrollable Card Body Resolved via Pluggable cardRendererRegistry */}
-      <div className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 ink-scroll px-3 py-2.5 min-h-0 flex flex-col">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 ink-scroll px-3 py-2.5 min-h-0 flex flex-col mobile-readable-prose">
         <CardRenderer
           plugin={plugin}
           card={card}

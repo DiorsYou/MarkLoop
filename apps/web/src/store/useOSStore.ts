@@ -93,6 +93,7 @@ import {
 type ThemeMode = 'sketch-light' | 'chalk-dark';
 type SettingsTab = 'api' | 'mobile' | 'tools';
 export type ChatScopeMode = 'card' | 'plugin';
+export type MobileHomeTab = 'libraries' | 'ai' | 'plans' | 'stickies';
 
 const CHAT_SCOPE_MODE_STORAGE_KEY = 'markloop-chat-scope-mode';
 const FUN_PACK_STORAGE_KEY = 'markloop:fun-pack-v1';
@@ -1012,6 +1013,7 @@ export interface OSStoreState {
   loading: boolean;
   error: string | null;
   level: 'home' | 'plugin';
+  mobileHomeTab: MobileHomeTab;
   theme: ThemeMode;
   locale: AppLocale;
   runtimeMode: RuntimeMode;
@@ -1110,6 +1112,7 @@ export interface OSStoreState {
   ) => Promise<void>;
   refreshOutboxCount: () => Promise<void>;
   loadDemoWorkspace: () => Promise<void>;
+  setMobileHomeTab: (tab: MobileHomeTab) => void;
   goHome: () => void;
   openPlugin: (pluginId: string, cardId?: string) => Promise<void>;
   selectCard: (cardId: string) => Promise<void>;
@@ -1242,6 +1245,7 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
   loading: true,
   error: null,
   level: 'home',
+  mobileHomeTab: 'libraries',
   theme: 'sketch-light',
   locale: INITIAL_LOCALE,
   runtimeMode: getRuntimeMode(),
@@ -2290,9 +2294,14 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
     }
   },
 
+  setMobileHomeTab: (tab) => {
+    set({ mobileHomeTab: tab });
+  },
+
   goHome: () => {
     set({
       level: 'home',
+      mobileHomeTab: 'libraries',
       compareCardId: null,
       pinnedChatScope: null,
       pendingAgentAttachment: null,

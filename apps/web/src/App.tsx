@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
   AlertTriangle,
+  ArrowLeft,
   ArrowUpRight,
   Check,
   ChevronRight,
@@ -59,6 +60,14 @@ import {
   resolveActiveMascot,
 } from './lib/mascots';
 import { useOsI18n, type OsMessageKey } from './lib/i18n';
+import { useIsDesktopViewport } from './lib/viewport';
+import {
+  BACK_PRIORITY,
+  initMobileBackBridge,
+  useBackHandler,
+  useExitBackToast,
+  useMobilePrefs,
+} from './mobile';
 import { useOSStore } from './store/useOSStore';
 import { PluginIcon } from './components/icons/PluginIcons';
 import { StudyMascotDock } from './components/fun/StudyMascotDock';
@@ -516,6 +525,8 @@ const BatchJobsPill = React.memo(function BatchJobsPill() {
     }
   }, [batchJobs.length, open]);
 
+  useBackHandler(BACK_PRIORITY.POPOVER, open, () => setOpen(false));
+
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (e: PointerEvent) => {
@@ -871,16 +882,23 @@ export function App() {
   const stickies = useOSStore((s) => s.stickies);
   const activePluginId = useOSStore((s) => s.activePluginId);
   const activeCardId = useOSStore((s) => s.activeCardId);
+  const compareCardId = useOSStore((s) => s.compareCardId);
   const settings = useOSStore((s) => s.settings);
+  const settingsOpen = useOSStore((s) => s.settingsOpen);
+  const forgeOpen = useOSStore((s) => s.forgeOpen);
+  const xrayOpen = useOSStore((s) => s.xrayOpen);
+  const stampsOpen = useOSStore((s) => s.stampsOpen);
 
   const goHome = useOSStore((s) => s.goHome);
   const openPlugin = useOSStore((s) => s.openPlugin);
+  const setCompareCard = useOSStore((s) => s.setCompareCard);
   const addSticky = useOSStore((s) => s.addSticky);
   const updateSticky = useOSStore((s) => s.updateSticky);
   const removeSticky = useOSStore((s) => s.removeSticky);
   const toggleTheme = useOSStore((s) => s.toggleTheme);
   const setSettingsOpen = useOSStore((s) => s.setSettingsOpen);
   const setForgeOpen = useOSStore((s) => s.setForgeOpen);
+  const setXrayOpen = useOSStore((s) => s.setXrayOpen);
   const syncCloseBehaviorFromDesktop = useOSStore((s) => s.syncCloseBehaviorFromDesktop);
   const ambientMode = useOSStore((s) => s.ambientMode);
   const ambientVolume = useOSStore((s) => s.ambientVolume);
@@ -914,6 +932,31 @@ export function App() {
   const [closeModalOpen, setCloseModalOpen] = useState(false);
   const [closeRemember, setCloseRemember] = useState(false);
   const [closeSubmitting, setCloseSubmitting] = useState(false);
+
+  const isDesktopViewport = useIsDesktopViewport(1024);
+  const exitBackToastVisible = useExitBackToast();
+  useMobilePrefs();
+
+  useEffect(() => initMobileBackBridge(), []);
+
+  // Unified LIFO hardware/gesture back handlers (POPOVER > MODAL > SUBMODE > LEVEL > HOME_TAB)
+  useBackHandler(BACK_PRIORITY.POPOVER, shortcutsOpen, () =>
+    setShortcutsOpen(false),
+  );
+  useBackHandler(BACK_PRIORITY.POPOVER, stickyPopoverOpen, () =>
+    setStickyPopoverOpen(false),
+  );
+  useBackHandler(BACK_PRIORITY.MODAL, authGateOpen, () => true);
+  useBackHandler(BACK_PRIORITY.MODAL, commandPaletteOpen, () =>
+    setCommandPaletteOpen(false),
+  );
+  useBackHandler(BACK_PRIORITY.MODAL, settingsOpen, () =>
+    setSettingsOpen(false),
+  );
+  useBackHandler(BACK_PRIORITY.MODAL, forgeOpen, () => setForgeOpen(false));
+  useBackHandler(BACK_PRIORITY.MODAL, xrayOpen, () => setXrayOpen(false));
+  useBackHandler(BACK_PRIORITY.MODAL, stampsOpen, () => setStampsOpen(false));
+  useBackHandler(BACK_PRIORITY.LEVEL, level === 'plugin', () => goHome());
 
   const handleDesktopCloseDecision = useCallback(
     async (action: 'tray' | 'quit' | 'cancel') => {
@@ -1278,9 +1321,20 @@ export function App() {
   );
   const activePlugin = plugins.find((p) => p.id === activePluginId) ?? null;
   const activeCard = activePlugin?.cards.find((c) => c.id === activeCardId) ?? null;
+  const compareCard =
+    activePlugin && compareCardId
+      ? (activePlugin.cards.find((c) => c.id === compareCardId) ?? null)
+      : null;
   const hasLiveApi = Boolean(
     settings?.primary?.hasApiKey || settings?.primary?.provider === 'ollama',
   );
+
+  const handleMobileHomeBrandClick = () => {
+    setStickyPopoverOpen(false);
+    setShortcutsOpen(false);
+    goHome();
+    window.dispatchEvent(new CustomEvent('markloop:home-scroll-top'));
+  };
 
   const sortedStickies = useMemo(
     () =>
@@ -1314,8 +1368,9 @@ export function App() {
   };
 
   return (
-    <div className="sketch-paper min-h-dvh h-dvh w-full max-w-full overflow-hidden overflow-x-hidden flex flex-col pt-[max(0.5rem,env(safe-area-inset-top))] px-2 pb-2 sm:px-3 sm:pb-3 lg:p-3 gap-2 lg:gap-2.5">
+    <div className="sketch-paper min-h-dvh h-dvh w-full max-w-full overflow-hidden overflow-x-hidden flex flex-col pt-[max(0.375rem,env(safe-area-inset-top))] px-1.5 pb-1.5 sm:px-2.5 sm:pb-2.5 lg:p-3 gap-1.5 lg:gap-2.5">
       {/* Compact Full-Bleed Top Comic Ink Bar */}
+      {isDesktopViewport ? (
       <header className="ink-box shrink-0 px-2 py-1.5 lg:px-2.5 flex items-center justify-between gap-1.5 lg:gap-2 relative z-30 min-w-0">
         {/* Left: Home Logo + Breadcrumb */}
         <div className="flex items-center gap-1.5 min-w-0">
@@ -1481,6 +1536,127 @@ export function App() {
           </button>
         </div>
       </header>
+      ) : level === 'plugin' && activePlugin ? (
+      /* Mobile Single-Layer 48px Context AppBar (eliminates double header inside Workbench) */
+      <header
+        data-testid="mobile-plugin-appbar"
+        className="ink-box shrink-0 min-h-[48px] px-1.5 py-0.5 flex items-center justify-between gap-1.5 relative z-30 min-w-0"
+      >
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          <button
+            type="button"
+            onClick={goHome}
+            aria-label={t('mobile.nav.backHome')}
+            title={t('mobile.nav.backHome')}
+            className="ink-btn fill-paper min-h-[44px] min-w-[44px] p-0 shrink-0 cursor-pointer touch-manipulation"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+          <PluginIcon kind={activePlugin.icon} className="w-6 h-6 shrink-0" />
+          <div className="min-w-0 flex-1 leading-tight">
+            <div className="text-xs font-black truncate">{activePlugin.name}</div>
+            {activeCard && (
+              <div className="text-[10.5px] font-bold text-[var(--ink-soft)] truncate">
+                {activeCard.title}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          {compareCard && (
+            <button
+              type="button"
+              onClick={() => setCompareCard(null)}
+              title={compareCard.title}
+              className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg border-[1.5px] border-[var(--ink)] fill-lilac text-[10px] font-black max-w-[84px] sm:max-w-[128px] shrink-0 touch-manipulation cursor-pointer"
+            >
+              <Link2 className="w-3 h-3 shrink-0" />
+              <span className="truncate">{compareCard.title}</span>
+              <X className="w-2.5 h-2.5 shrink-0" />
+            </button>
+          )}
+          <BatchJobsPill />
+          <SyncStatusPill />
+          <button
+            type="button"
+            onClick={() => {
+              setShortcutsOpen(false);
+              setCommandPaletteOpen(true);
+            }}
+            title={t('nav.searchAiTitle')}
+            aria-label={t('nav.searchAi')}
+            className="ink-btn bg-[var(--bg-surface)] min-h-[40px] min-w-[40px] p-0 shrink-0 touch-manipulation"
+          >
+            <Search className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true, 'api')}
+            title={t('nav.settingsFull')}
+            aria-label={t('nav.settingsShort')}
+            className="ink-btn fill-mint min-h-[40px] px-2 text-xs shrink-0 touch-manipulation"
+          >
+            <Settings className="w-4 h-4" />
+            <span
+              className={`h-2 w-2 rounded-full border border-[var(--ink)] ${
+                hasLiveApi ? 'bg-[#10B981]' : 'bg-[#F59E0B]'
+              }`}
+            />
+          </button>
+        </div>
+      </header>
+      ) : (
+      /* Mobile Home Header (44px+ Brand Touch Target that resets tab to Libraries & scrolls to top) */
+      <header
+        data-testid="mobile-home-header"
+        className="ink-box shrink-0 px-2 py-1 flex items-center justify-between gap-1.5 relative z-30 min-w-0"
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <button
+            type="button"
+            onClick={handleMobileHomeBrandClick}
+            className="flex items-center gap-1.5 rounded-xl pr-2 pl-0.5 min-h-[44px] hover:bg-[var(--fill-cream)] active:scale-[0.98] transition-colors shrink-0 touch-manipulation cursor-pointer"
+            title={t('nav.backHomeTitle')}
+          >
+            <PluginIcon kind="book" className="w-7 h-7 shrink-0" />
+            <span className="block text-[14px] font-black tracking-tight">
+              {t('brand.name')}
+            </span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <BatchJobsPill />
+          <SyncStatusPill />
+          <button
+            type="button"
+            onClick={() => {
+              setShortcutsOpen(false);
+              setCommandPaletteOpen(true);
+            }}
+            title={t('nav.searchAiTitle')}
+            aria-label={t('nav.searchAi')}
+            className="ink-btn bg-[var(--bg-surface)] min-h-[40px] min-w-[40px] p-0 text-xs touch-manipulation"
+          >
+            <Search className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true, 'api')}
+            className="ink-btn fill-mint min-h-[40px] px-2.5 text-xs touch-manipulation"
+          >
+            <Settings className="w-3.5 h-3.5" />
+            <span>{t('nav.settingsShort')}</span>
+            <span
+              className={`h-2 w-2 rounded-full border border-[var(--ink)] ${
+                hasLiveApi ? 'bg-[#10B981]' : 'bg-[#F59E0B]'
+              }`}
+            />
+          </button>
+        </div>
+      </header>
+      )}
 
       {/* Non-blocking Shortcuts & Usage Guide Popover (?) */}
       <AnimatePresence>
@@ -1707,8 +1883,20 @@ export function App() {
       <ForgePluginModal />
       <SettingsModal />
       <XRayDrawer />
-      <StudyMascotDock />
+      {isDesktopApp() && <StudyMascotDock />}
       <StudyStampsModal />
+
+      {/* Mobile Double-Back Exit Confirmation Toast */}
+      {exitBackToastVisible && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="mobile-exit-back-toast"
+          className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[95] pointer-events-none ink-box fill-cream px-3.5 py-2 text-xs font-black shadow-[3px_3px_0_var(--shadow-ink)]"
+        >
+          {t('mobile.back.exitPrompt')}
+        </div>
+      )}
 
       {/* Remote Access Unlock Gate Modal (only shown on HTTP 401 authRequired from remote tunnel/LAN) */}
       <AnimatePresence>

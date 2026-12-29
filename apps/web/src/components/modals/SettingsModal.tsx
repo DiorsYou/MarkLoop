@@ -1304,26 +1304,12 @@ function SettingsModalInner() {
       transcriptionPayload.apiKey = transcription.apiKey.trim();
     }
 
-    const petAiPayload: Record<string, unknown> = {
-      enabled: Boolean(petAi.enabled),
-      usePrimaryApi: Boolean(petAi.usePrimaryApi),
-      provider: petAi.provider,
-      baseUrl: petAi.baseUrl.trim(),
-      model: petAi.model.trim(),
-      personaPrompt: petAi.personaPrompt.slice(0, 1200),
-      autoReact: Boolean(petAi.autoReact),
-    };
-    if (petAi.apiKey.trim()) {
-      petAiPayload.apiKey = petAi.apiKey.trim();
-    }
-
     const safeCompaction = Math.min(95, Math.max(40, Math.round(compactionPct || 75)));
-    return {
+    const payload: Record<string, unknown> = {
       primary: cleanSlot(primary),
       reasoner: { enabled: false },
       vision: cleanSlot(vision, true),
       transcription: transcriptionPayload,
-      petAi: petAiPayload,
       compactionThresholdPct: safeCompaction,
       maxContextTokens: clampedMaxTokens,
       primaryModelContextLimit: detectedContextLimit,
@@ -1331,6 +1317,26 @@ function SettingsModalInner() {
       contextBudgetMode: budgetMode,
       permissionGateEnabled: permissionGate,
     };
+
+    // Sync safety: only send petAi when editing in the Electron desktop app so web/mobile saves
+    // preserve existing desktop petAi settings (including API key & persona) untouched.
+    if (desktopApp) {
+      const petAiPayload: Record<string, unknown> = {
+        enabled: Boolean(petAi.enabled),
+        usePrimaryApi: Boolean(petAi.usePrimaryApi),
+        provider: petAi.provider,
+        baseUrl: petAi.baseUrl.trim(),
+        model: petAi.model.trim(),
+        personaPrompt: petAi.personaPrompt.slice(0, 1200),
+        autoReact: Boolean(petAi.autoReact),
+      };
+      if (petAi.apiKey.trim()) {
+        petAiPayload.apiKey = petAi.apiKey.trim();
+      }
+      payload.petAi = petAiPayload;
+    }
+
+    return payload;
   };
 
   const handleSave = async (e?: React.FormEvent) => {
@@ -1342,7 +1348,9 @@ function SettingsModalInner() {
       setPrimary((p) => ({ ...p, apiKey: '' }));
       setVision((v) => ({ ...v, apiKey: '' }));
       setTranscription((tDraft) => ({ ...tDraft, apiKey: '' }));
-      setPetAi((p) => ({ ...p, apiKey: '' }));
+      if (desktopApp) {
+        setPetAi((p) => ({ ...p, apiKey: '' }));
+      }
       setSaveNotice(t('settings.saveSuccess'));
     } catch (err) {
       setSaveNotice(
@@ -1567,7 +1575,9 @@ function SettingsModalInner() {
       setPrimary((p) => ({ ...p, apiKey: '' }));
       setVision((v) => ({ ...v, apiKey: '' }));
       setTranscription((tDraft) => ({ ...tDraft, apiKey: '' }));
-      setPetAi((p) => ({ ...p, apiKey: '' }));
+      if (desktopApp) {
+        setPetAi((p) => ({ ...p, apiKey: '' }));
+      }
       const result = await api.testSettings(role);
       setTestResults((prev) => ({ ...prev, [role]: result }));
     } catch (err) {
@@ -1590,7 +1600,9 @@ function SettingsModalInner() {
       setPrimary((p) => ({ ...p, apiKey: '' }));
       setVision((v) => ({ ...v, apiKey: '' }));
       setTranscription((tDraft) => ({ ...tDraft, apiKey: '' }));
-      setPetAi((p) => ({ ...p, apiKey: '' }));
+      if (desktopApp) {
+        setPetAi((p) => ({ ...p, apiKey: '' }));
+      }
       const res = await api.fetchAvailableModels(role);
       const nextEntry: DiscoveredModelsState = {
         models: res.models,
@@ -1799,14 +1811,15 @@ function SettingsModalInner() {
   }, [peerCatalog, peerSyncConfig.selectedPluginIds]);
 
   const petAiDirty =
-    petAi.enabled !== Boolean(settings?.petAi?.enabled) ||
-    petAi.usePrimaryApi !== (settings?.petAi?.usePrimaryApi ?? true) ||
-    petAi.provider !== (settings?.petAi?.provider ?? 'deepseek') ||
-    petAi.baseUrl.trim() !== (settings?.petAi?.baseUrl || 'https://api.deepseek.com/v1') ||
-    petAi.model.trim() !== (settings?.petAi?.model || 'deepseek-chat') ||
-    petAi.apiKey.trim().length > 0 ||
-    petAi.personaPrompt !== (settings?.petAi?.personaPrompt ?? '') ||
-    petAi.autoReact !== Boolean(settings?.petAi?.autoReact);
+    desktopApp &&
+    (petAi.enabled !== Boolean(settings?.petAi?.enabled) ||
+      petAi.usePrimaryApi !== (settings?.petAi?.usePrimaryApi ?? true) ||
+      petAi.provider !== (settings?.petAi?.provider ?? 'deepseek') ||
+      petAi.baseUrl.trim() !== (settings?.petAi?.baseUrl || 'https://api.deepseek.com/v1') ||
+      petAi.model.trim() !== (settings?.petAi?.model || 'deepseek-chat') ||
+      petAi.apiKey.trim().length > 0 ||
+      petAi.personaPrompt !== (settings?.petAi?.personaPrompt ?? '') ||
+      petAi.autoReact !== Boolean(settings?.petAi?.autoReact));
 
   return (
     <motion.div
@@ -1817,7 +1830,7 @@ function SettingsModalInner() {
       exit={{ opacity: 0 }}
       transition={{ duration: 0.14 }}
       onClick={() => setSettingsOpen(false)}
-      className="fixed inset-0 z-50 flex items-center justify-center p-3"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-2 sm:p-3"
       style={{ backgroundColor: 'var(--backdrop)' }}
     >
       <motion.div
@@ -1828,39 +1841,39 @@ function SettingsModalInner() {
         exit={{ opacity: 0, y: 4 }}
         transition={{ duration: 0.14, ease: [0.2, 0, 0, 1] }}
         onClick={(e) => e.stopPropagation()}
-        className="ink-box w-full max-w-2xl max-h-[90dvh] flex flex-col overflow-hidden"
+        className="ink-box w-full max-w-2xl max-h-[92dvh] flex flex-col overflow-hidden"
       >
         {/* Header + 3-Tab Switcher */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[var(--ink)] bg-[var(--bg-muted)] px-4 py-3">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center justify-between gap-2 border-b-2 border-[var(--ink)] bg-[var(--bg-muted)] px-3 py-2.5 sm:px-4 sm:py-3">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => setSettingsTab('api')}
-              className={`ink-btn px-3 py-1.5 text-xs ${
+              className={`ink-btn min-h-[38px] sm:min-h-0 px-2.5 sm:px-3 py-1.5 text-xs ${
                 settingsTab === 'api' ? 'fill-cream' : 'bg-[var(--bg-surface)]'
               }`}
             >
-              <KeyRound className="w-3.5 h-3.5" />
+              <KeyRound className="w-3.5 h-3.5 shrink-0" />
               <span>{t('settings.tabApi')}</span>
             </button>
             <button
               type="button"
               onClick={() => setSettingsTab('mobile')}
-              className={`ink-btn px-3 py-1.5 text-xs ${
+              className={`ink-btn min-h-[38px] sm:min-h-0 px-2.5 sm:px-3 py-1.5 text-xs ${
                 settingsTab === 'mobile' ? 'fill-mint' : 'bg-[var(--bg-surface)]'
               }`}
             >
-              <QrCode className="w-3.5 h-3.5" />
+              <QrCode className="w-3.5 h-3.5 shrink-0" />
               <span>{t('settings.tabMobile')}</span>
             </button>
             <button
               type="button"
               onClick={() => setSettingsTab('tools')}
-              className={`ink-btn px-3 py-1.5 text-xs ${
+              className={`ink-btn min-h-[38px] sm:min-h-0 px-2.5 sm:px-3 py-1.5 text-xs ${
                 settingsTab === 'tools' ? 'fill-sky' : 'bg-[var(--bg-surface)]'
               }`}
             >
-              <Wrench className="w-3.5 h-3.5" />
+              <Wrench className="w-3.5 h-3.5 shrink-0" />
               <span>{t('settings.tabTools', { count: customTools.length })}</span>
             </button>
           </div>
@@ -1868,7 +1881,7 @@ function SettingsModalInner() {
             type="button"
             onClick={() => setSettingsOpen(false)}
             aria-label={t('settings.closeAria')}
-            className="ink-btn p-1.5"
+            className="ink-btn h-11 w-11 min-h-[44px] min-w-[44px] p-0 shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -1876,7 +1889,7 @@ function SettingsModalInner() {
 
         {/* Body */}
         <div
-          className="flex-1 overflow-y-auto ink-scroll ink-scroll-stable p-4"
+          className="flex-1 overflow-y-auto ink-scroll ink-scroll-stable p-3 sm:p-4"
           style={{ scrollbarGutter: 'stable' }}
         >
               {settingsTab === 'api' && (
@@ -2257,8 +2270,9 @@ function SettingsModalInner() {
                       <p className="text-[11px] font-black text-[var(--em-green)]">{prefNotice}</p>
                     )}
 
-                    {/* Study Companion Mascot & Vintage Stamps */}
-                    {(() => {
+                    {/* Study Companion Mascot & Vintage Stamps (Mascot/Pet strictly Electron desktop-only) */}
+                    {desktopApp ? (
+                      (() => {
                       const activeMascotPreview = resolveActiveMascot(
                         mascotId,
                         customMascot,
@@ -2360,31 +2374,29 @@ function SettingsModalInner() {
                                 <span>{t('fun.mascot.customClearBtn')}</span>
                               </button>
                             )}
-                            {isDesktopApp() && (
-                              <button
-                                type="button"
-                                data-testid="settings-desktop-pet-toggle"
-                                onClick={() => {
-                                  if (desktopPetOpen && mascotEnabled) {
-                                    void dismissDesktopPet();
-                                  } else {
-                                    void launchDesktopPet();
-                                  }
-                                }}
-                                className={`ink-btn px-2.5 py-1 text-[11px] ${
-                                  desktopPetOpen && mascotEnabled
-                                    ? 'fill-sky'
-                                    : 'bg-[var(--bg-surface)]'
-                                }`}
-                              >
-                                <Monitor className="w-3.5 h-3.5" />
-                                <span>
-                                  {desktopPetOpen && mascotEnabled
-                                    ? t('fun.settings.desktopPetOn')
-                                    : t('fun.settings.desktopPetOff')}
-                                </span>
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              data-testid="settings-desktop-pet-toggle"
+                              onClick={() => {
+                                if (desktopPetOpen && mascotEnabled) {
+                                  void dismissDesktopPet();
+                                } else {
+                                  void launchDesktopPet();
+                                }
+                              }}
+                              className={`ink-btn px-2.5 py-1 text-[11px] ${
+                                desktopPetOpen && mascotEnabled
+                                  ? 'fill-sky'
+                                  : 'bg-[var(--bg-surface)]'
+                              }`}
+                            >
+                              <Monitor className="w-3.5 h-3.5" />
+                              <span>
+                                {desktopPetOpen && mascotEnabled
+                                  ? t('fun.settings.desktopPetOn')
+                                  : t('fun.settings.desktopPetOff')}
+                              </span>
+                            </button>
                             <button
                               type="button"
                               data-testid="settings-mascot-toggle"
@@ -2698,9 +2710,48 @@ function SettingsModalInner() {
                           </div>
                         </div>
                       );
-                    })()}
+                    })()
+                    ) : (
+                      <div
+                        data-testid="settings-stamps-card"
+                        data-no-ai-context="true"
+                        className="rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] px-3 py-2.5 flex flex-wrap items-center justify-between gap-2.5 min-w-0"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl border-[1.5px] border-[var(--ink)] fill-cream shrink-0">
+                            <Award className="w-4 h-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-xs font-black leading-tight truncate">
+                              {t('fun.stamps.stripTitle')}
+                            </p>
+                            <p className="text-[11px] font-bold text-[var(--ink-soft)] leading-snug mt-0.5 break-words">
+                              {t('fun.stamps.progress', {
+                                unlocked: studyStampStats.unlockedStamps.length,
+                                total: STUDY_STAMP_DEFS.length,
+                              })}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="settings-open-stamps-btn"
+                          onClick={() => {
+                            setSettingsOpen(false);
+                            setStampsOpen(true);
+                          }}
+                          className="ink-btn fill-cream px-3 py-1.5 text-xs min-h-[38px] shrink-0"
+                        >
+                          <Award className="w-3.5 h-3.5" />
+                          <span>
+                            {t('fun.settings.openStampsBtn')} (
+                            {studyStampStats.unlockedStamps.length}/{STUDY_STAMP_DEFS.length})
+                          </span>
+                        </button>
+                      </div>
+                    )}
 
-                    {isDesktopApp() && (
+                    {desktopApp && (
                       <div className="rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-muted)] px-2.5 py-2 space-y-1.5">
                         <div className="flex flex-wrap items-center justify-between gap-1.5">
                           <span className="inline-flex items-center gap-1.5 text-[11.5px] font-black">
@@ -3133,14 +3184,14 @@ function SettingsModalInner() {
                       <button
                         type="button"
                         onClick={() => setSettingsOpen(false)}
-                        className="ink-btn px-3.5 py-2 text-xs"
+                        className="ink-btn min-h-[40px] px-3.5 py-2 text-xs"
                       >
                         {t('common.close')}
                       </button>
                       <button
                         type="submit"
                         disabled={saving}
-                        className="ink-btn fill-cream px-4 py-2 text-sm"
+                        className="ink-btn fill-cream min-h-[40px] px-4 py-2 text-sm"
                       >
                         {saving ? (
                           <>
@@ -4908,7 +4959,7 @@ function SettingsModalInner() {
             </div>
 
             {/* Compact Version & Runtime Mode Footer */}
-            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t-2 border-[var(--ink)] bg-[var(--bg-muted)] px-4 py-2 text-[11px] font-extrabold text-[var(--ink-soft)]">
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t-2 border-[var(--ink)] bg-[var(--bg-muted)] px-3 sm:px-4 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:py-2 text-[11px] font-extrabold text-[var(--ink-soft)]">
               <span>{t('settings.footerVersion', { version: resolvedAppVersion })}</span>
               <span className="rounded-md border border-[var(--ink)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-black text-[var(--ink)]">
                 {desktopApp

@@ -23,6 +23,8 @@ import {
   GripHorizontal,
   GripVertical,
   Highlighter,
+  Maximize2,
+  Minimize2,
   Minus,
   MousePointer2,
   PenTool,
@@ -32,6 +34,7 @@ import {
   Square,
   Trash2,
   Undo2,
+  X,
 } from 'lucide-react';
 import { fetchAnnotationDoc, saveAnnotationDoc } from '../../lib/api';
 import {
@@ -47,6 +50,8 @@ import {
   type EraserMode,
   type EraserSizePreset,
 } from '../../lib/inkEngine';
+import { useIsDesktopViewport } from '../../lib/viewport';
+import { BACK_PRIORITY, useBackHandler, useMobilePrefs } from '../../mobile';
 import { useOSStore } from '../../store/useOSStore';
 import { useWorkbenchI18n, type WorkbenchMessageKey } from './workbenchI18n';
 
@@ -56,6 +61,7 @@ export type ShapeToolKind = 'line' | 'arrow' | 'ellipse' | 'rect';
 type OpenFlyout = 'shapes' | 'style' | 'eraser' | null;
 
 const DOCK_STORAGE_KEY = 'markloop-ink-dock-side';
+const MOBILE_DOCK_STORAGE_KEY = 'markloop-ink-dock-side-mobile-v1';
 const ERASER_PREFS_STORAGE_KEY = 'markloop:ink-eraser-prefs-v1';
 const SAVE_DEBOUNCE_MS = 600;
 const MAX_HISTORY = 40;
@@ -154,10 +160,12 @@ const SHAPE_OPTIONS: Array<{
   { id: 'rect', labelKey: 'ink.tool.rect', Icon: Square },
 ];
 
-function readStoredDockSide(): InkDockSide {
-  if (typeof window === 'undefined') return 'left';
+function readStoredDockSide(isMobile: boolean): InkDockSide {
+  const fallback: InkDockSide = isMobile ? 'bottom' : 'left';
+  if (typeof window === 'undefined') return fallback;
+  const key = isMobile ? MOBILE_DOCK_STORAGE_KEY : DOCK_STORAGE_KEY;
   try {
-    const raw = window.localStorage.getItem(DOCK_STORAGE_KEY);
+    const raw = window.localStorage.getItem(key);
     if (
       raw === 'left' ||
       raw === 'right' ||
@@ -169,13 +177,14 @@ function readStoredDockSide(): InkDockSide {
   } catch {
     // Ignore storage read failures
   }
-  return 'left';
+  return fallback;
 }
 
-function writeStoredDockSide(side: InkDockSide): void {
+function writeStoredDockSide(side: InkDockSide, isMobile: boolean): void {
   if (typeof window === 'undefined') return;
+  const key = isMobile ? MOBILE_DOCK_STORAGE_KEY : DOCK_STORAGE_KEY;
   try {
-    window.localStorage.setItem(DOCK_STORAGE_KEY, side);
+    window.localStorage.setItem(key, side);
   } catch {
     // Ignore storage write failures
   }
@@ -390,14 +399,20 @@ export function InkDockControl({
   enableShortcuts = true,
 }: InkDockControlProps) {
   const { t } = useWorkbenchI18n();
+  const isNarrowMobile = !useIsDesktopViewport(768);
+  const { inkDockCompact, setInkDockCompact } = useMobilePrefs();
   const dockViewportRef = useRef<HTMLDivElement | null>(null);
+  const shapesTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const styleTriggerRef = useRef<HTMLButtonElement | null>(null);
   const eraserTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const eraserPopoverRef = useRef<HTMLDivElement | null>(null);
+  const flyoutPopoverRef = useRef<HTMLDivElement | null>(null);
   const confirmClearTimerRef = useRef<number | null>(null);
 
-  const [dockSide, setDockSide] = useState<InkDockSide>(readStoredDockSide);
+  const [dockSide, setDockSide] = useState<InkDockSide>(() =>
+    readStoredDockSide(isNarrowMobile)
+  );
   const [openFlyout, setOpenFlyout] = useState<OpenFlyout>(null);
-  const [eraserPopoverPos, setEraserPopoverPos] = useState<{
+  const [flyoutPopoverPos, setFlyoutPopoverPos] = useState<{
     top: number;
     left: number;
     width: number;
@@ -409,6 +424,16 @@ export function InkDockControl({
     dy: number;
     previewSide: InkDockSide;
   } | null>(null);
+
+  // Switch between mobile and desktop stored dock side when crossing 768px breakpoint
+  const prevNarrowMobileRef = useRef(isNarrowMobile);
+  useEffect(() => {
+    if (prevNarrowMobileRef.current !== isNarrowMobile) {
+      prevNarrowMobileRef.current = isNarrowMobile;
+      setDockSide(readStoredDockSide(isNarrowMobile));
+      setOpenFlyout(null);
+    }
+  }, [isNarrowMobile]);
 
   const {
     isDrawMode,
@@ -434,63 +459,106 @@ export function InkDockControl({
     dockRootRef,
   } = session;
 
-  const updateEraserPopoverPosition = useCallback(() => {
-    if (typeof window === 'undefined') return;
-    const width = Math.min(252, window.innerWidth - 24);
-    const trigger = eraserTriggerRef.current;
-    if (trigger && trigger.getClientRects().length > 0) {
-      const rect = trigger.getBoundingClientRect();
-      if (dockSide === 'left') {
+  // Android / PWA Back-Button Arbitration: close flyouts first, then dock + draw mode
+  useBackHandler(BACK_PRIORITY.POPOVER, openFlyout !== null, () => {
+    setOpenFlyout(null);
+  });
+
+  useBackHandler(BACK_PRIORITY.SUBMODE, isDockOpen || isDrawMode, () => {
+    setOpenFlyout(null);
+    setDockOpen(false);
+    setDrawMode(false);
+  });
+
+  const updateFlyoutPopoverPosition = useCallback(
+    (flyout: Exclude<OpenFlyout, null>) => {
+      if (typeof window === 'undefined') return;
+      const trigger =
+        flyout === 'eraser'
+          ? eraserTriggerRef.current
+          : flyout === 'shapes'
+            ? shapesTriggerRef.current
+            : styleTriggerRef.current;
+      const targetWidth =
+        flyout === 'eraser' ? 252 : flyout === 'shapes' ? 296 : 236;
+      const estimatedHeight =
+        flyout === 'eraser' ? 210 : flyout === 'shapes' ? 68 : 112;
+      const width = Math.min(targetWidth, window.innerWidth - 24);
+
+      if (trigger && trigger.getClientRects().length > 0) {
+        const rect = trigger.getBoundingClientRect();
+        if (dockSide === 'left') {
+          const left = Math.max(
+            12,
+            Math.min(rect.right + 10, window.innerWidth - width - 12)
+          );
+          const top = Math.max(
+            12,
+            Math.min(rect.top - 16, window.innerHeight - estimatedHeight - 12)
+          );
+          setFlyoutPopoverPos({ top, left, width, placeAbove: false });
+          return;
+        }
+        if (dockSide === 'right') {
+          const left = Math.max(
+            12,
+            Math.min(rect.left - width - 10, window.innerWidth - width - 12)
+          );
+          const top = Math.max(
+            12,
+            Math.min(rect.top - 16, window.innerHeight - estimatedHeight - 12)
+          );
+          setFlyoutPopoverPos({ top, left, width, placeAbove: false });
+          return;
+        }
         const left = Math.max(
           12,
-          Math.min(rect.right + 10, window.innerWidth - width - 12)
+          Math.min(
+            rect.left + rect.width / 2 - width / 2,
+            window.innerWidth - width - 12
+          )
         );
-        const top = Math.max(
-          12,
-          Math.min(rect.top - 16, window.innerHeight - 210)
-        );
-        setEraserPopoverPos({ top, left, width, placeAbove: false });
+        const spaceAbove = rect.top - 12;
+        const spaceBelow = window.innerHeight - rect.bottom - 12;
+        const placeAbove =
+          dockSide === 'bottom'
+            ? spaceAbove >= estimatedHeight || spaceAbove >= spaceBelow
+            : spaceBelow < estimatedHeight && spaceAbove > spaceBelow;
+        const top = placeAbove
+          ? Math.max(
+              Math.min(window.innerHeight - 12, estimatedHeight + 12),
+              Math.min(window.innerHeight - 12, rect.top - 10)
+            )
+          : Math.max(
+              12,
+              Math.min(
+                window.innerHeight - estimatedHeight - 12,
+                rect.bottom + 10
+              )
+            );
+        setFlyoutPopoverPos({ top, left, width, placeAbove });
         return;
       }
-      if (dockSide === 'right') {
-        const left = Math.max(
-          12,
-          Math.min(rect.left - width - 10, window.innerWidth - width - 12)
-        );
-        const top = Math.max(
-          12,
-          Math.min(rect.top - 16, window.innerHeight - 210)
-        );
-        setEraserPopoverPos({ top, left, width, placeAbove: false });
-        return;
-      }
-      const left = Math.max(
-        12,
-        Math.min(rect.left + rect.width / 2 - width / 2, window.innerWidth - width - 12)
-      );
-      const placeAbove =
-        dockSide === 'bottom' ||
-        (window.innerHeight - rect.bottom < 210 && rect.top > 210);
-      const top = placeAbove
-        ? Math.max(12, rect.top - 10)
-        : Math.min(window.innerHeight - 12, rect.bottom + 10);
-      setEraserPopoverPos({ top, left, width, placeAbove });
-      return;
-    }
-    const left = Math.max(12, Math.round((window.innerWidth - width) / 2));
-    setEraserPopoverPos({ top: 72, left, width, placeAbove: false });
-  }, [dockSide]);
+      const left = Math.max(12, Math.round((window.innerWidth - width) / 2));
+      setFlyoutPopoverPos({ top: 72, left, width, placeAbove: false });
+    },
+    [dockSide]
+  );
 
   useEffect(() => {
-    if (openFlyout !== 'eraser') return;
-    updateEraserPopoverPosition();
-    window.addEventListener('resize', updateEraserPopoverPosition);
-    window.addEventListener('scroll', updateEraserPopoverPosition, true);
+    if (!openFlyout) {
+      setFlyoutPopoverPos(null);
+      return;
+    }
+    const refresh = () => updateFlyoutPopoverPosition(openFlyout);
+    refresh();
+    window.addEventListener('resize', refresh);
+    window.addEventListener('scroll', refresh, true);
     return () => {
-      window.removeEventListener('resize', updateEraserPopoverPosition);
-      window.removeEventListener('scroll', updateEraserPopoverPosition, true);
+      window.removeEventListener('resize', refresh);
+      window.removeEventListener('scroll', refresh, true);
     };
-  }, [openFlyout, updateEraserPopoverPosition]);
+  }, [openFlyout, updateFlyoutPopoverPosition]);
 
   useEffect(() => {
     return () => {
@@ -513,13 +581,13 @@ export function InkDockControl({
     }
   }, [isDockOpen]);
 
-  // Close flyout on outside click (respecting portal eraser popover)
+  // Close flyout on outside click (respecting portaled flyout popovers)
   useEffect(() => {
     if (!openFlyout) return;
     const onPointerDown = (e: PointerEvent) => {
       if (!(e.target instanceof Node)) return;
       if (dockRootRef.current?.contains(e.target)) return;
-      if (eraserPopoverRef.current?.contains(e.target)) return;
+      if (flyoutPopoverRef.current?.contains(e.target)) return;
       setOpenFlyout(null);
     };
     window.addEventListener('pointerdown', onPointerDown, true);
@@ -646,7 +714,7 @@ export function InkDockControl({
         if (dragging) {
           setDockDrag(null);
           setDockSide(latestSide);
-          writeStoredDockSide(latestSide);
+          writeStoredDockSide(latestSide, isNarrowMobile);
         } else {
           opts?.onClickIfNotDragged?.();
         }
@@ -656,7 +724,7 @@ export function InkDockControl({
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onUp);
     },
-    [computeNearestEdge, dockSide]
+    [computeNearestEdge, dockSide, isNarrowMobile]
   );
 
   const handleSelectTool = (tool: ActiveInkTool) => {
@@ -736,16 +804,18 @@ export function InkDockControl({
         ? 'right-0 top-1/2 -translate-y-1/2 rounded-l-xl border-r-0'
         : dockSide === 'top'
           ? 'top-0 left-1/2 -translate-x-1/2 rounded-b-xl border-t-0'
-          : 'bottom-0 left-1/2 -translate-x-1/2 rounded-t-xl border-b-0';
+          : isNarrowMobile
+            ? 'bottom-1.5 right-2 rounded-full'
+            : 'bottom-0 left-1/2 -translate-x-1/2 rounded-t-xl border-b-0';
 
-  const flyoutPositionClass =
-    dockSide === 'left'
-      ? 'left-full ml-2 top-1/2 -translate-y-1/2'
-      : dockSide === 'right'
-        ? 'right-full mr-2 top-1/2 -translate-y-1/2'
-        : dockSide === 'top'
-          ? 'top-full mt-2 left-1/2 -translate-x-1/2'
-          : 'bottom-full mb-2 left-1/2 -translate-x-1/2';
+  const toolBtnSizeClass = isNarrowMobile
+    ? inkDockCompact
+      ? 'p-1 min-h-[34px] min-w-[34px]'
+      : 'p-2 min-h-[42px] min-w-[42px]'
+    : 'p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px]';
+
+  const toolIconSizeClass =
+    isNarrowMobile && !inkDockCompact ? 'w-4 h-4' : 'w-3.5 h-3.5';
 
   const snapHintText =
     dockDrag?.previewSide === 'left'
@@ -800,6 +870,8 @@ export function InkDockControl({
         {!isDockOpen && !hideCollapsedTab && (
           <div
             ref={dockRootRef}
+            data-testid="ink-dock-collapsed"
+            data-no-swipe="true"
             style={
               dockDrag
                 ? {
@@ -809,7 +881,11 @@ export function InkDockControl({
             }
             className={`pointer-events-auto absolute ${collapsedTabPositionClass} border-2 border-current ${
               isDrawMode ? 'fill-cream' : 'fill-paper hover:bg-[var(--fill-cream)]'
-            } shadow-[2px_2px_0_var(--shadow-ink)] p-1 [@media(pointer:coarse)]:min-h-[40px] [@media(pointer:coarse)]:min-w-[36px] flex ${
+            } shadow-[2px_2px_0_var(--shadow-ink)] ${
+              isNarrowMobile && dockSide === 'bottom'
+                ? 'px-2 py-1 min-h-[36px] min-w-[36px]'
+                : 'p-1 [@media(pointer:coarse)]:min-h-[40px] [@media(pointer:coarse)]:min-w-[36px]'
+            } flex ${
               isVerticalDock ? 'flex-col' : 'flex-row'
             } items-center justify-center gap-1 touch-none select-none transition-colors`}
           >
@@ -831,7 +907,9 @@ export function InkDockControl({
                     : t('ink.collapsedTitle')
               }
               aria-label={t('ink.collapsedTitle')}
-              className="p-1 inline-flex flex-col items-center justify-center gap-1 cursor-grab active:cursor-grabbing rounded-lg"
+              className={`p-1 inline-flex ${
+                isVerticalDock ? 'flex-col' : 'flex-row'
+              } items-center justify-center gap-1 cursor-grab active:cursor-grabbing rounded-lg`}
             >
               <span className="relative inline-flex items-center justify-center">
                 <CollapsedToolIcon className="w-3.5 h-3.5 shrink-0" />
@@ -866,10 +944,13 @@ export function InkDockControl({
           </div>
         )}
 
-        {/* Expanded 4-Edge Magnetic Ink Dock */}
+        {/* Expanded 4-Edge Magnetic Ink Dock (Viewport-Bounded + Pinned Unclippable Close Slot) */}
         {isDockOpen && (
           <div
             ref={dockRootRef}
+            data-testid="ink-dock-expanded"
+            data-dock-side={dockSide}
+            data-no-swipe="true"
             style={
               dockDrag
                 ? {
@@ -877,354 +958,479 @@ export function InkDockControl({
                   }
                 : undefined
             }
-            className={`pointer-events-auto absolute ${dockAnchorPositionClass} rounded-2xl border-2 border-current fill-paper shadow-[3px_3px_0_var(--shadow-ink)] p-1 flex ${
-              isVerticalDock ? 'flex-col' : 'flex-row'
-            } items-center gap-1 touch-none select-none`}
+            className={`pointer-events-auto absolute ${dockAnchorPositionClass} rounded-2xl border-2 border-current fill-paper shadow-[3px_3px_0_var(--shadow-ink)] ${
+              isNarrowMobile && inkDockCompact ? 'p-0.5' : 'p-1'
+            } flex ${
+              isVerticalDock
+                ? 'flex-col max-h-[calc(100%-12px)]'
+                : 'flex-row max-w-[calc(100%-12px)]'
+            } items-center gap-1 select-none`}
           >
-            {/* Drag Grip Handle */}
-            <button
-              type="button"
-              onPointerDown={(e) => startMagneticDrag(e)}
-              title={t('ink.dragDockTitle')}
-              aria-label={t('ink.dragDockTitle')}
-              className="p-1 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-lg opacity-65 hover:opacity-100 hover:bg-[var(--bg-muted)] touch-none select-none cursor-grab active:cursor-grabbing shrink-0"
-            >
-              {isVerticalDock ? (
-                <GripHorizontal className="w-3.5 h-3.5" />
-              ) : (
-                <GripVertical className="w-3.5 h-3.5" />
-              )}
-            </button>
-
-            {/* Cursor / Text Selection Mode */}
-            <button
-              type="button"
-              onClick={() => {
-                setOpenFlyout(null);
-                setDrawMode(false);
+            {/* Region 1: Scrollable Tools Strip */}
+            <div
+              onScroll={() => {
+                if (openFlyout) updateFlyoutPopoverPosition(openFlyout);
               }}
-              title={t('ink.tool.cursor')}
-              aria-label={t('ink.tool.cursor')}
-              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-colors touch-none cursor-pointer shrink-0 ${
-                !isDrawMode
-                  ? 'border-current fill-mint shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                  : 'border-transparent hover:border-current/40'
-              }`}
+              className={`flex-auto min-w-0 min-h-0 flex ${
+                isVerticalDock
+                  ? 'flex-col overflow-y-auto overflow-x-hidden touch-pan-y'
+                  : 'flex-row overflow-x-auto overflow-y-hidden touch-pan-x'
+              } items-center ${
+                isNarrowMobile && inkDockCompact ? 'gap-0.5' : 'gap-1'
+              } no-scrollbar`}
             >
-              <MousePointer2 className="w-3.5 h-3.5" />
-            </button>
+              {/* Drag Grip Handle */}
+              <button
+                type="button"
+                onPointerDown={(e) => startMagneticDrag(e)}
+                title={t('ink.dragDockTitle')}
+                aria-label={t('ink.dragDockTitle')}
+                className={`${toolBtnSizeClass} inline-flex items-center justify-center rounded-lg opacity-65 hover:opacity-100 hover:bg-[var(--bg-muted)] touch-none select-none cursor-grab active:cursor-grabbing shrink-0`}
+              >
+                {isVerticalDock ? (
+                  <GripHorizontal className={toolIconSizeClass} />
+                ) : (
+                  <GripVertical className={toolIconSizeClass} />
+                )}
+              </button>
 
-            {/* Pencil */}
-            <button
-              type="button"
-              onClick={() => handleSelectTool('pencil')}
-              title={t('ink.tool.pencil')}
-              aria-label={t('ink.tool.pencil')}
-              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-colors touch-none cursor-pointer shrink-0 ${
-                isDrawMode && activeTool === 'pencil'
-                  ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                  : 'border-transparent hover:border-current/40'
-              }`}
-            >
-              <Pencil className="w-3.5 h-3.5" />
-            </button>
+              {/* Cursor / Text Selection Mode */}
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenFlyout(null);
+                  setDrawMode(false);
+                }}
+                title={t('ink.tool.cursor')}
+                aria-label={t('ink.tool.cursor')}
+                className={`${toolBtnSizeClass} inline-flex items-center justify-center rounded-xl border-[1.5px] transition-colors cursor-pointer shrink-0 ${
+                  !isDrawMode
+                    ? 'border-current fill-mint shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                    : 'border-transparent hover:border-current/40'
+                }`}
+              >
+                <MousePointer2 className={toolIconSizeClass} />
+              </button>
 
-            {/* Rollerball Gel Pen */}
-            <button
-              type="button"
-              onClick={() => handleSelectTool('pen')}
-              title={t('ink.tool.pen')}
-              aria-label={t('ink.tool.pen')}
-              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-colors touch-none cursor-pointer shrink-0 ${
-                isDrawMode && activeTool === 'pen'
-                  ? 'border-current fill-sky shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                  : 'border-transparent hover:border-current/40'
-              }`}
-            >
-              <PenTool className="w-3.5 h-3.5" />
-            </button>
+              {/* Pencil */}
+              <button
+                type="button"
+                onClick={() => handleSelectTool('pencil')}
+                title={t('ink.tool.pencil')}
+                aria-label={t('ink.tool.pencil')}
+                className={`${toolBtnSizeClass} inline-flex items-center justify-center rounded-xl border-[1.5px] transition-colors cursor-pointer shrink-0 ${
+                  isDrawMode && activeTool === 'pencil'
+                    ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                    : 'border-transparent hover:border-current/40'
+                }`}
+              >
+                <Pencil className={toolIconSizeClass} />
+              </button>
 
-            {/* Highlighter */}
-            <button
-              type="button"
-              onClick={() => handleSelectTool('highlighter')}
-              title={t('ink.tool.highlighter')}
-              aria-label={t('ink.tool.highlighter')}
-              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-colors touch-none cursor-pointer shrink-0 ${
-                isDrawMode && activeTool === 'highlighter'
-                  ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                  : 'border-transparent hover:border-current/40'
-              }`}
-            >
-              <Highlighter className="w-3.5 h-3.5" />
-            </button>
+              {/* Rollerball Gel Pen */}
+              <button
+                type="button"
+                onClick={() => handleSelectTool('pen')}
+                title={t('ink.tool.pen')}
+                aria-label={t('ink.tool.pen')}
+                className={`${toolBtnSizeClass} inline-flex items-center justify-center rounded-xl border-[1.5px] transition-colors cursor-pointer shrink-0 ${
+                  isDrawMode && activeTool === 'pen'
+                    ? 'border-current fill-sky shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                    : 'border-transparent hover:border-current/40'
+                }`}
+              >
+                <PenTool className={toolIconSizeClass} />
+              </button>
 
-            {/* Shapes 1-Level Inward Flyout Trigger */}
-            <button
-              type="button"
-              onClick={() =>
-                setOpenFlyout((curr) => (curr === 'shapes' ? null : 'shapes'))
-              }
-              title={t('ink.tool.shapes')}
-              aria-label={t('ink.tool.shapes')}
-              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-colors touch-none cursor-pointer shrink-0 ${
-                isShapeActive || openFlyout === 'shapes'
-                  ? 'border-current fill-lilac shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                  : 'border-transparent hover:border-current/40'
-              }`}
-            >
-              <ActiveShapeIcon className="w-3.5 h-3.5" />
-            </button>
+              {/* Highlighter */}
+              <button
+                type="button"
+                onClick={() => handleSelectTool('highlighter')}
+                title={t('ink.tool.highlighter')}
+                aria-label={t('ink.tool.highlighter')}
+                className={`${toolBtnSizeClass} inline-flex items-center justify-center rounded-xl border-[1.5px] transition-colors cursor-pointer shrink-0 ${
+                  isDrawMode && activeTool === 'highlighter'
+                    ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                    : 'border-transparent hover:border-current/40'
+                }`}
+              >
+                <Highlighter className={toolIconSizeClass} />
+              </button>
 
-            {/* GoodNotes-Style Dual-Mode & 3-Size Eraser */}
-            <button
-              ref={eraserTriggerRef}
-              type="button"
-              data-testid="ink-tool-eraser"
-              onClick={() => {
-                if (isDrawMode && activeTool === 'eraser') {
-                  if (openFlyout === 'eraser') {
+              {/* Shapes 1-Level Viewport-Clamped Flyout Trigger */}
+              <button
+                ref={shapesTriggerRef}
+                type="button"
+                onClick={() => {
+                  if (openFlyout === 'shapes') {
                     setOpenFlyout(null);
                   } else {
-                    updateEraserPopoverPosition();
+                    updateFlyoutPopoverPosition('shapes');
+                    setOpenFlyout('shapes');
+                  }
+                }}
+                title={t('ink.tool.shapes')}
+                aria-label={t('ink.tool.shapes')}
+                aria-expanded={openFlyout === 'shapes'}
+                className={`${toolBtnSizeClass} inline-flex items-center justify-center rounded-xl border-[1.5px] transition-colors cursor-pointer shrink-0 ${
+                  isShapeActive || openFlyout === 'shapes'
+                    ? 'border-current fill-lilac shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                    : 'border-transparent hover:border-current/40'
+                }`}
+              >
+                <ActiveShapeIcon className={toolIconSizeClass} />
+              </button>
+
+              {/* GoodNotes-Style Dual-Mode & 3-Size Eraser */}
+              <button
+                ref={eraserTriggerRef}
+                type="button"
+                data-testid="ink-tool-eraser"
+                onClick={() => {
+                  if (isDrawMode && activeTool === 'eraser') {
+                    if (openFlyout === 'eraser') {
+                      setOpenFlyout(null);
+                    } else {
+                      updateFlyoutPopoverPosition('eraser');
+                      setOpenFlyout('eraser');
+                    }
+                  } else {
+                    setActiveTool('eraser');
+                    setDrawMode(true);
+                    updateFlyoutPopoverPosition('eraser');
                     setOpenFlyout('eraser');
                   }
-                } else {
-                  setActiveTool('eraser');
-                  setDrawMode(true);
-                  updateEraserPopoverPosition();
-                  setOpenFlyout('eraser');
-                }
-              }}
-              title={t('ink.tool.eraser')}
-              aria-label={t('ink.tool.eraser')}
-              aria-expanded={openFlyout === 'eraser'}
-              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] transition-colors touch-none cursor-pointer shrink-0 ${
-                isDrawMode && activeTool === 'eraser'
-                  ? 'border-current fill-coral shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                  : 'border-transparent hover:border-current/40'
-              }`}
-            >
-              <Eraser className="w-3.5 h-3.5" />
-            </button>
+                }}
+                title={t('ink.tool.eraser')}
+                aria-label={t('ink.tool.eraser')}
+                aria-expanded={openFlyout === 'eraser'}
+                className={`${toolBtnSizeClass} inline-flex items-center justify-center rounded-xl border-[1.5px] transition-colors cursor-pointer shrink-0 ${
+                  isDrawMode && activeTool === 'eraser'
+                    ? 'border-current fill-coral shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                    : 'border-transparent hover:border-current/40'
+                }`}
+              >
+                <Eraser className={toolIconSizeClass} />
+              </button>
 
-            {/* Color & Stroke Width 1-Level Inward Flyout Trigger */}
-            <button
-              type="button"
-              onClick={() =>
-                setOpenFlyout((curr) => (curr === 'style' ? null : 'style'))
-              }
-              title={t('ink.colorWidthTitle')}
-              aria-label={t('ink.colorWidthTitle')}
-              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] rounded-xl border-[1.5px] transition-colors touch-none cursor-pointer shrink-0 inline-flex items-center justify-center ${
-                openFlyout === 'style'
-                  ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                  : 'border-transparent hover:border-current/40'
-              }`}
-            >
+              {/* Color & Stroke Width 1-Level Viewport-Clamped Flyout Trigger */}
+              <button
+                ref={styleTriggerRef}
+                type="button"
+                onClick={() => {
+                  if (openFlyout === 'style') {
+                    setOpenFlyout(null);
+                  } else {
+                    updateFlyoutPopoverPosition('style');
+                    setOpenFlyout('style');
+                  }
+                }}
+                title={t('ink.colorWidthTitle')}
+                aria-label={t('ink.colorWidthTitle')}
+                aria-expanded={openFlyout === 'style'}
+                className={`${toolBtnSizeClass} rounded-xl border-[1.5px] transition-colors cursor-pointer shrink-0 inline-flex items-center justify-center ${
+                  openFlyout === 'style'
+                    ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                    : 'border-transparent hover:border-current/40'
+                }`}
+              >
+                <span
+                  className="w-3.5 h-3.5 rounded-full border-[1.5px] border-current block"
+                  style={{ backgroundColor: activeColor }}
+                />
+              </button>
+
+              {/* Hairline Divider */}
               <span
-                className="w-3.5 h-3.5 rounded-full border-[1.5px] border-current block"
-                style={{ backgroundColor: activeColor }}
+                aria-hidden="true"
+                className={
+                  isVerticalDock
+                    ? 'w-5 h-[1.5px] bg-current/25 my-0.5 shrink-0'
+                    : 'h-5 w-[1.5px] bg-current/25 mx-0.5 shrink-0'
+                }
               />
-            </button>
 
-            {/* Hairline Divider */}
+              {/* Undo / Redo */}
+              <button
+                type="button"
+                disabled={!canUndo}
+                onClick={onUndo}
+                title={t('ink.undo')}
+                aria-label={t('ink.undo')}
+                className={`${toolBtnSizeClass} inline-flex items-center justify-center rounded-xl border border-transparent hover:border-current/40 cursor-pointer disabled:opacity-35 shrink-0`}
+              >
+                <Undo2 className={toolIconSizeClass} />
+              </button>
+              <button
+                type="button"
+                disabled={!canRedo}
+                onClick={onRedo}
+                title={t('ink.redo')}
+                aria-label={t('ink.redo')}
+                className={`${toolBtnSizeClass} inline-flex items-center justify-center rounded-xl border border-transparent hover:border-current/40 cursor-pointer disabled:opacity-35 shrink-0`}
+              >
+                <Redo2 className={toolIconSizeClass} />
+              </button>
+
+              {/* Show / Hide Ink */}
+              <button
+                type="button"
+                onClick={() => setShowInk((v) => !v)}
+                title={showInk ? t('ink.hideInk') : t('ink.showInk')}
+                aria-label={showInk ? t('ink.hideInk') : t('ink.showInk')}
+                className={`${toolBtnSizeClass} inline-flex items-center justify-center rounded-xl border-[1.5px] cursor-pointer shrink-0 ${
+                  showInk
+                    ? 'border-transparent hover:border-current/40'
+                    : 'border-current fill-cream'
+                }`}
+              >
+                {showInk ? (
+                  <Eye className={toolIconSizeClass} />
+                ) : (
+                  <EyeOff className={toolIconSizeClass} />
+                )}
+              </button>
+
+              {/* 2-Click Clear */}
+              <button
+                type="button"
+                disabled={strokeCount === 0}
+                onClick={handleClearClick}
+                title={
+                  confirmClear ? t('ink.clearConfirmTitle') : t('ink.clear')
+                }
+                aria-label={t('ink.clear')}
+                className={`${
+                  confirmClear
+                    ? 'min-h-[34px] min-w-[34px] px-1.5 py-1 bg-[#C82829] text-white border-[#1E1D1B] text-[9.5px] font-black'
+                    : `${toolBtnSizeClass} border-transparent hover:border-current/40 hover:bg-[var(--fill-coral)]`
+                } inline-flex items-center justify-center rounded-xl border-[1.5px] cursor-pointer disabled:opacity-35 shrink-0`}
+              >
+                {confirmClear ? (
+                  <span>{t('ink.clearConfirm')}</span>
+                ) : (
+                  <Trash2 className={toolIconSizeClass} />
+                )}
+              </button>
+
+              {/* Passive AI Awareness Indicator Dot */}
+              {badgeCount > 0 && (
+                <span
+                  title={t('ink.aiAwareTitle', { count: badgeCount })}
+                  className="px-1.5 py-0.5 rounded-full border border-current fill-mint text-[9px] font-black leading-none inline-flex items-center gap-0.5 shrink-0"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#15803D]" />
+                  {badgeCount}
+                </span>
+              )}
+
+              {/* Mobile Compact / Standard Dock Size Toggle */}
+              {isNarrowMobile && (
+                <button
+                  type="button"
+                  data-testid="ink-dock-compact-toggle"
+                  onClick={() => setInkDockCompact(!inkDockCompact)}
+                  title={t('mobile.ink.compactToggle')}
+                  aria-label={t('mobile.ink.compactToggle')}
+                  aria-pressed={inkDockCompact}
+                  className={`${toolBtnSizeClass} inline-flex items-center justify-center rounded-xl border-[1.5px] transition-colors cursor-pointer shrink-0 ${
+                    inkDockCompact
+                      ? 'border-current/45 fill-paper hover:bg-[var(--bg-muted)]'
+                      : 'border-current fill-lilac shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                  }`}
+                >
+                  {inkDockCompact ? (
+                    <Maximize2 className={toolIconSizeClass} />
+                  ) : (
+                    <Minimize2 className={toolIconSizeClass} />
+                  )}
+                </button>
+              )}
+            </div>
+
+            {/* Crisp Hairline Divider Separating Tools Strip from Pinned Close Slot */}
             <span
+              aria-hidden="true"
               className={
                 isVerticalDock
-                  ? 'w-5 h-[1.5px] bg-current/25 my-0.5'
-                  : 'h-5 w-[1.5px] bg-current/25 mx-0.5'
+                  ? 'w-6 h-[1.5px] bg-current/30 shrink-0'
+                  : 'h-6 w-[1.5px] bg-current/30 shrink-0'
               }
             />
 
-            {/* Undo / Redo */}
-            <button
-              type="button"
-              disabled={!canUndo}
-              onClick={onUndo}
-              title={t('ink.undo')}
-              aria-label={t('ink.undo')}
-              className="p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border border-transparent hover:border-current/40 touch-none cursor-pointer disabled:opacity-35 shrink-0"
-            >
-              <Undo2 className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              disabled={!canRedo}
-              onClick={onRedo}
-              title={t('ink.redo')}
-              aria-label={t('ink.redo')}
-              className="p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border border-transparent hover:border-current/40 touch-none cursor-pointer disabled:opacity-35 shrink-0"
-            >
-              <Redo2 className="w-3.5 h-3.5" />
-            </button>
-
-            {/* Show / Hide Ink */}
-            <button
-              type="button"
-              onClick={() => setShowInk((v) => !v)}
-              title={showInk ? t('ink.hideInk') : t('ink.showInk')}
-              aria-label={showInk ? t('ink.hideInk') : t('ink.showInk')}
-              className={`p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] touch-none cursor-pointer shrink-0 ${
-                showInk
-                  ? 'border-transparent hover:border-current/40'
-                  : 'border-current fill-cream'
-              }`}
-            >
-              {showInk ? (
-                <Eye className="w-3.5 h-3.5" />
-              ) : (
-                <EyeOff className="w-3.5 h-3.5" />
-              )}
-            </button>
-
-            {/* 2-Click Clear */}
-            <button
-              type="button"
-              disabled={strokeCount === 0}
-              onClick={handleClearClick}
-              title={confirmClear ? t('ink.clearConfirmTitle') : t('ink.clear')}
-              aria-label={t('ink.clear')}
-              className={`[@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] touch-none cursor-pointer disabled:opacity-35 shrink-0 ${
-                confirmClear
-                  ? 'px-1.5 py-1 bg-[#C82829] text-white border-[#1E1D1B] text-[9.5px] font-black'
-                  : 'p-1.5 border-transparent hover:border-current/40 hover:bg-[var(--fill-coral)]'
-              }`}
-            >
-              {confirmClear ? (
-                <span>{t('ink.clearConfirm')}</span>
-              ) : (
-                <Trash2 className="w-3.5 h-3.5" />
-              )}
-            </button>
-
-            {/* Passive AI Awareness Indicator Dot */}
-            {badgeCount > 0 && (
-              <span
-                title={t('ink.aiAwareTitle', { count: badgeCount })}
-                className="px-1.5 py-0.5 rounded-full border border-current fill-mint text-[9px] font-black leading-none inline-flex items-center gap-0.5 shrink-0"
+            {/* Region 2: Pinned Non-Scrolling Close / Exit Slot (Always Reachable!) */}
+            <div className="shrink-0 flex items-center justify-center">
+              <button
+                type="button"
+                data-testid="ink-dock-close"
+                onClick={() => {
+                  setOpenFlyout(null);
+                  setDockOpen(false);
+                  if (isNarrowMobile) {
+                    setDrawMode(false);
+                  }
+                }}
+                title={
+                  isNarrowMobile
+                    ? t('mobile.ink.exitDraw')
+                    : t('ink.collapseTitle')
+                }
+                aria-label={t('mobile.ink.closeDock')}
+                className={`min-h-[38px] min-w-[38px] p-1.5 inline-flex items-center justify-center rounded-xl border-[1.5px] border-current cursor-pointer shrink-0 transition-opacity ${
+                  isNarrowMobile
+                    ? 'bg-[var(--ink)] text-[var(--bg-surface)] hover:opacity-90'
+                    : 'fill-cream hover:bg-[var(--fill-sky)]'
+                }`}
               >
-                <span className="w-1.5 h-1.5 rounded-full bg-[#15803D]" />
-                {badgeCount}
-              </span>
-            )}
+                {isNarrowMobile ? (
+                  <X className="w-4 h-4 stroke-[2.5]" />
+                ) : (
+                  <CollapseChevronIcon className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+          </div>
+        )}
 
-            {/* Collapse Dock Only (keeps active drawing tool ready unobstructed!) */}
-            <button
-              type="button"
-              onClick={() => {
-                setOpenFlyout(null);
-                setDockOpen(false);
+        {/* Viewport-Clamped Portaled Flyout: Shapes */}
+        {isDockOpen &&
+          openFlyout === 'shapes' &&
+          flyoutPopoverPos &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div
+              ref={flyoutPopoverRef}
+              data-testid="ink-shapes-options"
+              data-ink-overlay="true"
+              data-no-ai-context="true"
+              data-no-swipe="true"
+              style={{
+                position: 'fixed',
+                top: flyoutPopoverPos.top,
+                left: flyoutPopoverPos.left,
+                maxWidth: 'calc(100vw - 24px)',
+                transform: flyoutPopoverPos.placeAbove
+                  ? 'translateY(-100%)'
+                  : undefined,
               }}
-              title={t('ink.collapseTitle')}
-              aria-label={t('ink.collapse')}
-              className="p-1.5 [@media(pointer:coarse)]:min-h-[34px] [@media(pointer:coarse)]:min-w-[34px] inline-flex items-center justify-center rounded-xl border-[1.5px] border-current/70 fill-cream hover:bg-[var(--fill-sky)] touch-none cursor-pointer shrink-0"
+              className="z-[85] rounded-xl border-2 border-current fill-paper shadow-[4px_4px_0_var(--shadow-ink)] p-1.5 flex flex-wrap items-center gap-1 select-none"
             >
-              <CollapseChevronIcon className="w-3.5 h-3.5" />
-            </button>
+              {SHAPE_OPTIONS.map(({ id, labelKey, Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => handleSelectTool(id)}
+                  title={t(labelKey)}
+                  className={`min-h-[34px] px-2.5 py-1 rounded-lg border-[1.5px] text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
+                    activeTool === id
+                      ? 'border-current fill-lilac shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                      : 'border-transparent hover:border-current/40'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t(labelKey)}</span>
+                </button>
+              ))}
+            </div>,
+            document.body
+          )}
 
-            {/* Flat 1-Level Inward Flyout: Shapes */}
-            {openFlyout === 'shapes' && (
-              <div
-                className={`absolute ${flyoutPositionClass} rounded-xl border-2 border-current fill-paper shadow-[3px_3px_0_var(--shadow-ink)] p-1.5 flex items-center gap-1 z-40 whitespace-nowrap`}
-              >
-                {SHAPE_OPTIONS.map(({ id, labelKey, Icon }) => (
+        {/* Viewport-Clamped Portaled Flyout: 5 Colors + 3 Stroke Widths */}
+        {isDockOpen &&
+          openFlyout === 'style' &&
+          flyoutPopoverPos &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div
+              ref={flyoutPopoverRef}
+              data-testid="ink-style-options"
+              data-ink-overlay="true"
+              data-no-ai-context="true"
+              data-no-swipe="true"
+              style={{
+                position: 'fixed',
+                top: flyoutPopoverPos.top,
+                left: flyoutPopoverPos.left,
+                width: flyoutPopoverPos.width,
+                transform: flyoutPopoverPos.placeAbove
+                  ? 'translateY(-100%)'
+                  : undefined,
+              }}
+              className="z-[85] rounded-xl border-2 border-current fill-paper shadow-[4px_4px_0_var(--shadow-ink)] p-2 flex flex-col gap-2 select-none max-w-[calc(100vw-24px)]"
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                {INK_COLORS.map((preset) => (
                   <button
-                    key={id}
+                    key={preset.id}
                     type="button"
-                    onClick={() => handleSelectTool(id)}
-                    title={t(labelKey)}
-                    className={`px-2 py-1 rounded-lg border-[1.5px] text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
-                      activeTool === id
-                        ? 'border-current fill-lilac shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                        : 'border-transparent hover:border-current/40'
+                    onClick={() => {
+                      setActiveColor(preset.hex);
+                      if (activeTool === 'eraser') setActiveTool('pen');
+                    }}
+                    title={t(COLOR_LABEL_KEYS[preset.id])}
+                    aria-label={t(COLOR_LABEL_KEYS[preset.id])}
+                    className={`w-6 h-6 [@media(pointer:fine)]:w-5 [@media(pointer:fine)]:h-5 rounded-full border-[1.5px] border-current cursor-pointer transition-transform ${
+                      activeColor === preset.hex
+                        ? 'ring-2 ring-current ring-offset-1 scale-110'
+                        : 'hover:scale-105'
+                    }`}
+                    style={{ backgroundColor: preset.hex }}
+                  />
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1 pt-1 border-t border-dashed border-current/25">
+                {INK_WIDTHS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveWidth(preset.width);
+                      setOpenFlyout(null);
+                    }}
+                    className={`flex-1 min-h-[34px] px-2 py-1 rounded-lg border-[1.5px] text-[10.5px] font-black inline-flex items-center justify-center gap-1 cursor-pointer ${
+                      activeWidth === preset.width
+                        ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                        : 'border-transparent hover:border-current/35'
                     }`}
                   >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span>{t(labelKey)}</span>
+                    <span
+                      className="rounded-full bg-current inline-block shrink-0"
+                      style={{
+                        width: Math.max(4, preset.width + 2),
+                        height: Math.max(4, preset.width + 2),
+                      }}
+                    />
+                    <span>{t(WIDTH_LABEL_KEYS[preset.id])}</span>
                   </button>
                 ))}
               </div>
-            )}
-
-            {/* Flat 1-Level Inward Flyout: 5 Colors + 3 Stroke Widths */}
-            {openFlyout === 'style' && (
-              <div
-                className={`absolute ${flyoutPositionClass} rounded-xl border-2 border-current fill-paper shadow-[3px_3px_0_var(--shadow-ink)] p-2 flex flex-col gap-2 z-40`}
-              >
-                <div className="flex items-center gap-1.5">
-                  {INK_COLORS.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => {
-                        setActiveColor(preset.hex);
-                        if (activeTool === 'eraser') setActiveTool('pen');
-                      }}
-                      title={t(COLOR_LABEL_KEYS[preset.id])}
-                      aria-label={t(COLOR_LABEL_KEYS[preset.id])}
-                      className={`w-5 h-5 rounded-full border-[1.5px] border-current cursor-pointer transition-transform ${
-                        activeColor === preset.hex
-                          ? 'ring-2 ring-current ring-offset-1 scale-110'
-                          : 'hover:scale-105'
-                      }`}
-                      style={{ backgroundColor: preset.hex }}
-                    />
-                  ))}
-                </div>
-
-                <div className="flex items-center gap-1 pt-1 border-t border-dashed border-current/25">
-                  {INK_WIDTHS.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => {
-                        setActiveWidth(preset.width);
-                        setOpenFlyout(null);
-                      }}
-                      className={`flex-1 px-2 py-1 rounded-lg border-[1.5px] text-[10.5px] font-black inline-flex items-center justify-center gap-1 cursor-pointer ${
-                        activeWidth === preset.width
-                          ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                          : 'border-transparent hover:border-current/35'
-                      }`}
-                    >
-                      <span
-                        className="rounded-full bg-current inline-block shrink-0"
-                        style={{
-                          width: Math.max(4, preset.width + 2),
-                          height: Math.max(4, preset.width + 2),
-                        }}
-                      />
-                      <span>{t(WIDTH_LABEL_KEYS[preset.id])}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
+            </div>,
+            document.body
+          )}
 
         {/* Viewport-Clamped GoodNotes Eraser Options Popover (Mode + 3 Sizes + Highlighter-Only) */}
         {isDockOpen &&
           openFlyout === 'eraser' &&
-          eraserPopoverPos &&
+          flyoutPopoverPos &&
           typeof document !== 'undefined' &&
           createPortal(
             <div
-              ref={eraserPopoverRef}
+              ref={flyoutPopoverRef}
               data-testid="ink-eraser-options"
               data-ink-overlay="true"
               data-no-ai-context="true"
+              data-no-swipe="true"
               style={{
                 position: 'fixed',
-                top: eraserPopoverPos.top,
-                left: eraserPopoverPos.left,
-                width: eraserPopoverPos.width,
-                transform: eraserPopoverPos.placeAbove
+                top: flyoutPopoverPos.top,
+                left: flyoutPopoverPos.left,
+                width: flyoutPopoverPos.width,
+                transform: flyoutPopoverPos.placeAbove
                   ? 'translateY(-100%)'
                   : undefined,
               }}
-              className="z-[85] rounded-xl border-2 border-current fill-paper shadow-[4px_4px_0_var(--shadow-ink)] p-2.5 space-y-2.5 select-none max-w-[calc(100vw-24px)]"
+              className="z-[85] rounded-xl border-2 border-current fill-paper shadow-[4px_4px_0_var(--shadow-ink)] p-2.5 space-y-2.5 select-none max-w-[calc(100vw-24px)] max-h-[calc(100dvh-24px)] overflow-y-auto"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-black inline-flex items-center gap-1">
@@ -1497,8 +1703,8 @@ export function InkAnnotationOverlay({
       }
       if (!hideDock) {
         const visibleH = scrollParent
-          ? Math.max(220, Math.min(h, scrollParent.clientHeight - 20))
-          : Math.max(160, h);
+          ? Math.max(140, Math.min(h, scrollParent.clientHeight - 16))
+          : Math.max(140, h);
         setViewportHeight((prev) => (prev === visibleH ? prev : visibleH));
       }
     };
@@ -1999,6 +2205,7 @@ export function InkAnnotationOverlay({
   return (
     <div
       ref={rootRef}
+      data-ink-drawing={isDrawMode ? 'true' : undefined}
       onPointerDownCapture={handleRootPointerDownCapture}
       className={`relative w-full min-w-0 flex-1 ${
         hasCustomMinHeight ? '' : 'min-h-full'
@@ -2028,6 +2235,8 @@ export function InkAnnotationOverlay({
       <svg
         ref={svgRef}
         data-ink-overlay="true"
+        data-ink-canvas="true"
+        data-ink-drawing={isDrawMode ? 'true' : undefined}
         viewBox={`0 0 ${surfaceSize.w} ${surfaceSize.h}`}
         preserveAspectRatio="none"
         onPointerEnter={updateEraserCursorFromEvent}

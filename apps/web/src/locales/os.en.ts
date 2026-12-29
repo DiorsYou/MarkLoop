@@ -971,4 +971,14 @@ export const osEn: OsMessages = {
   'fun.petAi.miniChatSendAria': 'Send message to pet',
   'fun.petAi.miniChatClear': 'Clear',
   'fun.petAi.miniChatError': 'Your buddy zoned out—check AI settings and try again',
+
+  // Mobile UX & Navigation Overhaul
+  'mobile.back.exitPrompt': 'Press back again to exit MarkLoop',
+  'mobile.nav.backHome': 'Back to home',
+  'mobile.font.label': 'Font Size',
+  'mobile.font.compact': 'Compact',
+  'mobile.font.normal': 'Normal',
+  'mobile.font.large': 'Large',
+  'mobile.sheet.close': 'Close sheet',
+  'mobile.sheet.resizeAria': 'Drag to resize sheet height, swipe down to close',
 };

@@ -62,6 +62,14 @@ const AMBIENT_OPTIONS: Array<{
 ];
 
 export function StudyMascotDock() {
+  // Desktop mascot / pet surfaces are strictly Electron desktop-app only.
+  // Never mount store subscriptions, mood/stamp timers, or floating UI in web browsers or Capacitor APK.
+  if (!isDesktopApp()) return null;
+  return <DesktopStudyMascotDock />;
+}
+
+function DesktopStudyMascotDock() {
+  const desktopMode = isDesktopApp();
   const { locale, t } = useOsI18n();
   const mascotEnabled = useOSStore((s) => s.mascotEnabled);
   const mascotId = useOSStore((s) => s.mascotId);
@@ -108,8 +116,9 @@ export function StudyMascotDock() {
   );
 
   useEffect(() => {
+    if (!desktopMode) return;
     setCustomNameDraft(customMascot?.name ?? '');
-  }, [customMascot?.name]);
+  }, [desktopMode, customMascot?.name]);
 
   const showBubble = (text: string, durationMs = 4500) => {
     setBubbleText(text);
@@ -132,17 +141,17 @@ export function StudyMascotDock() {
 
   // Show speech bubble when mascot mood updates
   useEffect(() => {
-    if (!mascotEnabled) return;
+    if (!desktopMode || !mascotEnabled) return;
     if (mascotMood.seq === 0 || mascotMood.seq === lastMoodSeqRef.current) return;
     lastMoodSeqRef.current = mascotMood.seq;
     const text =
       mascotMood.customQuote || getMascotQuote(mascotId, mascotMood.mood, locale);
     showBubble(text, mascotMood.mood === 'thinking' ? 3500 : 4800);
-  }, [mascotEnabled, mascotMood, mascotId, locale]);
+  }, [desktopMode, mascotEnabled, mascotMood, mascotId, locale]);
 
   // Celebrate newly unlocked stamp inside speech bubble
   useEffect(() => {
-    if (!mascotEnabled || !recentUnlockedStampId) return;
+    if (!desktopMode || !mascotEnabled || !recentUnlockedStampId) return;
     const def = getStudyStampDef(recentUnlockedStampId);
     if (def) {
       showBubble(
@@ -150,11 +159,11 @@ export function StudyMascotDock() {
         5500,
       );
     }
-  }, [mascotEnabled, recentUnlockedStampId, locale, t]);
+  }, [desktopMode, mascotEnabled, recentUnlockedStampId, locale, t]);
 
   // Close popover on Escape or outside click
   useEffect(() => {
-    if (!popoverOpen) return;
+    if (!desktopMode || !popoverOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (
@@ -177,11 +186,10 @@ export function StudyMascotDock() {
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [popoverOpen]);
+  }, [desktopMode, popoverOpen]);
 
-  // Zero duplicate mascots: when floating native Windows Desktop Pet is open, hide in-window dock
-  const desktopMode = isDesktopApp();
-  if (!mascotEnabled || (desktopMode && desktopPetOpen)) return null;
+  // Strictly Electron desktop-app only; zero duplicate mascots when native floating Desktop Pet is open.
+  if (!desktopMode || !mascotEnabled || desktopPetOpen) return null;
 
   const unlockedCount = studyStampStats.unlockedStamps.length;
   const totalStamps = STUDY_STAMP_DEFS.length;

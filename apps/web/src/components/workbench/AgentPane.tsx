@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type {
   AgentChatRequest,
@@ -34,6 +34,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  Plus,
   Quote,
   RotateCcw,
   Send,
@@ -55,6 +56,18 @@ import {
   type ReferenceFileItem,
 } from '../../lib/api';
 import { captureCurrentView, isDesktopApp } from '../../lib/desktop';
+import { useIsDesktopViewport } from '../../lib/viewport';
+import {
+  BACK_PRIORITY,
+  DragResizeHandle,
+  MOBILE_COMPOSER_MAX_HEIGHT,
+  MOBILE_COMPOSER_MIN_HEIGHT,
+  MobileBottomSheet,
+  useBackHandler,
+  useMobileKeyboardOpen,
+  useMobilePrefs,
+  type MobileFontScale,
+} from '../../mobile';
 import {
   getPluginChatScopeId,
   useOSStore,
@@ -213,6 +226,15 @@ const MODE_OPTIONS: Array<{
   },
 ];
 
+const MOBILE_FONT_SCALE_OPTIONS: Array<{
+  id: MobileFontScale;
+  labelKey: WorkbenchMessageKey;
+}> = [
+  { id: 'compact', labelKey: 'mobile.font.compact' },
+  { id: 'normal', labelKey: 'mobile.font.normal' },
+  { id: 'large', labelKey: 'mobile.font.large' },
+];
+
 const SKILL_CATEGORY_META: Record<
   LearningSkillDefinition['category'],
   { labelKey: WorkbenchMessageKey; fill: string }
@@ -354,6 +376,23 @@ export function AgentPane({
   compactHeader = false,
 }: AgentPaneProps) {
   const { locale, t } = useWorkbenchI18n();
+  const isDesktop = useIsDesktopViewport(1024);
+  const { keyboardOpen } = useMobileKeyboardOpen();
+  const {
+    fontScale,
+    setFontScale,
+    agentComposerHeightPx,
+    setAgentComposerHeightPx,
+    agentHeaderExpanded,
+    setAgentHeaderExpanded,
+  } = useMobilePrefs();
+  const [moreToolsOpen, setMoreToolsOpen] = useState(false);
+  const [composerDraftHeightPx, setComposerDraftHeightPx] = useState<number | null>(null);
+  const [headerDragHeightPx, setHeaderDragHeightPx] = useState<number | null>(null);
+  const [viewportHeight, setViewportHeight] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerHeight : 720
+  );
+  const mobileExpandedHeaderRef = useRef<HTMLDivElement | null>(null);
   const [mode, setMode] = useState<AgentChatRequest['mode']>('explain');
   const defaultReasoningEffort = useOSStore(
     (s) => s.preferences.defaultReasoningEffort
@@ -619,16 +658,51 @@ export function AgentPane({
   }, [loadPluginChatSessions, plugin.id]);
 
   const openHistoryPopover = useCallback(() => {
-    updateHistoryPopoverPosition();
+    if (isDesktop) {
+      updateHistoryPopoverPosition();
+    } else {
+      setMoreToolsOpen(false);
+    }
     setHistoryOpen(true);
     void loadChatSessions(activeScopeId);
     void refreshLibraryGroups();
   }, [
     activeScopeId,
+    isDesktop,
     loadChatSessions,
     refreshLibraryGroups,
     updateHistoryPopoverPosition,
   ]);
+
+  // Track mobile viewport height & clear transient mobile overlays on desktop transition
+  useEffect(() => {
+    if (isDesktop) {
+      setMoreToolsOpen(false);
+      setComposerDraftHeightPx(null);
+      setHeaderDragHeightPx(null);
+      return;
+    }
+    if (typeof window === 'undefined') return;
+    const onResize = () => setViewportHeight(window.innerHeight);
+    onResize();
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => window.removeEventListener('resize', onResize);
+  }, [isDesktop]);
+
+  const mobileComposerMaxHeight = Math.max(
+    MOBILE_COMPOSER_MIN_HEIGHT + 40,
+    Math.min(MOBILE_COMPOSER_MAX_HEIGHT, Math.round(viewportHeight * 0.62))
+  );
+
+  const activeCustomComposerHeight =
+    composerDraftHeightPx !== null
+      ? composerDraftHeightPx
+      : agentComposerHeightPx !== null
+        ? Math.min(agentComposerHeightPx, mobileComposerMaxHeight)
+        : null;
+
+  const isMobileHeaderExpanded =
+    !isDesktop && agentHeaderExpanded && !keyboardOpen;
 
   // Load active scope sessions on scope/card switch
   useEffect(() => {
@@ -641,9 +715,9 @@ export function AgentPane({
     void loadPluginChatSessions(plugin.id);
   }, [plugin.id, loadPluginChatSessions]);
 
-  // Keep viewport-clamped History popover anchored & dismiss on Escape / outside-click
+  // Keep viewport-clamped History popover anchored & dismiss on Escape / outside-click (desktop only; MobileBottomSheet handles mobile)
   useEffect(() => {
-    if (!historyOpen) return;
+    if (!historyOpen || !isDesktop) return;
     updateHistoryPopoverPosition();
 
     const handleMouseDown = (e: MouseEvent) => {
@@ -670,7 +744,7 @@ export function AgentPane({
       window.removeEventListener('resize', updateHistoryPopoverPosition);
       window.removeEventListener('scroll', updateHistoryPopoverPosition, true);
     };
-  }, [historyOpen, updateHistoryPopoverPosition]);
+  }, [historyOpen, isDesktop, updateHistoryPopoverPosition]);
 
   const updateVoiceMenuPosition = useCallback(() => {
     if (typeof window === 'undefined') return;
@@ -730,6 +804,7 @@ export function AgentPane({
     setMentionedRefNames([]);
     setMentionedStickyIds([]);
     setManualMenu(null);
+    setMoreToolsOpen(false);
     setHistoryOpen(false);
     await startNewSession(activeScopeId);
     if (hadMessages || fromClearCommand) {
@@ -1193,6 +1268,50 @@ export function AgentPane({
     }
   };
 
+  // Unified mobile/hardware back-button handling for AgentPane overlays
+  useBackHandler(
+    BACK_PRIORITY.POPOVER,
+    Boolean(activePaletteKind || voiceMenuOpen || moreToolsOpen),
+    () => {
+      if (activePaletteKind) {
+        closePalette();
+        return true;
+      }
+      if (voiceMenuOpen) {
+        setVoiceMenuOpen(false);
+        return true;
+      }
+      if (moreToolsOpen) {
+        setMoreToolsOpen(false);
+        return true;
+      }
+      return false;
+    }
+  );
+
+  // MobileBottomSheet already registers BACK_PRIORITY.MODAL on mobile; only register on desktop
+  useBackHandler(BACK_PRIORITY.MODAL, isDesktop && historyOpen, () => {
+    setHistoryOpen(false);
+    return true;
+  });
+
+  // Auto-grow mobile capsule textarea smoothly up to 112px in auto mode, or apply custom dragged height
+  useLayoutEffect(() => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    if (isDesktop) {
+      ta.style.height = '';
+      return;
+    }
+    if (activeCustomComposerHeight !== null) {
+      ta.style.height = `${Math.max(40, activeCustomComposerHeight - 36)}px`;
+      return;
+    }
+    ta.style.height = 'auto';
+    const nextHeight = Math.min(112, Math.max(36, ta.scrollHeight));
+    ta.style.height = `${nextHeight}px`;
+  }, [input, isDesktop, activeCustomComposerHeight]);
+
   const stripTriggerFromInput = () => {
     if (!detectedTrigger) return;
     const before = input.slice(0, detectedTrigger.start);
@@ -1521,6 +1640,9 @@ export function AgentPane({
   ) => {
     const payload = prepareOutgoingPayload(overrideMessage, overrideMode);
     if (!payload) return;
+    if (!isDesktop) {
+      setMoreToolsOpen(false);
+    }
     isNearBottomRef.current = true;
 
     const modelSupportsVision = Boolean(
@@ -1828,10 +1950,356 @@ export function AgentPane({
     setReasoningEffort(next.id);
   };
 
+  const currentModeMeta =
+    MODE_OPTIONS.find((item) => item.id === mode) ?? MODE_OPTIONS[0];
+
+  const mobileScopeShortLabel = pinnedChatScope
+    ? pinnedScopeLabel
+    : chatScopeMode === 'plugin'
+      ? t('agent.scope.pluginBtn')
+      : t('agent.scope.cardBtn');
+
+  const hasNonDefaultReasoning = reasoningEffort !== defaultReasoningEffort;
+  const hasNonDefaultVoice = tutorStyle !== 'default';
+  const hasMobileActiveChips =
+    Boolean(pendingAgentAttachment) ||
+    hasContextChips ||
+    hasNonDefaultReasoning ||
+    hasNonDefaultVoice;
+  const hasMobileNonDefaultTools =
+    hasMobileActiveChips ||
+    activePaletteKind !== null ||
+    agentComposerHeightPx !== null;
+
+  const handleToggleMobileHeader = () => {
+    if (keyboardOpen) {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      setHeaderDragHeightPx(null);
+      setAgentHeaderExpanded(true);
+      return;
+    }
+    setHeaderDragHeightPx(null);
+    setAgentHeaderExpanded(!agentHeaderExpanded);
+  };
+
   const hasDraftToSend =
     input.trim().length > 0 ||
     activeSkill !== null ||
     pendingAgentAttachment !== null;
+
+  const renderHistoryBody = (isMobileSheet: boolean) => (
+    <>
+      {/* 2-Tab Switcher: Current Scope vs Full Library Grouped by Card */}
+      <div
+        className={
+          isMobileSheet
+            ? 'mb-3 p-1 rounded-xl border border-current/25 bg-[var(--bg-muted)] grid grid-cols-2 gap-1.5'
+            : 'px-2 py-1.5 border-b border-current/25 bg-[var(--bg-muted)] grid grid-cols-2 gap-1'
+        }
+      >
+        <button
+          type="button"
+          data-testid="history-tab-current"
+          onClick={() => setHistoryTab('current')}
+          className={`${
+            isMobileSheet ? 'min-h-[38px] px-2.5 py-1.5 text-xs' : 'px-2 py-1 text-[10.5px]'
+          } rounded-lg border font-black inline-flex items-center justify-center gap-1 transition-colors cursor-pointer touch-manipulation ${
+            historyTab === 'current'
+              ? 'border-current fill-sky shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+              : 'border-current/35 fill-paper opacity-75 hover:opacity-100'
+          }`}
+        >
+          <span className="truncate">{t('agent.session.tabCurrent')}</span>
+          <span className="px-1 rounded border border-current/40 fill-paper text-[9px] font-mono leading-tight shrink-0">
+            {sessions.length}
+          </span>
+        </button>
+        <button
+          type="button"
+          data-testid="history-tab-library"
+          onClick={() => {
+            setHistoryTab('library');
+            void refreshLibraryGroups();
+          }}
+          className={`${
+            isMobileSheet ? 'min-h-[38px] px-2.5 py-1.5 text-xs' : 'px-2 py-1 text-[10.5px]'
+          } rounded-lg border font-black inline-flex items-center justify-center gap-1 transition-colors cursor-pointer touch-manipulation ${
+            historyTab === 'library'
+              ? 'border-current fill-lilac shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+              : 'border-current/35 fill-paper opacity-75 hover:opacity-100'
+          }`}
+        >
+          <span className="truncate">{t('agent.session.tabLibrary')}</span>
+          <span className="px-1 rounded border border-current/40 fill-paper text-[9px] font-mono leading-tight shrink-0">
+            {totalLibrarySessions}
+          </span>
+        </button>
+      </div>
+
+      <div
+        className={
+          isMobileSheet
+            ? 'space-y-2'
+            : 'p-2 space-y-1.5 max-h-[310px] overflow-y-auto overflow-x-hidden ink-scroll'
+        }
+      >
+        {historyTab === 'current' ? (
+          sessions.length === 0 ? (
+            <div className="py-5 px-2 text-center text-[11px] font-bold opacity-75 leading-relaxed">
+              {t('agent.session.empty')}
+            </div>
+          ) : (
+            sessions.map((sess) => {
+              const busy = actingSessionId === sess.id;
+              return (
+                <div
+                  key={sess.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => void handleResumeSession(sess)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      void handleResumeSession(sess);
+                    }
+                  }}
+                  title={t('agent.session.resumeTitle')}
+                  className={`rounded-xl border-[1.5px] ${
+                    isMobileSheet ? 'p-2.5' : 'p-2'
+                  } transition-colors cursor-pointer space-y-1 min-w-0 touch-manipulation ${
+                    sess.active
+                      ? 'border-current fill-mint shadow-[2px_2px_0_var(--shadow-ink)]'
+                      : 'border-current/60 bg-[var(--bg-muted)] hover:bg-[var(--fill-cream)]'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-1.5 min-w-0">
+                    <div className="min-w-0 flex items-center gap-1 flex-1">
+                      {sess.active && (
+                        <span className="px-1 py-[1px] rounded border border-current fill-paper text-[9px] font-black shrink-0">
+                          {t('agent.session.activeBadge')}
+                        </span>
+                      )}
+                      <span className="text-[11.5px] font-black truncate">
+                        {sess.title || t('agent.session.untitled')}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy || isStreamingHere}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleDeleteSession(activeScopeId, sess.id);
+                      }}
+                      aria-label={t('agent.session.deleteAria')}
+                      title={t('agent.session.deleteAria')}
+                      className={`${
+                        isMobileSheet ? 'p-1.5' : 'p-0.5'
+                      } rounded border border-current/40 fill-paper hover:bg-[var(--fill-coral)] cursor-pointer disabled:opacity-45 shrink-0 touch-manipulation`}
+                    >
+                      {busy ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-3 h-3" />
+                      )}
+                    </button>
+                  </div>
+
+                  {sess.preview && (
+                    <p className="m-0 text-[10.5px] font-medium opacity-80 line-clamp-2 leading-snug break-words">
+                      {sess.preview}
+                    </p>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2 text-[9.5px] font-bold opacity-70">
+                    <span>
+                      {t('agent.session.msgCount', {
+                        count: sess.messageCount,
+                      })}
+                    </span>
+                    <span>{formatSessionTime(sess.updatedAt, locale)}</span>
+                  </div>
+                </div>
+              );
+            })
+          )
+        ) : loadingLibraryGroups && pluginChatGroups.length === 0 ? (
+          <div className="py-6 px-2 text-center text-[11px] font-bold opacity-75 inline-flex items-center justify-center gap-1.5 w-full">
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            <span>{t('agent.session.libraryLoading')}</span>
+          </div>
+        ) : pluginChatGroups.length === 0 ? (
+          <div className="py-5 px-2 text-center text-[11px] font-bold opacity-75 leading-relaxed">
+            {t('agent.session.libraryEmpty')}
+          </div>
+        ) : (
+          <div className="space-y-2.5 min-w-0">
+            {pluginChatGroups.map((group) => {
+              const resolvedGroupLabel =
+                group.scopeKind === 'plugin'
+                  ? t('agent.scope.pluginGroupLabel')
+                  : (group.cardId && cardTitleById.get(group.cardId)) ||
+                    group.label;
+              return (
+                <div
+                  key={group.scopeId}
+                  data-testid={`history-group-${group.scopeKind}`}
+                  className="space-y-1 min-w-0"
+                >
+                  <div className="flex items-center justify-between gap-1.5 px-1 text-[10px] font-black opacity-85 min-w-0">
+                    <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                      {group.scopeKind === 'plugin' ? (
+                        <Link2 className="w-3 h-3 shrink-0" />
+                      ) : (
+                        <FileText className="w-3 h-3 shrink-0" />
+                      )}
+                      <span className="truncate">{resolvedGroupLabel}</span>
+                    </span>
+                    <span className="px-1 rounded border border-current/35 fill-paper text-[9px] font-mono shrink-0">
+                      {group.sessions.length}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1 min-w-0">
+                    {group.sessions.map((sess) => {
+                      const busy = actingSessionId === sess.id;
+                      const isCurrentActive =
+                        group.scopeId === activeScopeId && sess.active;
+                      return (
+                        <div
+                          key={`${group.scopeId}:${sess.id}`}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() =>
+                            void handleSelectGroupSession(
+                              group,
+                              sess,
+                              resolvedGroupLabel
+                            )
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              void handleSelectGroupSession(
+                                group,
+                                sess,
+                                resolvedGroupLabel
+                              );
+                            }
+                          }}
+                          title={t('agent.session.viewChatTitle')}
+                          className={`rounded-xl border-[1.5px] ${
+                            isMobileSheet ? 'p-2.5' : 'p-2'
+                          } transition-colors cursor-pointer space-y-1 min-w-0 touch-manipulation ${
+                            isCurrentActive
+                              ? 'border-current fill-mint shadow-[2px_2px_0_var(--shadow-ink)]'
+                              : 'border-current/60 bg-[var(--bg-muted)] hover:bg-[var(--fill-cream)]'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-1.5 min-w-0">
+                            <div className="min-w-0 flex items-center gap-1 flex-1">
+                              {isCurrentActive && (
+                                <span className="px-1 py-[1px] rounded border border-current fill-paper text-[9px] font-black shrink-0">
+                                  {t('agent.session.activeBadge')}
+                                </span>
+                              )}
+                              <span className="text-[11.5px] font-black truncate">
+                                {sess.title || t('agent.session.untitled')}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              {group.scopeKind === 'card' &&
+                                group.cardId &&
+                                group.cardId !== activeCard.id && (
+                                  <button
+                                    type="button"
+                                    disabled={busy || isStreamingHere}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleJumpToGroupCard(group, sess);
+                                    }}
+                                    title={t('agent.session.openCardBtnTitle')}
+                                    aria-label={t('agent.session.openCardBtnTitle')}
+                                    className={`${
+                                      isMobileSheet ? 'p-1.5' : 'p-0.5'
+                                    } rounded border border-current/55 fill-paper hover:bg-[var(--fill-cream)] cursor-pointer disabled:opacity-45 shrink-0 touch-manipulation`}
+                                  >
+                                    <BookOpen className="w-3 h-3" />
+                                  </button>
+                                )}
+                              <button
+                                type="button"
+                                data-testid="history-quote-btn"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleQuoteSession(
+                                    resolvedGroupLabel,
+                                    sess
+                                  );
+                                }}
+                                title={t('agent.session.quoteTitle')}
+                                className={`${
+                                  isMobileSheet ? 'px-2 py-1' : 'px-1.5 py-0.5'
+                                } rounded border border-current/55 fill-sky hover:bg-[var(--fill-cream)] text-[9.5px] font-black inline-flex items-center gap-0.5 cursor-pointer shrink-0 touch-manipulation`}
+                              >
+                                <Quote className="w-2.5 h-2.5 shrink-0" />
+                                <span>{t('agent.session.quoteBtn')}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy || isStreamingHere}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleDeleteSession(
+                                    group.scopeId,
+                                    sess.id
+                                  );
+                                }}
+                                aria-label={t('agent.session.deleteAria')}
+                                title={t('agent.session.deleteAria')}
+                                className={`${
+                                  isMobileSheet ? 'p-1.5' : 'p-0.5'
+                                } rounded border border-current/40 fill-paper hover:bg-[var(--fill-coral)] cursor-pointer disabled:opacity-45 shrink-0 touch-manipulation`}
+                              >
+                                {busy ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Trash2 className="w-3 h-3" />
+                                )}
+                              </button>
+                            </div>
+                          </div>
+
+                          {sess.preview && (
+                            <p className="m-0 text-[10.5px] font-medium opacity-80 line-clamp-2 leading-snug break-words">
+                              {sess.preview}
+                            </p>
+                          )}
+
+                          <div className="flex items-center justify-between gap-2 text-[9.5px] font-bold opacity-70">
+                            <span>
+                              {t('agent.session.msgCount', {
+                                count: sess.messageCount,
+                              })}
+                            </span>
+                            <span>
+                              {formatSessionTime(sess.updatedAt, locale)}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </>
+  );
 
   const renderToolActivityStrip = (live: boolean) => {
     if (activeToolActivities.length === 0) return null;
@@ -1897,38 +2365,416 @@ export function AgentPane({
       ref={paneRootRef}
       className="flex flex-col h-full min-h-0 min-w-0 max-w-full overflow-hidden relative fill-paper"
     >
-      {/* Compact Persona, Live Connection & Chat Scope Mode Header */}
-      {!compactHeader && (
-        <div className="px-2.5 py-2 [@media(max-height:680px)]:py-1 border-b-2 border-current bg-[var(--bg-muted)] shrink-0 min-w-0 max-w-full overflow-hidden space-y-1.5 [@media(max-height:680px)]:space-y-1">
-          <div className="flex items-center justify-between gap-1.5 min-w-0 max-w-full">
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1 min-w-0">
-                <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                <span className="text-xs font-black truncate">{plugin.tutorPersona}</span>
+      {isDesktop ? (
+        <>
+          {/* Compact Persona, Live Connection & Chat Scope Mode Header */}
+          {!compactHeader && (
+            <div className="px-2.5 py-2 [@media(max-height:680px)]:py-1 border-b-2 border-current bg-[var(--bg-muted)] shrink-0 min-w-0 max-w-full overflow-hidden space-y-1.5 [@media(max-height:680px)]:space-y-1">
+              <div className="flex items-center justify-between gap-1.5 min-w-0 max-w-full">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1 min-w-0">
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <span className="text-xs font-black truncate">{plugin.tutorPersona}</span>
+                  </div>
+                  <div className="text-[10px] font-bold opacity-70 truncate [@media(max-height:680px)]:hidden">
+                    {activeModelLabel}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  {hasTelemetry && (
+                    <span
+                      className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full border-[1.5px] border-current fill-mint text-[10px] font-black shrink-0"
+                      title={t('agent.telemetryTitle')}
+                    >
+                      <Activity className="w-2.5 h-2.5" />
+                      {t('agent.telemetryBadge')}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={isStreamingHere}
+                    onClick={() => void handleStartNewSession(false)}
+                    title={t('agent.session.newTitle')}
+                    className="min-h-[38px] lg:min-h-0 px-2 lg:px-1.5 py-1.5 lg:py-1 rounded-lg border border-current/55 fill-paper hover:bg-[var(--fill-mint)] text-[11px] lg:text-[10px] font-black inline-flex items-center gap-0.5 transition-colors cursor-pointer disabled:opacity-45 shrink-0 touch-manipulation"
+                  >
+                    <MessageSquarePlus className="w-3.5 h-3.5 lg:w-3 lg:h-3 shrink-0" />
+                    <span>{t('agent.session.newBtn')}</span>
+                  </button>
+                  <button
+                    ref={historyTriggerRef}
+                    type="button"
+                    data-testid="agent-history-btn"
+                    onClick={() => {
+                      if (historyOpen) {
+                        setHistoryOpen(false);
+                      } else {
+                        openHistoryPopover();
+                      }
+                    }}
+                    title={t('agent.session.historyTitle')}
+                    className={`min-h-[38px] lg:min-h-0 px-2 lg:px-1.5 py-1.5 lg:py-1 rounded-lg border text-[11px] lg:text-[10px] font-black inline-flex items-center gap-0.5 transition-colors cursor-pointer shrink-0 touch-manipulation ${
+                      historyOpen
+                        ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                        : 'border-current/55 fill-paper hover:bg-[var(--fill-cream)]'
+                    }`}
+                  >
+                    <History className="w-3.5 h-3.5 lg:w-3 lg:h-3 shrink-0" />
+                    <span>{t('agent.session.historyBtn')}</span>
+                    {(sessions.length > 0 || totalLibrarySessions > 0) && (
+                      <span className="px-1 rounded border border-current/45 fill-cream text-[9px] font-mono leading-tight">
+                        {sessions.length > 0 ? sessions.length : totalLibrarySessions}
+                      </span>
+                    )}
+                  </button>
+                </div>
               </div>
-              <div className="text-[10px] font-bold opacity-70 truncate [@media(max-height:680px)]:hidden">
-                {activeModelLabel}
+
+              {/* 2-Pill Chat Scope Switcher: Per-Card vs Continuous Cross-Card Library Thread */}
+              <div
+                data-testid="agent-scope-switcher"
+                className="flex flex-wrap items-center justify-between gap-1.5 min-w-0 max-w-full"
+              >
+                <div
+                  role="group"
+                  aria-label={t('agent.scope.pluginBtn')}
+                  className="inline-flex items-center p-0.5 rounded-lg border-[1.5px] border-current fill-paper gap-0.5 max-w-full shrink-0"
+                >
+                  <button
+                    type="button"
+                    data-testid="agent-scope-card"
+                    onClick={() => {
+                      if (pinnedChatScope) void unpinChatScope();
+                      void setPluginChatScopeMode(plugin.id, 'card');
+                    }}
+                    title={t('agent.scope.cardTitle')}
+                    className={`px-2 py-0.5 rounded-md text-[10.5px] font-black inline-flex items-center gap-1 transition-colors cursor-pointer touch-manipulation ${
+                      chatScopeMode === 'card' && !pinnedChatScope
+                        ? 'border border-current fill-sky shadow-[1px_1px_0_var(--shadow-ink)]'
+                        : 'border border-transparent opacity-70 hover:opacity-100'
+                    }`}
+                  >
+                    <FileText className="w-2.5 h-2.5 shrink-0" />
+                    <span>{t('agent.scope.cardBtn')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="agent-scope-plugin"
+                    onClick={() => {
+                      if (pinnedChatScope) void unpinChatScope();
+                      void setPluginChatScopeMode(plugin.id, 'plugin');
+                    }}
+                    title={t('agent.scope.pluginTitle')}
+                    className={`px-2 py-0.5 rounded-md text-[10.5px] font-black inline-flex items-center gap-1 transition-colors cursor-pointer touch-manipulation ${
+                      chatScopeMode === 'plugin' && !pinnedChatScope
+                        ? 'border border-current fill-lilac shadow-[1px_1px_0_var(--shadow-ink)]'
+                        : 'border border-transparent opacity-70 hover:opacity-100'
+                    }`}
+                  >
+                    <Link2 className="w-2.5 h-2.5 shrink-0" />
+                    <span>{t('agent.scope.pluginBtn')}</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="agent-pin-scope-toggle"
+                  onClick={() => {
+                    if (pinnedChatScope) {
+                      void unpinChatScope();
+                    } else {
+                      const label =
+                        chatScopeMode === 'plugin'
+                          ? t('agent.scope.pluginGroupLabel')
+                          : activeCard.title;
+                      void pinChatScope({ scopeId: activeScopeId, label });
+                    }
+                  }}
+                  title={
+                    pinnedChatScope
+                      ? t('agent.pin.unpinTitle')
+                      : t('agent.pin.pinTitle')
+                  }
+                  className={`px-2 py-0.5 rounded-lg border-[1.5px] text-[10.5px] font-black inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 touch-manipulation ${
+                    pinnedChatScope
+                      ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                      : 'border-current/45 fill-paper hover:bg-[var(--fill-cream)]'
+                  }`}
+                >
+                  {pinnedChatScope ? (
+                    <PinOff className="w-2.5 h-2.5 shrink-0" />
+                  ) : (
+                    <Pin className="w-2.5 h-2.5 shrink-0" />
+                  )}
+                  <span>
+                    {pinnedChatScope
+                      ? t('agent.pin.unpinBtn')
+                      : t('agent.pin.pinBtn')}
+                  </span>
+                </button>
+
+                <span className="text-[10px] font-bold opacity-70 truncate min-w-0 [@media(max-height:680px)]:hidden">
+                  {chatScopeMode === 'plugin'
+                    ? t('agent.scope.pluginHint')
+                    : t('agent.scope.cardHint')}
+                </span>
               </div>
             </div>
+          )}
 
-            <div className="flex items-center gap-1 shrink-0">
-              {hasTelemetry && (
-                <span
-                  className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full border-[1.5px] border-current fill-mint text-[10px] font-black shrink-0"
-                  title={t('agent.telemetryTitle')}
+          {/* Slim Pinned Chat Scope Banner (Card <-> Chat Decoupling) */}
+          {pinnedChatScope && (
+            <div
+              data-testid="agent-pinned-banner"
+              className="px-2 py-1 border-b border-current/25 fill-cream flex items-center justify-between gap-1.5 shrink-0 min-w-0 max-w-full"
+            >
+              <span className="inline-flex items-center gap-1 text-[10.5px] font-black min-w-0 truncate">
+                <Pin className="w-3 h-3 shrink-0" />
+                <span className="truncate">
+                  {t('agent.pin.bannerText', { label: pinnedScopeLabel })}
+                </span>
+              </span>
+              <button
+                type="button"
+                data-testid="agent-unpin-back-btn"
+                onClick={() => void unpinChatScope()}
+                className="px-1.5 py-0.5 rounded-md border border-current fill-paper hover:bg-[var(--fill-sky)] text-[10px] font-black shrink-0 cursor-pointer"
+              >
+                {t('agent.pin.backToCardBtn')}
+              </button>
+            </div>
+          )}
+
+          {/* Card Origin Chat Provenance Banner (One-Click Open Origin Chat) */}
+          {originChatBannerInfo && (
+            <div
+              data-testid="agent-origin-banner"
+              className="px-2 py-1 border-b border-current/20 fill-lilac flex items-center justify-between gap-1.5 shrink-0 min-w-0 max-w-full"
+            >
+              <span className="inline-flex items-center gap-1 text-[10.5px] font-black min-w-0 truncate">
+                <Sparkles className="w-3 h-3 shrink-0" />
+                <span className="truncate">
+                  {t('agent.origin.bannerText', {
+                    label: originChatBannerInfo.label,
+                  })}
+                </span>
+              </span>
+              <button
+                type="button"
+                data-testid="agent-open-origin-btn"
+                onClick={() => void openCardOriginChat(activeCard)}
+                className="px-1.5 py-0.5 rounded-md border border-current fill-paper hover:bg-[var(--fill-cream)] text-[10px] font-black shrink-0 cursor-pointer"
+              >
+                {t('agent.origin.openBtn')}
+              </button>
+            </div>
+          )}
+
+          {/* 3-Mode Compact Teaching Switcher (+ Compact Mobile Session Controls) */}
+          <div className="px-2 py-1.5 [@media(max-height:680px)]:py-1 border-b-[1.5px] border-current/25 flex items-center gap-1 shrink-0 min-w-0 max-w-full">
+            {MODE_OPTIONS.map((opt) => {
+              const active = mode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setMode(opt.id)}
+                  title={t(opt.hintKey)}
+                  className={`flex-1 min-w-0 min-h-[38px] lg:min-h-0 py-1.5 lg:py-1 px-1.5 lg:px-1 rounded-lg border-[1.5px] text-xs lg:text-[11px] font-black leading-none transition-[background-color,border-color,color,opacity,transform] cursor-pointer touch-manipulation ${
+                    active
+                      ? `border-current ${opt.activeClass} shadow-[2px_2px_0_var(--shadow-ink)] -translate-y-[1px]`
+                      : 'border-current/30 fill-paper opacity-75 hover:opacity-100'
+                  }`}
                 >
-                  <Activity className="w-2.5 h-2.5" />
-                  {t('agent.telemetryBadge')}
+                  {t(opt.labelKey)}
+                </button>
+              );
+            })}
+            {compactHeader && (
+              <>
+                <button
+                  type="button"
+                  disabled={isStreamingHere}
+                  onClick={() => void handleStartNewSession(false)}
+                  title={t('agent.session.newTitle')}
+                  aria-label={t('agent.session.newBtn')}
+                  className="p-1.5 rounded-lg border border-current/55 fill-paper hover:bg-[var(--fill-mint)] cursor-pointer disabled:opacity-45 shrink-0"
+                >
+                  <MessageSquarePlus className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  ref={historyTriggerRef}
+                  type="button"
+                  onClick={() => {
+                    if (historyOpen) {
+                      setHistoryOpen(false);
+                    } else {
+                      openHistoryPopover();
+                    }
+                  }}
+                  title={t('agent.session.historyTitle')}
+                  aria-label={t('agent.session.historyBtn')}
+                  className={`p-1.5 rounded-lg border cursor-pointer shrink-0 ${
+                    historyOpen
+                      ? 'border-current fill-cream'
+                      : 'border-current/55 fill-paper hover:bg-[var(--fill-cream)]'
+                  }`}
+                >
+                  <History className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+
+          {/* Strict Source Grounding Strip */}
+          <div className="px-2 py-1 [@media(max-height:680px)]:py-0.5 border-b border-current/20 fill-paper flex flex-wrap items-center justify-between gap-1.5 shrink-0 min-w-0 max-w-full">
+            <button
+              type="button"
+              onClick={() => setStrictGrounding((v) => !v)}
+              title={t('agent.strictGroundingTitle')}
+              className={`px-2 py-0.5 rounded-full border-[1.5px] text-[10.5px] font-black inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                strictGrounding
+                  ? 'border-current fill-mint shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                  : 'border-current/40 fill-paper opacity-80 hover:opacity-100'
+              }`}
+            >
+              <ShieldCheck className="w-3 h-3 shrink-0" />
+              {t('agent.strictGrounding')}
+            </button>
+
+            <span className="text-[10px] font-bold opacity-70 truncate">
+              {pluginReferences.length > 0
+                ? t('agent.sourcesActiveCount', {
+                    enabled: enabledRefNames.length,
+                    total: pluginReferences.length,
+                  })
+                : t('agent.importSourcesHint')}
+            </span>
+          </div>
+        </>
+      ) : !isMobileHeaderExpanded ? (
+        /* Mobile Compact 1-Line Header Strip (~40px) — maximizes chat scroll height */
+        <div
+          data-testid="agent-mobile-compact-header"
+          className="px-2 py-1 min-h-[40px] border-b-2 border-current bg-[var(--bg-muted)] shrink-0 flex items-center justify-between gap-1.5 min-w-0 max-w-full"
+        >
+          <button
+            type="button"
+            data-testid="agent-mobile-summary-pill"
+            onClick={handleToggleMobileHeader}
+            aria-expanded={false}
+            title={t('mobile.agent.expandControls')}
+            className={`min-h-[30px] px-2 py-0.5 rounded-lg border-[1.5px] border-current shadow-[1.5px_1.5px_0_var(--shadow-ink)] text-[11px] font-black inline-flex items-center gap-1 min-w-0 max-w-full transition-colors cursor-pointer touch-manipulation ${currentModeMeta.activeClass}`}
+          >
+            <span className="truncate">
+              {mobileScopeShortLabel} · {t(currentModeMeta.labelKey)}
+            </span>
+            {pinnedChatScope && (
+              <Pin className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+            )}
+            {originChatBannerInfo && (
+              <Sparkles className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+            )}
+            {strictGrounding && (
+              <ShieldCheck
+                className="w-2.5 h-2.5 shrink-0 em-green"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              disabled={isStreamingHere}
+              onClick={() => void handleStartNewSession(false)}
+              title={t('agent.session.newTitle')}
+              className="min-h-[32px] px-1.5 py-0.5 rounded-lg border border-current/55 fill-paper hover:bg-[var(--fill-mint)] text-[10.5px] font-black inline-flex items-center gap-0.5 transition-colors cursor-pointer disabled:opacity-45 shrink-0 touch-manipulation"
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('agent.session.newBtn')}</span>
+            </button>
+            <button
+              ref={historyTriggerRef}
+              type="button"
+              data-testid="agent-history-btn"
+              onClick={() => {
+                if (historyOpen) {
+                  setHistoryOpen(false);
+                } else {
+                  openHistoryPopover();
+                }
+              }}
+              title={t('agent.session.historyTitle')}
+              className={`min-h-[32px] px-1.5 py-0.5 rounded-lg border text-[10.5px] font-black inline-flex items-center gap-0.5 transition-colors cursor-pointer shrink-0 touch-manipulation ${
+                historyOpen
+                  ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                  : 'border-current/55 fill-paper hover:bg-[var(--fill-cream)]'
+              }`}
+            >
+              <History className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('agent.session.historyBtn')}</span>
+              {(sessions.length > 0 || totalLibrarySessions > 0) && (
+                <span className="px-1 rounded border border-current/45 fill-cream text-[9px] font-mono leading-tight">
+                  {sessions.length > 0 ? sessions.length : totalLibrarySessions}
                 </span>
               )}
+            </button>
+            <button
+              type="button"
+              data-testid="agent-mobile-header-toggle"
+              onClick={handleToggleMobileHeader}
+              aria-expanded={false}
+              aria-label={t('mobile.agent.expandControls')}
+              title={t('mobile.agent.expandControls')}
+              className="min-h-[32px] min-w-[32px] p-1 rounded-lg border border-current/55 fill-paper hover:bg-[var(--fill-cream)] inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 touch-manipulation"
+            >
+              <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+            </button>
+          </div>
+        </div>
+      ) : (
+        /* Mobile Expanded Collapsible/Resizable Controls Panel */
+        <div
+          data-testid="agent-mobile-expanded-header"
+          className="border-b-2 border-current bg-[var(--bg-muted)] shrink-0 min-w-0 max-w-full overflow-hidden"
+        >
+          {/* Anchored Top Row */}
+          <div className="px-2 py-1 min-h-[40px] flex items-center justify-between gap-1.5 min-w-0 max-w-full border-b border-current/15">
+            <button
+              type="button"
+              data-testid="agent-mobile-summary-pill"
+              onClick={handleToggleMobileHeader}
+              aria-expanded={true}
+              title={t('mobile.agent.collapseControls')}
+              className={`min-h-[30px] px-2 py-0.5 rounded-lg border-[1.5px] border-current shadow-[1.5px_1.5px_0_var(--shadow-ink)] text-[11px] font-black inline-flex items-center gap-1 min-w-0 max-w-full transition-colors cursor-pointer touch-manipulation ${currentModeMeta.activeClass}`}
+            >
+              <span className="truncate">
+                {mobileScopeShortLabel} · {t(currentModeMeta.labelKey)}
+              </span>
+              {pinnedChatScope && (
+                <Pin className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+              )}
+              {originChatBannerInfo && (
+                <Sparkles className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+              )}
+              {strictGrounding && (
+                <ShieldCheck
+                  className="w-2.5 h-2.5 shrink-0 em-green"
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+
+            <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 disabled={isStreamingHere}
                 onClick={() => void handleStartNewSession(false)}
                 title={t('agent.session.newTitle')}
-                className="min-h-[38px] lg:min-h-0 px-2 lg:px-1.5 py-1.5 lg:py-1 rounded-lg border border-current/55 fill-paper hover:bg-[var(--fill-mint)] text-[11px] lg:text-[10px] font-black inline-flex items-center gap-0.5 transition-colors cursor-pointer disabled:opacity-45 shrink-0 touch-manipulation"
+                className="min-h-[32px] px-1.5 py-0.5 rounded-lg border border-current/55 fill-paper hover:bg-[var(--fill-mint)] text-[10.5px] font-black inline-flex items-center gap-0.5 transition-colors cursor-pointer disabled:opacity-45 shrink-0 touch-manipulation"
               >
-                <MessageSquarePlus className="w-3.5 h-3.5 lg:w-3 lg:h-3 shrink-0" />
+                <MessageSquarePlus className="w-3.5 h-3.5 shrink-0" />
                 <span>{t('agent.session.newBtn')}</span>
               </button>
               <button
@@ -1943,13 +2789,13 @@ export function AgentPane({
                   }
                 }}
                 title={t('agent.session.historyTitle')}
-                className={`min-h-[38px] lg:min-h-0 px-2 lg:px-1.5 py-1.5 lg:py-1 rounded-lg border text-[11px] lg:text-[10px] font-black inline-flex items-center gap-0.5 transition-colors cursor-pointer shrink-0 touch-manipulation ${
+                className={`min-h-[32px] px-1.5 py-0.5 rounded-lg border text-[10.5px] font-black inline-flex items-center gap-0.5 transition-colors cursor-pointer shrink-0 touch-manipulation ${
                   historyOpen
                     ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
                     : 'border-current/55 fill-paper hover:bg-[var(--fill-cream)]'
                 }`}
               >
-                <History className="w-3.5 h-3.5 lg:w-3 lg:h-3 shrink-0" />
+                <History className="w-3.5 h-3.5 shrink-0" />
                 <span>{t('agent.session.historyBtn')}</span>
                 {(sessions.length > 0 || totalLibrarySessions > 0) && (
                   <span className="px-1 rounded border border-current/45 fill-cream text-[9px] font-mono leading-tight">
@@ -1957,207 +2803,281 @@ export function AgentPane({
                   </span>
                 )}
               </button>
+              <button
+                type="button"
+                data-testid="agent-mobile-header-toggle"
+                onClick={handleToggleMobileHeader}
+                aria-expanded={true}
+                aria-label={t('mobile.agent.collapseControls')}
+                title={t('mobile.agent.collapseControls')}
+                className="min-h-[32px] min-w-[32px] p-1 rounded-lg border border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)] inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 touch-manipulation"
+              >
+                <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+              </button>
             </div>
           </div>
 
-          {/* 2-Pill Chat Scope Switcher: Per-Card vs Continuous Cross-Card Library Thread */}
+          {/* Expandable Controls Body */}
           <div
-            data-testid="agent-scope-switcher"
-            className="flex flex-wrap items-center justify-between gap-1.5 min-w-0 max-w-full"
+            ref={mobileExpandedHeaderRef}
+            style={
+              headerDragHeightPx !== null
+                ? { maxHeight: `${Math.max(0, headerDragHeightPx - 68)}px` }
+                : undefined
+            }
+            className="overflow-hidden"
           >
-            <div
-              role="group"
-              aria-label={t('agent.scope.pluginBtn')}
-              className="inline-flex items-center p-0.5 rounded-lg border-[1.5px] border-current fill-paper gap-0.5 max-w-full shrink-0"
-            >
-              <button
-                type="button"
-                data-testid="agent-scope-card"
-                onClick={() => {
-                  if (pinnedChatScope) void unpinChatScope();
-                  void setPluginChatScopeMode(plugin.id, 'card');
-                }}
-                title={t('agent.scope.cardTitle')}
-                className={`px-2 py-0.5 rounded-md text-[10.5px] font-black inline-flex items-center gap-1 transition-colors cursor-pointer touch-manipulation ${
-                  chatScopeMode === 'card' && !pinnedChatScope
-                    ? 'border border-current fill-sky shadow-[1px_1px_0_var(--shadow-ink)]'
-                    : 'border border-transparent opacity-70 hover:opacity-100'
-                }`}
+            <div className="px-2 pt-1.5 pb-1 space-y-1.5">
+              {/* Scope Switcher + Pin Toggle */}
+              <div
+                data-testid="agent-scope-switcher"
+                className="flex flex-wrap items-center justify-between gap-1.5 min-w-0 max-w-full"
               >
-                <FileText className="w-2.5 h-2.5 shrink-0" />
-                <span>{t('agent.scope.cardBtn')}</span>
-              </button>
-              <button
-                type="button"
-                data-testid="agent-scope-plugin"
-                onClick={() => {
-                  if (pinnedChatScope) void unpinChatScope();
-                  void setPluginChatScopeMode(plugin.id, 'plugin');
-                }}
-                title={t('agent.scope.pluginTitle')}
-                className={`px-2 py-0.5 rounded-md text-[10.5px] font-black inline-flex items-center gap-1 transition-colors cursor-pointer touch-manipulation ${
-                  chatScopeMode === 'plugin' && !pinnedChatScope
-                    ? 'border border-current fill-lilac shadow-[1px_1px_0_var(--shadow-ink)]'
-                    : 'border border-transparent opacity-70 hover:opacity-100'
-                }`}
-              >
-                <Link2 className="w-2.5 h-2.5 shrink-0" />
-                <span>{t('agent.scope.pluginBtn')}</span>
-              </button>
-            </div>
+                <div
+                  role="group"
+                  aria-label={t('agent.scope.pluginBtn')}
+                  className="inline-flex items-center p-0.5 rounded-lg border-[1.5px] border-current fill-paper gap-0.5 max-w-full shrink-0"
+                >
+                  <button
+                    type="button"
+                    data-testid="agent-scope-card"
+                    onClick={() => {
+                      if (pinnedChatScope) void unpinChatScope();
+                      void setPluginChatScopeMode(plugin.id, 'card');
+                    }}
+                    title={t('agent.scope.cardTitle')}
+                    className={`min-h-[30px] px-2.5 py-0.5 rounded-md text-[11px] font-black inline-flex items-center gap-1 transition-colors cursor-pointer touch-manipulation ${
+                      chatScopeMode === 'card' && !pinnedChatScope
+                        ? 'border border-current fill-sky shadow-[1px_1px_0_var(--shadow-ink)]'
+                        : 'border border-transparent opacity-70 hover:opacity-100'
+                    }`}
+                  >
+                    <FileText className="w-3 h-3 shrink-0" />
+                    <span>{t('agent.scope.cardBtn')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="agent-scope-plugin"
+                    onClick={() => {
+                      if (pinnedChatScope) void unpinChatScope();
+                      void setPluginChatScopeMode(plugin.id, 'plugin');
+                    }}
+                    title={t('agent.scope.pluginTitle')}
+                    className={`min-h-[30px] px-2.5 py-0.5 rounded-md text-[11px] font-black inline-flex items-center gap-1 transition-colors cursor-pointer touch-manipulation ${
+                      chatScopeMode === 'plugin' && !pinnedChatScope
+                        ? 'border border-current fill-lilac shadow-[1px_1px_0_var(--shadow-ink)]'
+                        : 'border border-transparent opacity-70 hover:opacity-100'
+                    }`}
+                  >
+                    <Link2 className="w-3 h-3 shrink-0" />
+                    <span>{t('agent.scope.pluginBtn')}</span>
+                  </button>
+                </div>
 
-            <button
-              type="button"
-              data-testid="agent-pin-scope-toggle"
-              onClick={() => {
-                if (pinnedChatScope) {
-                  void unpinChatScope();
-                } else {
-                  const label =
-                    chatScopeMode === 'plugin'
-                      ? t('agent.scope.pluginGroupLabel')
-                      : activeCard.title;
-                  void pinChatScope({ scopeId: activeScopeId, label });
-                }
-              }}
-              title={
-                pinnedChatScope
-                  ? t('agent.pin.unpinTitle')
-                  : t('agent.pin.pinTitle')
-              }
-              className={`px-2 py-0.5 rounded-lg border-[1.5px] text-[10.5px] font-black inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 touch-manipulation ${
-                pinnedChatScope
-                  ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                  : 'border-current/45 fill-paper hover:bg-[var(--fill-cream)]'
-              }`}
-            >
-              {pinnedChatScope ? (
-                <PinOff className="w-2.5 h-2.5 shrink-0" />
-              ) : (
-                <Pin className="w-2.5 h-2.5 shrink-0" />
+                <button
+                  type="button"
+                  data-testid="agent-pin-scope-toggle"
+                  onClick={() => {
+                    if (pinnedChatScope) {
+                      void unpinChatScope();
+                    } else {
+                      const label =
+                        chatScopeMode === 'plugin'
+                          ? t('agent.scope.pluginGroupLabel')
+                          : activeCard.title;
+                      void pinChatScope({ scopeId: activeScopeId, label });
+                    }
+                  }}
+                  title={
+                    pinnedChatScope
+                      ? t('agent.pin.unpinTitle')
+                      : t('agent.pin.pinTitle')
+                  }
+                  className={`min-h-[32px] px-2.5 py-0.5 rounded-lg border-[1.5px] text-[11px] font-black inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 touch-manipulation ${
+                    pinnedChatScope
+                      ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                      : 'border-current/45 fill-paper hover:bg-[var(--fill-cream)]'
+                  }`}
+                >
+                  {pinnedChatScope ? (
+                    <PinOff className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <Pin className="w-3 h-3 shrink-0" />
+                  )}
+                  <span>
+                    {pinnedChatScope
+                      ? t('agent.pin.unpinBtn')
+                      : t('agent.pin.pinBtn')}
+                  </span>
+                </button>
+              </div>
+
+              {/* Pinned Chat Scope Banner */}
+              {pinnedChatScope && (
+                <div
+                  data-testid="agent-pinned-banner"
+                  className="px-2 py-1 rounded-lg border border-current/35 fill-cream flex items-center justify-between gap-1.5 min-w-0 max-w-full"
+                >
+                  <span className="inline-flex items-center gap-1 text-[10.5px] font-black min-w-0 truncate">
+                    <Pin className="w-3 h-3 shrink-0" />
+                    <span className="truncate">
+                      {t('agent.pin.bannerText', { label: pinnedScopeLabel })}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="agent-unpin-back-btn"
+                    onClick={() => void unpinChatScope()}
+                    className="px-1.5 py-0.5 rounded-md border border-current fill-paper hover:bg-[var(--fill-sky)] text-[10px] font-black shrink-0 cursor-pointer touch-manipulation"
+                  >
+                    {t('agent.pin.backToCardBtn')}
+                  </button>
+                </div>
               )}
-              <span>
-                {pinnedChatScope
-                  ? t('agent.pin.unpinBtn')
-                  : t('agent.pin.pinBtn')}
-              </span>
-            </button>
 
-            <span className="text-[10px] font-bold opacity-70 truncate min-w-0 [@media(max-height:680px)]:hidden">
-              {chatScopeMode === 'plugin'
-                ? t('agent.scope.pluginHint')
-                : t('agent.scope.cardHint')}
-            </span>
+              {/* Card Origin Chat Provenance Banner */}
+              {originChatBannerInfo && (
+                <div
+                  data-testid="agent-origin-banner"
+                  className="px-2 py-1 rounded-lg border border-current/30 fill-lilac flex items-center justify-between gap-1.5 min-w-0 max-w-full"
+                >
+                  <span className="inline-flex items-center gap-1 text-[10.5px] font-black min-w-0 truncate">
+                    <Sparkles className="w-3 h-3 shrink-0" />
+                    <span className="truncate">
+                      {t('agent.origin.bannerText', {
+                        label: originChatBannerInfo.label,
+                      })}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="agent-open-origin-btn"
+                    onClick={() => void openCardOriginChat(activeCard)}
+                    className="px-1.5 py-0.5 rounded-md border border-current fill-paper hover:bg-[var(--fill-cream)] text-[10px] font-black shrink-0 cursor-pointer touch-manipulation"
+                  >
+                    {t('agent.origin.openBtn')}
+                  </button>
+                </div>
+              )}
+
+              {/* 3-Mode Teaching Switcher */}
+              <div className="flex items-center gap-1 min-w-0 max-w-full">
+                {MODE_OPTIONS.map((opt) => {
+                  const active = mode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setMode(opt.id)}
+                      title={t(opt.hintKey)}
+                      className={`flex-1 min-w-0 min-h-[34px] py-1 px-1.5 rounded-lg border-[1.5px] text-xs font-black leading-none transition-[background-color,border-color,color,opacity,transform] cursor-pointer touch-manipulation ${
+                        active
+                          ? `border-current ${opt.activeClass} shadow-[2px_2px_0_var(--shadow-ink)] -translate-y-[1px]`
+                          : 'border-current/30 fill-paper opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      {t(opt.labelKey)}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Strict Source Grounding (Library-Only) Row */}
+              <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0 max-w-full">
+                <button
+                  type="button"
+                  onClick={() => setStrictGrounding((v) => !v)}
+                  title={t('agent.strictGroundingTitle')}
+                  className={`min-h-[30px] px-2.5 py-0.5 rounded-full border-[1.5px] text-[10.5px] font-black inline-flex items-center gap-1 transition-colors cursor-pointer touch-manipulation ${
+                    strictGrounding
+                      ? 'border-current fill-mint shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                      : 'border-current/40 fill-paper opacity-80 hover:opacity-100'
+                  }`}
+                >
+                  <ShieldCheck className="w-3 h-3 shrink-0" />
+                  {t('agent.strictGrounding')}
+                </button>
+
+                <span className="text-[10px] font-bold opacity-70 truncate">
+                  {pluginReferences.length > 0
+                    ? t('agent.sourcesActiveCount', {
+                        enabled: enabledRefNames.length,
+                        total: pluginReferences.length,
+                      })
+                    : t('agent.importSourcesHint')}
+                </span>
+              </div>
+
+              {/* Compact Reading Font Size 3-Pill Selector */}
+              <div
+                data-testid="agent-mobile-font-selector"
+                className="flex items-center justify-between gap-2 pt-1 border-t border-current/15 min-w-0"
+              >
+                <span className="text-[10.5px] font-black opacity-80 shrink-0">
+                  {t('mobile.font.label')}
+                </span>
+                <div
+                  role="group"
+                  aria-label={t('mobile.font.label')}
+                  className="inline-flex items-center p-0.5 rounded-lg border-[1.5px] border-current fill-paper gap-0.5 shrink-0"
+                >
+                  {MOBILE_FONT_SCALE_OPTIONS.map((opt) => {
+                    const active = fontScale === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        data-testid={`agent-mobile-font-${opt.id}`}
+                        onClick={() => setFontScale(opt.id)}
+                        className={`min-h-[28px] px-2.5 py-0.5 rounded-md text-[10.5px] font-black transition-colors cursor-pointer touch-manipulation ${
+                          active
+                            ? 'border border-current fill-sky shadow-[1px_1px_0_var(--shadow-ink)]'
+                            : 'border border-transparent opacity-75 hover:opacity-100'
+                        }`}
+                      >
+                        {t(opt.labelKey)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
           </div>
+
+          {/* Drag Up / Double-Tap Handle to Collapse Back to 1-Line Compact Header */}
+          <DragResizeHandle
+            direction="down"
+            currentHeight={
+              headerDragHeightPx ??
+              Math.max(
+                140,
+                (mobileExpandedHeaderRef.current?.scrollHeight ?? 180) + 68
+              )
+            }
+            minHeight={40}
+            maxHeight={340}
+            snapPoints={[40, 220]}
+            onResize={(nextHeight) => setHeaderDragHeightPx(nextHeight)}
+            onCommit={(finalHeight) => {
+              setHeaderDragHeightPx(null);
+              if (finalHeight <= 130) {
+                setAgentHeaderExpanded(false);
+              }
+            }}
+            onDoubleTap={() => {
+              setHeaderDragHeightPx(null);
+              setAgentHeaderExpanded(false);
+            }}
+            ariaLabel={t('mobile.agent.dragHeaderAria')}
+            className="border-t border-current/15 bg-black/[0.02]"
+          />
         </div>
       )}
 
-      {/* Slim Pinned Chat Scope Banner (Card <-> Chat Decoupling) */}
-      {pinnedChatScope && (
-        <div
-          data-testid="agent-pinned-banner"
-          className="px-2 py-1 border-b border-current/25 fill-cream flex items-center justify-between gap-1.5 shrink-0 min-w-0 max-w-full"
-        >
-          <span className="inline-flex items-center gap-1 text-[10.5px] font-black min-w-0 truncate">
-            <Pin className="w-3 h-3 shrink-0" />
-            <span className="truncate">
-              {t('agent.pin.bannerText', { label: pinnedScopeLabel })}
-            </span>
-          </span>
-          <button
-            type="button"
-            data-testid="agent-unpin-back-btn"
-            onClick={() => void unpinChatScope()}
-            className="px-1.5 py-0.5 rounded-md border border-current fill-paper hover:bg-[var(--fill-sky)] text-[10px] font-black shrink-0 cursor-pointer"
-          >
-            {t('agent.pin.backToCardBtn')}
-          </button>
-        </div>
-      )}
-
-      {/* Card Origin Chat Provenance Banner (One-Click Open Origin Chat) */}
-      {originChatBannerInfo && (
-        <div
-          data-testid="agent-origin-banner"
-          className="px-2 py-1 border-b border-current/20 fill-lilac flex items-center justify-between gap-1.5 shrink-0 min-w-0 max-w-full"
-        >
-          <span className="inline-flex items-center gap-1 text-[10.5px] font-black min-w-0 truncate">
-            <Sparkles className="w-3 h-3 shrink-0" />
-            <span className="truncate">
-              {t('agent.origin.bannerText', {
-                label: originChatBannerInfo.label,
-              })}
-            </span>
-          </span>
-          <button
-            type="button"
-            data-testid="agent-open-origin-btn"
-            onClick={() => void openCardOriginChat(activeCard)}
-            className="px-1.5 py-0.5 rounded-md border border-current fill-paper hover:bg-[var(--fill-cream)] text-[10px] font-black shrink-0 cursor-pointer"
-          >
-            {t('agent.origin.openBtn')}
-          </button>
-        </div>
-      )}
-
-      {/* 3-Mode Compact Teaching Switcher (+ Compact Mobile Session Controls) */}
-      <div className="px-2 py-1.5 [@media(max-height:680px)]:py-1 border-b-[1.5px] border-current/25 flex items-center gap-1 shrink-0 min-w-0 max-w-full">
-        {MODE_OPTIONS.map((opt) => {
-          const active = mode === opt.id;
-          return (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => setMode(opt.id)}
-              title={t(opt.hintKey)}
-              className={`flex-1 min-w-0 min-h-[38px] lg:min-h-0 py-1.5 lg:py-1 px-1.5 lg:px-1 rounded-lg border-[1.5px] text-xs lg:text-[11px] font-black leading-none transition-[background-color,border-color,color,opacity,transform] cursor-pointer touch-manipulation ${
-                active
-                  ? `border-current ${opt.activeClass} shadow-[2px_2px_0_var(--shadow-ink)] -translate-y-[1px]`
-                  : 'border-current/30 fill-paper opacity-75 hover:opacity-100'
-              }`}
-            >
-              {t(opt.labelKey)}
-            </button>
-          );
-        })}
-        {compactHeader && (
-          <>
-            <button
-              type="button"
-              disabled={isStreamingHere}
-              onClick={() => void handleStartNewSession(false)}
-              title={t('agent.session.newTitle')}
-              aria-label={t('agent.session.newBtn')}
-              className="p-1.5 rounded-lg border border-current/55 fill-paper hover:bg-[var(--fill-mint)] cursor-pointer disabled:opacity-45 shrink-0"
-            >
-              <MessageSquarePlus className="w-3.5 h-3.5" />
-            </button>
-            <button
-              ref={historyTriggerRef}
-              type="button"
-              onClick={() => {
-                if (historyOpen) {
-                  setHistoryOpen(false);
-                } else {
-                  openHistoryPopover();
-                }
-              }}
-              title={t('agent.session.historyTitle')}
-              aria-label={t('agent.session.historyBtn')}
-              className={`p-1.5 rounded-lg border cursor-pointer shrink-0 ${
-                historyOpen
-                  ? 'border-current fill-cream'
-                  : 'border-current/55 fill-paper hover:bg-[var(--fill-cream)]'
-              }`}
-            >
-              <History className="w-3.5 h-3.5" />
-            </button>
-          </>
-        )}
-      </div>
-
-      {/* Viewport-Clamped Multi-Session History / Resume Popover (2 Tabs: Current vs All by Card) */}
-      {historyOpen &&
+      {/* Multi-Session History / Resume: Desktop Popover vs MobileBottomSheet */}
+      {isDesktop ? (
+        historyOpen &&
         historyPos &&
         typeof document !== 'undefined' &&
         createPortal(
@@ -2202,320 +3122,43 @@ export function AgentPane({
               </div>
             </div>
 
-            {/* 2-Tab Switcher: Current Scope vs Full Library Grouped by Card */}
-            <div className="px-2 py-1.5 border-b border-current/25 bg-[var(--bg-muted)] grid grid-cols-2 gap-1">
-              <button
-                type="button"
-                data-testid="history-tab-current"
-                onClick={() => setHistoryTab('current')}
-                className={`px-2 py-1 rounded-lg border text-[10.5px] font-black inline-flex items-center justify-center gap-1 transition-colors cursor-pointer ${
-                  historyTab === 'current'
-                    ? 'border-current fill-sky shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                    : 'border-current/35 fill-paper opacity-75 hover:opacity-100'
-                }`}
-              >
-                <span className="truncate">{t('agent.session.tabCurrent')}</span>
-                <span className="px-1 rounded border border-current/40 fill-paper text-[9px] font-mono leading-tight shrink-0">
-                  {sessions.length}
-                </span>
-              </button>
-              <button
-                type="button"
-                data-testid="history-tab-library"
-                onClick={() => {
-                  setHistoryTab('library');
-                  void refreshLibraryGroups();
-                }}
-                className={`px-2 py-1 rounded-lg border text-[10.5px] font-black inline-flex items-center justify-center gap-1 transition-colors cursor-pointer ${
-                  historyTab === 'library'
-                    ? 'border-current fill-lilac shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-                    : 'border-current/35 fill-paper opacity-75 hover:opacity-100'
-                }`}
-              >
-                <span className="truncate">{t('agent.session.tabLibrary')}</span>
-                <span className="px-1 rounded border border-current/40 fill-paper text-[9px] font-mono leading-tight shrink-0">
-                  {totalLibrarySessions}
-                </span>
-              </button>
-            </div>
-
-            <div className="p-2 space-y-1.5 max-h-[310px] overflow-y-auto overflow-x-hidden ink-scroll">
-              {historyTab === 'current' ? (
-                sessions.length === 0 ? (
-                  <div className="py-5 px-2 text-center text-[11px] font-bold opacity-75 leading-relaxed">
-                    {t('agent.session.empty')}
-                  </div>
-                ) : (
-                  sessions.map((sess) => {
-                    const busy = actingSessionId === sess.id;
-                    return (
-                      <div
-                        key={sess.id}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => void handleResumeSession(sess)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            void handleResumeSession(sess);
-                          }
-                        }}
-                        title={t('agent.session.resumeTitle')}
-                        className={`rounded-xl border-[1.5px] p-2 transition-colors cursor-pointer space-y-1 min-w-0 ${
-                          sess.active
-                            ? 'border-current fill-mint shadow-[2px_2px_0_var(--shadow-ink)]'
-                            : 'border-current/60 bg-[var(--bg-muted)] hover:bg-[var(--fill-cream)]'
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-1.5 min-w-0">
-                          <div className="min-w-0 flex items-center gap-1 flex-1">
-                            {sess.active && (
-                              <span className="px-1 py-[1px] rounded border border-current fill-paper text-[9px] font-black shrink-0">
-                                {t('agent.session.activeBadge')}
-                              </span>
-                            )}
-                            <span className="text-[11.5px] font-black truncate">
-                              {sess.title || t('agent.session.untitled')}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={busy || isStreamingHere}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleDeleteSession(activeScopeId, sess.id);
-                            }}
-                            aria-label={t('agent.session.deleteAria')}
-                            title={t('agent.session.deleteAria')}
-                            className="p-0.5 rounded border border-current/40 fill-paper hover:bg-[var(--fill-coral)] cursor-pointer disabled:opacity-45 shrink-0"
-                          >
-                            {busy ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <Trash2 className="w-3 h-3" />
-                            )}
-                          </button>
-                        </div>
-
-                        {sess.preview && (
-                          <p className="m-0 text-[10.5px] font-medium opacity-80 line-clamp-2 leading-snug break-words">
-                            {sess.preview}
-                          </p>
-                        )}
-
-                        <div className="flex items-center justify-between gap-2 text-[9.5px] font-bold opacity-70">
-                          <span>
-                            {t('agent.session.msgCount', {
-                              count: sess.messageCount,
-                            })}
-                          </span>
-                          <span>{formatSessionTime(sess.updatedAt, locale)}</span>
-                        </div>
-                      </div>
-                    );
-                  })
-                )
-              ) : loadingLibraryGroups && pluginChatGroups.length === 0 ? (
-                <div className="py-6 px-2 text-center text-[11px] font-bold opacity-75 inline-flex items-center justify-center gap-1.5 w-full">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  <span>{t('agent.session.libraryLoading')}</span>
-                </div>
-              ) : pluginChatGroups.length === 0 ? (
-                <div className="py-5 px-2 text-center text-[11px] font-bold opacity-75 leading-relaxed">
-                  {t('agent.session.libraryEmpty')}
-                </div>
-              ) : (
-                <div className="space-y-2.5 min-w-0">
-                  {pluginChatGroups.map((group) => {
-                    const resolvedGroupLabel =
-                      group.scopeKind === 'plugin'
-                        ? t('agent.scope.pluginGroupLabel')
-                        : (group.cardId && cardTitleById.get(group.cardId)) ||
-                          group.label;
-                    return (
-                      <div
-                        key={group.scopeId}
-                        data-testid={`history-group-${group.scopeKind}`}
-                        className="space-y-1 min-w-0"
-                      >
-                        <div className="flex items-center justify-between gap-1.5 px-1 text-[10px] font-black opacity-85 min-w-0">
-                          <span className="inline-flex items-center gap-1 min-w-0 truncate">
-                            {group.scopeKind === 'plugin' ? (
-                              <Link2 className="w-3 h-3 shrink-0" />
-                            ) : (
-                              <FileText className="w-3 h-3 shrink-0" />
-                            )}
-                            <span className="truncate">{resolvedGroupLabel}</span>
-                          </span>
-                          <span className="px-1 rounded border border-current/35 fill-paper text-[9px] font-mono shrink-0">
-                            {group.sessions.length}
-                          </span>
-                        </div>
-
-                        <div className="space-y-1 min-w-0">
-                          {group.sessions.map((sess) => {
-                            const busy = actingSessionId === sess.id;
-                            const isCurrentActive =
-                              group.scopeId === activeScopeId && sess.active;
-                            return (
-                              <div
-                                key={`${group.scopeId}:${sess.id}`}
-                                role="button"
-                                tabIndex={0}
-                                onClick={() =>
-                                  void handleSelectGroupSession(
-                                    group,
-                                    sess,
-                                    resolvedGroupLabel
-                                  )
-                                }
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter' || e.key === ' ') {
-                                    e.preventDefault();
-                                    void handleSelectGroupSession(
-                                      group,
-                                      sess,
-                                      resolvedGroupLabel
-                                    );
-                                  }
-                                }}
-                                title={t('agent.session.viewChatTitle')}
-                                className={`rounded-xl border-[1.5px] p-2 transition-colors cursor-pointer space-y-1 min-w-0 ${
-                                  isCurrentActive
-                                    ? 'border-current fill-mint shadow-[2px_2px_0_var(--shadow-ink)]'
-                                    : 'border-current/60 bg-[var(--bg-muted)] hover:bg-[var(--fill-cream)]'
-                                }`}
-                              >
-                                <div className="flex items-start justify-between gap-1.5 min-w-0">
-                                  <div className="min-w-0 flex items-center gap-1 flex-1">
-                                    {isCurrentActive && (
-                                      <span className="px-1 py-[1px] rounded border border-current fill-paper text-[9px] font-black shrink-0">
-                                        {t('agent.session.activeBadge')}
-                                      </span>
-                                    )}
-                                    <span className="text-[11.5px] font-black truncate">
-                                      {sess.title || t('agent.session.untitled')}
-                                    </span>
-                                  </div>
-
-                                  <div className="flex items-center gap-1 shrink-0">
-                                    {group.scopeKind === 'card' &&
-                                      group.cardId &&
-                                      group.cardId !== activeCard.id && (
-                                        <button
-                                          type="button"
-                                          disabled={busy || isStreamingHere}
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            void handleJumpToGroupCard(group, sess);
-                                          }}
-                                          title={t('agent.session.openCardBtnTitle')}
-                                          aria-label={t('agent.session.openCardBtnTitle')}
-                                          className="p-0.5 rounded border border-current/55 fill-paper hover:bg-[var(--fill-cream)] cursor-pointer disabled:opacity-45 shrink-0"
-                                        >
-                                          <BookOpen className="w-3 h-3" />
-                                        </button>
-                                      )}
-                                    <button
-                                      type="button"
-                                      data-testid="history-quote-btn"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleQuoteSession(
-                                          resolvedGroupLabel,
-                                          sess
-                                        );
-                                      }}
-                                      title={t('agent.session.quoteTitle')}
-                                      className="px-1.5 py-0.5 rounded border border-current/55 fill-sky hover:bg-[var(--fill-cream)] text-[9.5px] font-black inline-flex items-center gap-0.5 cursor-pointer shrink-0"
-                                    >
-                                      <Quote className="w-2.5 h-2.5 shrink-0" />
-                                      <span>{t('agent.session.quoteBtn')}</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={busy || isStreamingHere}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        void handleDeleteSession(
-                                          group.scopeId,
-                                          sess.id
-                                        );
-                                      }}
-                                      aria-label={t('agent.session.deleteAria')}
-                                      title={t('agent.session.deleteAria')}
-                                      className="p-0.5 rounded border border-current/40 fill-paper hover:bg-[var(--fill-coral)] cursor-pointer disabled:opacity-45 shrink-0"
-                                    >
-                                      {busy ? (
-                                        <Loader2 className="w-3 h-3 animate-spin" />
-                                      ) : (
-                                        <Trash2 className="w-3 h-3" />
-                                      )}
-                                    </button>
-                                  </div>
-                                </div>
-
-                                {sess.preview && (
-                                  <p className="m-0 text-[10.5px] font-medium opacity-80 line-clamp-2 leading-snug break-words">
-                                    {sess.preview}
-                                  </p>
-                                )}
-
-                                <div className="flex items-center justify-between gap-2 text-[9.5px] font-bold opacity-70">
-                                  <span>
-                                    {t('agent.session.msgCount', {
-                                      count: sess.messageCount,
-                                    })}
-                                  </span>
-                                  <span>
-                                    {formatSessionTime(sess.updatedAt, locale)}
-                                  </span>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+            {renderHistoryBody(false)}
           </div>,
           document.body
-        )}
-
-      {/* Strict Source Grounding Strip */}
-      <div className="px-2 py-1 [@media(max-height:680px)]:py-0.5 border-b border-current/20 fill-paper flex flex-wrap items-center justify-between gap-1.5 shrink-0 min-w-0 max-w-full">
-        <button
-          type="button"
-          onClick={() => setStrictGrounding((v) => !v)}
-          title={t('agent.strictGroundingTitle')}
-          className={`px-2 py-0.5 rounded-full border-[1.5px] text-[10.5px] font-black inline-flex items-center gap-1 transition-colors cursor-pointer ${
-            strictGrounding
-              ? 'border-current fill-mint shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
-              : 'border-current/40 fill-paper opacity-80 hover:opacity-100'
-          }`}
+        )
+      ) : (
+        <MobileBottomSheet
+          open={historyOpen}
+          onClose={() => setHistoryOpen(false)}
+          testId="agent-history-popover"
+          initialSnap="half"
+          title={
+            <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+              <History className="w-4 h-4 shrink-0" />
+              <span className="truncate">{t('agent.session.popoverTitle')}</span>
+            </span>
+          }
+          headerExtra={
+            <button
+              type="button"
+              disabled={isStreamingHere}
+              onClick={() => void handleStartNewSession(false)}
+              className="min-h-[36px] px-2.5 py-1 rounded-lg border-[1.5px] border-current fill-mint text-xs font-black inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 touch-manipulation"
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('agent.session.newBtn')}</span>
+            </button>
+          }
         >
-          <ShieldCheck className="w-3 h-3 shrink-0" />
-          {t('agent.strictGrounding')}
-        </button>
-
-        <span className="text-[10px] font-bold opacity-70 truncate">
-          {pluginReferences.length > 0
-            ? t('agent.sourcesActiveCount', {
-                enabled: enabledRefNames.length,
-                total: pluginReferences.length,
-              })
-            : t('agent.importSourcesHint')}
-        </span>
-      </div>
+          {renderHistoryBody(true)}
+        </MobileBottomSheet>
+      )}
 
       {/* Staggered Manga Speech Bubble Conversation Feed */}
       <div
         ref={feedScrollRef}
         onScroll={handleFeedScroll}
-        className="flex-1 overflow-y-auto ink-scroll px-2.5 py-2.5 space-y-2.5 min-h-0 min-w-0"
+        className="flex-1 overflow-y-auto ink-scroll mobile-chat-prose px-2.5 py-2.5 space-y-2.5 min-h-0 min-w-0"
       >
         {messages.length === 0 && !isStreamingHere ? (
           <div className="space-y-2.5 min-w-0">
@@ -3136,7 +3779,11 @@ export function AgentPane({
         onDragOver={handleComposerDragOver}
         onDragLeave={handleComposerDragLeave}
         onDrop={handleComposerDrop}
-        className="p-2 [@media(max-height:680px)]:p-1.5 border-t-2 border-current bg-[var(--bg-muted)] shrink-0 relative"
+        className={
+          isDesktop
+            ? 'p-2 [@media(max-height:680px)]:p-1.5 border-t-2 border-current bg-[var(--bg-muted)] shrink-0 relative'
+            : 'px-2 pb-1.5 pt-0 border-t-2 border-current bg-[var(--bg-muted)] shrink-0 relative'
+        }
       >
         {/* Hidden Multi-File Input (Images + PDFs + Docs + Code + Data Files) */}
         <input
@@ -3362,349 +4009,847 @@ export function AgentPane({
           </div>
         )}
 
-        {/* Status Notice Banner (Compact / Abort-Restore feedback) */}
-        {statusNotice && (
-          <div className="mb-1.5 rounded-xl border-[1.5px] border-current fill-mint px-2 py-1 flex items-center justify-between gap-1.5 text-[10.5px] font-black">
-            <span className="inline-flex items-center gap-1 min-w-0 truncate">
-              {compacting && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
-              <span className="truncate">{statusNotice}</span>
-            </span>
-            {!compacting && (
-              <button
-                type="button"
-                onClick={() => setStatusNotice(null)}
-                aria-label={t('agent.proposalDismissAria')}
-                className="p-0.5 rounded hover:bg-black/10 cursor-pointer shrink-0"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Queued Next Message Banner (auto-sends when current stream finishes) */}
-        {queuedForThisCard && (
-          <div
-            title={queuedForThisCard.opts.message}
-            className="mb-1.5 rounded-xl border-[1.5px] border-current fill-cream px-2 py-1 flex items-center justify-between gap-1.5 text-[10.5px] font-black shadow-[1.5px_1.5px_0_var(--shadow-ink)]"
-          >
-            <span className="inline-flex items-center gap-1 min-w-0">
-              <ListEnd className="w-3 h-3 shrink-0" />
-              <span className="shrink-0">{t('agent.queuedBanner')}</span>
-              <span className="truncate opacity-85 font-bold">
-                {queuedForThisCard.opts.message}
-              </span>
-            </span>
-            <button
-              type="button"
-              onClick={clearQueuedAgentMessage}
-              aria-label={t('agent.queuedClearAria')}
-              className="p-0.5 rounded hover:bg-black/10 cursor-pointer shrink-0"
-            >
-              <X className="w-3 h-3" />
-            </button>
-          </div>
-        )}
-
-        {/* Attached Circled Frame / Visual Snapshot Preview Strip */}
-        {pendingAgentAttachment && (
-          <div className="mb-1.5 rounded-xl border-[1.5px] border-current fill-lilac p-1.5 flex items-center justify-between gap-2 shadow-[1.5px_1.5px_0_var(--shadow-ink)]">
-            <div className="flex items-center gap-2 min-w-0">
-              <img
-                src={pendingAgentAttachment.dataUrl}
-                alt={pendingAgentAttachment.label || t('agent.attachmentLabel')}
-                className="w-12 h-8 object-cover rounded-md border-[1.5px] border-current bg-black shrink-0"
-              />
-              <div className="min-w-0">
-                <div className="text-[11px] font-black truncate">
-                  {pendingAgentAttachment.label || t('agent.attachmentLabel')}
-                </div>
-                {typeof pendingAgentAttachment.videoTimestampSec === 'number' && (
-                  <div className="text-[9.5px] font-mono font-extrabold opacity-80">
-                    {t('agent.attachmentTimestamp', {
-                      time: formatAttachmentTime(
-                        pendingAgentAttachment.videoTimestampSec
-                      ),
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setPendingAgentAttachment(null)}
-              aria-label={t('agent.attachmentRemoveAria')}
-              className="p-1 rounded-lg border border-current/45 fill-paper hover:bg-[var(--fill-coral)] cursor-pointer shrink-0"
-            >
-              <X className="w-3 h-3" />
-            </button>
-          </div>
-        )}
-
-        {/* Active Context Chips Bar (Skill + @Card + @Refs + @Stickies) */}
-        {hasContextChips && (
-          <div className="flex flex-wrap items-center gap-1 mb-1.5 max-h-16 overflow-y-auto ink-scroll">
-            {activeSkill && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border-[1.5px] border-current fill-lilac text-[10.5px] font-black max-w-full">
-                <span className="font-mono">{activeSkill.command}</span>
-                <span className="truncate">{activeSkill.name}</span>
-                <button
-                  type="button"
-                  onClick={() => setActiveSkill(null)}
-                  aria-label={t('agent.removeSkillAria')}
-                  className="hover:opacity-100 opacity-75 cursor-pointer shrink-0"
-                >
-                  <X className="w-2.5 h-2.5" />
-                </button>
-              </span>
-            )}
-
-            {compareCard && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border-[1.5px] border-current fill-sky text-[10.5px] font-black max-w-[210px]">
-                <Link2 className="w-2.5 h-2.5 shrink-0" />
-                <span className="truncate">
-                  {t('agent.chipCard', { title: compareCard.title })}
+        {isDesktop ? (
+          <>
+            {/* Status Notice Banner (Compact / Abort-Restore feedback) */}
+            {statusNotice && (
+              <div className="mb-1.5 rounded-xl border-[1.5px] border-current fill-mint px-2 py-1 flex items-center justify-between gap-1.5 text-[10.5px] font-black">
+                <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                  {compacting && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
+                  <span className="truncate">{statusNotice}</span>
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setCompareCard(null)}
-                  aria-label={t('agent.removeCompareAria')}
-                  className="hover:opacity-100 opacity-75 cursor-pointer shrink-0"
-                >
-                  <X className="w-2.5 h-2.5" />
-                </button>
-              </span>
-            )}
-
-            {mentionedRefNames.map((refName) => (
-              <span
-                key={refName}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border-[1.5px] border-current fill-cream text-[10.5px] font-black max-w-[210px]"
-              >
-                <FileText className="w-2.5 h-2.5 shrink-0" />
-                <span className="truncate">
-                  {t('agent.chipRef', { name: refName })}
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setMentionedRefNames((prev) => prev.filter((n) => n !== refName))
-                  }
-                  aria-label={t('agent.removeRefAria')}
-                  className="hover:opacity-100 opacity-75 cursor-pointer shrink-0"
-                >
-                  <X className="w-2.5 h-2.5" />
-                </button>
-              </span>
-            ))}
-
-            {resolvedMentionedStickies.map((st) => (
-              <span
-                key={st.id}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border-[1.5px] border-current fill-mint text-[10.5px] font-black max-w-[190px]"
-              >
-                <StickyNoteIcon className="w-2.5 h-2.5 shrink-0" />
-                <span className="truncate">
-                  {t('agent.chipSticky', { title: st.title })}
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setMentionedStickyIds((prev) => prev.filter((id) => id !== st.id))
-                  }
-                  aria-label={t('agent.removeStickyAria')}
-                  className="hover:opacity-100 opacity-75 cursor-pointer shrink-0"
-                >
-                  <X className="w-2.5 h-2.5" />
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
-
-        {/* Signature Sketch Bottom "agent" Dock */}
-        <div className="rounded-xl border-2 border-current fill-paper shadow-[2px_2px_0_var(--shadow-ink)] overflow-hidden">
-          <div className="px-2 py-0.5 border-b border-current/25 flex items-center justify-between gap-1 bg-black/[0.03] [@media(max-height:680px)]:hidden">
-            <span className="font-mono text-[10px] font-black tracking-wider uppercase">
-              agent
-            </span>
-            <span className="text-[10px] font-bold opacity-65 truncate">
-              {isStreamingHere
-                ? t('agent.dockHintStreamingQueue')
-                : t('agent.dockHintIdle')}
-            </span>
-          </div>
-
-          <div className="p-2 lg:p-1.5 [@media(max-height:680px)]:p-1">
-            <textarea
-              ref={textareaRef}
-              value={input}
-              onChange={(e) => {
-                setInput(e.target.value);
-                setCaretPos(e.target.selectionStart ?? e.target.value.length);
-                setManualMenu(null);
-                setDismissedTriggerKey(null);
-              }}
-              onClick={(e) =>
-                setCaretPos(e.currentTarget.selectionStart ?? input.length)
-              }
-              onKeyUp={(e) =>
-                setCaretPos(e.currentTarget.selectionStart ?? input.length)
-              }
-              onKeyDown={handleTextareaKeyDown}
-              onPaste={handleComposerPaste}
-              rows={2}
-              placeholder={
-                isStreamingHere
-                  ? t('agent.placeholderStreaming')
-                  : activeSkill
-                    ? t('agent.placeholderSkill', { name: activeSkill.name })
-                    : t('agent.placeholderDefault')
-              }
-              className="w-full min-w-0 bg-transparent text-[15px] sm:text-sm lg:text-xs font-bold leading-relaxed lg:leading-snug resize-none focus:outline-none max-h-32 lg:max-h-28 [@media(max-height:680px)]:max-h-16"
-            />
-          </div>
-
-          {/* Composer Footer: / Skills, @ Mentions & Reasoning Effort Cycle Pill + Stop / Steer / Send */}
-          <div className="px-1.5 pb-1.5 pt-0.5 flex flex-wrap items-center justify-between gap-1.5 lg:gap-1 min-w-0">
-            <div className="flex flex-wrap items-center gap-1 min-w-0">
-              <button
-                type="button"
-                data-testid="agent-attach-file-btn"
-                disabled={uploadingComposerFile}
-                onClick={() => composerFileInputRef.current?.click()}
-                title={t('agent.attach.btnTitle')}
-                aria-label={t('agent.attach.btnAria')}
-                className="min-h-[38px] lg:min-h-0 px-2 lg:px-1.5 py-1.5 lg:py-1 rounded-lg border-[1.5px] border-current fill-paper hover:bg-[var(--fill-mint)] text-xs lg:text-[11px] font-black inline-flex items-center gap-0.5 cursor-pointer touch-manipulation disabled:opacity-50"
-              >
-                {uploadingComposerFile ? (
-                  <Loader2 className="w-3.5 h-3.5 lg:w-3 lg:h-3 animate-spin" />
-                ) : (
-                  <Paperclip className="w-3.5 h-3.5 lg:w-3 lg:h-3" />
-                )}
-                <span className="hidden sm:inline">{t('agent.attach.btnLabel')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setManualMenu((curr) => (curr === 'slash' ? null : 'slash'));
-                  textareaRef.current?.focus();
-                }}
-                title={t('agent.skillsBtnTitle')}
-                className={`min-h-[38px] lg:min-h-0 px-2.5 lg:px-2 py-1.5 lg:py-1 rounded-lg border-[1.5px] border-current text-xs lg:text-[11px] font-black inline-flex items-center gap-0.5 cursor-pointer touch-manipulation ${
-                  activePaletteKind === 'slash' ? 'fill-cream' : 'fill-paper hover:bg-[var(--fill-cream)]'
-                }`}
-              >
-                <Slash className="w-3.5 h-3.5 lg:w-3 lg:h-3" />
-                {t('agent.skillsBtn')}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setManualMenu((curr) => (curr === 'mention' ? null : 'mention'));
-                  textareaRef.current?.focus();
-                }}
-                title={t('agent.mentionBtnTitle')}
-                className={`min-h-[38px] lg:min-h-0 px-2.5 lg:px-2 py-1.5 lg:py-1 rounded-lg border-[1.5px] border-current text-xs lg:text-[11px] font-black inline-flex items-center gap-0.5 cursor-pointer touch-manipulation ${
-                  activePaletteKind === 'mention' ? 'fill-sky' : 'fill-paper hover:bg-[var(--fill-sky)]'
-                }`}
-              >
-                <AtSign className="w-3.5 h-3.5 lg:w-3 lg:h-3" />
-                {t('agent.mentionBtn')}
-              </button>
-              <button
-                type="button"
-                onClick={cycleReasoningEffort}
-                title={t('agent.effortTooltip', {
-                  hint: t(currentEffortMeta.hintKey),
-                })}
-                className={`min-h-[38px] lg:min-h-0 px-2.5 lg:px-2 py-1.5 lg:py-1 rounded-lg border-[1.5px] border-current text-xs lg:text-[11px] font-black inline-flex items-center gap-0.5 cursor-pointer touch-manipulation ${currentEffortMeta.fill}`}
-              >
-                {t('agent.effortPill', { label: t(currentEffortMeta.labelKey) })}
-              </button>
-              <button
-                ref={voiceTriggerRef}
-                type="button"
-                data-testid="tutor-style-trigger"
-                aria-haspopup="listbox"
-                aria-expanded={voiceMenuOpen}
-                onClick={() => {
-                  if (voiceMenuOpen) {
-                    setVoiceMenuOpen(false);
-                  } else {
-                    updateVoiceMenuPosition();
-                    setVoiceMenuOpen(true);
-                  }
-                }}
-                title={t('agent.voice.tooltip', {
-                  label: t(currentVoiceMeta.labelKey),
-                  hint: t(currentVoiceMeta.hintKey),
-                })}
-                className={`min-h-[38px] lg:min-h-0 px-2.5 lg:px-2 py-1.5 lg:py-1 rounded-lg border-[1.5px] border-current text-xs lg:text-[11px] font-black inline-flex items-center gap-1 cursor-pointer touch-manipulation max-w-full ${
-                  tutorStyle === 'default'
-                    ? 'fill-paper hover:bg-[var(--fill-lilac)]'
-                    : `${currentVoiceMeta.fill} shadow-[1.5px_1.5px_0_var(--shadow-ink)]`
-                }`}
-              >
-                <Smile className="w-3.5 h-3.5 lg:w-3 lg:h-3 shrink-0" />
-                <span className="truncate">
-                  {t('agent.voice.pill', {
-                    label: t(currentVoiceMeta.labelKey),
-                  })}
-                </span>
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1 shrink-0">
-              {isStreamingHere ? (
-                <>
+                {!compacting && (
                   <button
                     type="button"
-                    onClick={handleStopStream}
-                    title={t('agent.stopTitle')}
-                    className="min-h-[38px] lg:min-h-0 px-2.5 lg:px-2 py-1.5 lg:py-1 rounded-lg border-2 border-[#1E1D1B] bg-[#C82829] text-white text-xs lg:text-[11px] font-black inline-flex items-center gap-1 shadow-[2px_2px_0_var(--shadow-ink)] hover:brightness-110 cursor-pointer touch-manipulation"
+                    onClick={() => setStatusNotice(null)}
+                    aria-label={t('agent.proposalDismissAria')}
+                    className="p-0.5 rounded hover:bg-black/10 cursor-pointer shrink-0"
                   >
-                    <Square className="w-2.5 h-2.5 fill-current" />
-                    {t('agent.stopBtn')}
+                    <X className="w-3 h-3" />
                   </button>
-                  {hasDraftToSend && (
+                )}
+              </div>
+            )}
+
+            {/* Queued Next Message Banner (auto-sends when current stream finishes) */}
+            {queuedForThisCard && (
+              <div
+                title={queuedForThisCard.opts.message}
+                className="mb-1.5 rounded-xl border-[1.5px] border-current fill-cream px-2 py-1 flex items-center justify-between gap-1.5 text-[10.5px] font-black shadow-[1.5px_1.5px_0_var(--shadow-ink)]"
+              >
+                <span className="inline-flex items-center gap-1 min-w-0">
+                  <ListEnd className="w-3 h-3 shrink-0" />
+                  <span className="shrink-0">{t('agent.queuedBanner')}</span>
+                  <span className="truncate opacity-85 font-bold">
+                    {queuedForThisCard.opts.message}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={clearQueuedAgentMessage}
+                  aria-label={t('agent.queuedClearAria')}
+                  className="p-0.5 rounded hover:bg-black/10 cursor-pointer shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
+            {/* Attached Circled Frame / Visual Snapshot Preview Strip */}
+            {pendingAgentAttachment && (
+              <div className="mb-1.5 rounded-xl border-[1.5px] border-current fill-lilac p-1.5 flex items-center justify-between gap-2 shadow-[1.5px_1.5px_0_var(--shadow-ink)]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <img
+                    src={pendingAgentAttachment.dataUrl}
+                    alt={pendingAgentAttachment.label || t('agent.attachmentLabel')}
+                    className="w-12 h-8 object-cover rounded-md border-[1.5px] border-current bg-black shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-black truncate">
+                      {pendingAgentAttachment.label || t('agent.attachmentLabel')}
+                    </div>
+                    {typeof pendingAgentAttachment.videoTimestampSec === 'number' && (
+                      <div className="text-[9.5px] font-mono font-extrabold opacity-80">
+                        {t('agent.attachmentTimestamp', {
+                          time: formatAttachmentTime(
+                            pendingAgentAttachment.videoTimestampSec
+                          ),
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPendingAgentAttachment(null)}
+                  aria-label={t('agent.attachmentRemoveAria')}
+                  className="p-1 rounded-lg border border-current/45 fill-paper hover:bg-[var(--fill-coral)] cursor-pointer shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
+            {/* Active Context Chips Bar (Skill + @Card + @Refs + @Stickies) */}
+            {hasContextChips && (
+              <div className="flex flex-wrap items-center gap-1 mb-1.5 max-h-16 overflow-y-auto ink-scroll">
+                {activeSkill && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border-[1.5px] border-current fill-lilac text-[10.5px] font-black max-w-full">
+                    <span className="font-mono">{activeSkill.command}</span>
+                    <span className="truncate">{activeSkill.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSkill(null)}
+                      aria-label={t('agent.removeSkillAria')}
+                      className="hover:opacity-100 opacity-75 cursor-pointer shrink-0"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </span>
+                )}
+
+                {compareCard && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border-[1.5px] border-current fill-sky text-[10.5px] font-black max-w-[210px]">
+                    <Link2 className="w-2.5 h-2.5 shrink-0" />
+                    <span className="truncate">
+                      {t('agent.chipCard', { title: compareCard.title })}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCompareCard(null)}
+                      aria-label={t('agent.removeCompareAria')}
+                      className="hover:opacity-100 opacity-75 cursor-pointer shrink-0"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </span>
+                )}
+
+                {mentionedRefNames.map((refName) => (
+                  <span
+                    key={refName}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border-[1.5px] border-current fill-cream text-[10.5px] font-black max-w-[210px]"
+                  >
+                    <FileText className="w-2.5 h-2.5 shrink-0" />
+                    <span className="truncate">
+                      {t('agent.chipRef', { name: refName })}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMentionedRefNames((prev) => prev.filter((n) => n !== refName))
+                      }
+                      aria-label={t('agent.removeRefAria')}
+                      className="hover:opacity-100 opacity-75 cursor-pointer shrink-0"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </span>
+                ))}
+
+                {resolvedMentionedStickies.map((st) => (
+                  <span
+                    key={st.id}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border-[1.5px] border-current fill-mint text-[10.5px] font-black max-w-[190px]"
+                  >
+                    <StickyNoteIcon className="w-2.5 h-2.5 shrink-0" />
+                    <span className="truncate">
+                      {t('agent.chipSticky', { title: st.title })}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMentionedStickyIds((prev) => prev.filter((id) => id !== st.id))
+                      }
+                      aria-label={t('agent.removeStickyAria')}
+                      className="hover:opacity-100 opacity-75 cursor-pointer shrink-0"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {/* Signature Sketch Bottom "agent" Dock */}
+            <div className="rounded-xl border-2 border-current fill-paper shadow-[2px_2px_0_var(--shadow-ink)] overflow-hidden">
+              <div className="px-2 py-0.5 border-b border-current/25 flex items-center justify-between gap-1 bg-black/[0.03] [@media(max-height:680px)]:hidden">
+                <span className="font-mono text-[10px] font-black tracking-wider uppercase">
+                  agent
+                </span>
+                <span className="text-[10px] font-bold opacity-65 truncate">
+                  {isStreamingHere
+                    ? t('agent.dockHintStreamingQueue')
+                    : t('agent.dockHintIdle')}
+                </span>
+              </div>
+
+              <div className="p-2 lg:p-1.5 [@media(max-height:680px)]:p-1">
+                <textarea
+                  ref={textareaRef}
+                  value={input}
+                  onChange={(e) => {
+                    setInput(e.target.value);
+                    setCaretPos(e.target.selectionStart ?? e.target.value.length);
+                    setManualMenu(null);
+                    setDismissedTriggerKey(null);
+                  }}
+                  onClick={(e) =>
+                    setCaretPos(e.currentTarget.selectionStart ?? input.length)
+                  }
+                  onKeyUp={(e) =>
+                    setCaretPos(e.currentTarget.selectionStart ?? input.length)
+                  }
+                  onKeyDown={handleTextareaKeyDown}
+                  onPaste={handleComposerPaste}
+                  rows={2}
+                  placeholder={
+                    isStreamingHere
+                      ? t('agent.placeholderStreaming')
+                      : activeSkill
+                        ? t('agent.placeholderSkill', { name: activeSkill.name })
+                        : t('agent.placeholderDefault')
+                  }
+                  className="w-full min-w-0 bg-transparent text-[15px] sm:text-sm lg:text-xs font-bold leading-relaxed lg:leading-snug resize-none focus:outline-none max-h-32 lg:max-h-28 [@media(max-height:680px)]:max-h-16"
+                />
+              </div>
+
+              {/* Composer Footer: / Skills, @ Mentions & Reasoning Effort Cycle Pill + Stop / Steer / Send */}
+              <div className="px-1.5 pb-1.5 pt-0.5 flex flex-wrap items-center justify-between gap-1.5 lg:gap-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-1 min-w-0">
+                  <button
+                    type="button"
+                    data-testid="agent-attach-file-btn"
+                    disabled={uploadingComposerFile}
+                    onClick={() => composerFileInputRef.current?.click()}
+                    title={t('agent.attach.btnTitle')}
+                    aria-label={t('agent.attach.btnAria')}
+                    className="min-h-[38px] lg:min-h-0 px-2 lg:px-1.5 py-1.5 lg:py-1 rounded-lg border-[1.5px] border-current fill-paper hover:bg-[var(--fill-mint)] text-xs lg:text-[11px] font-black inline-flex items-center gap-0.5 cursor-pointer touch-manipulation disabled:opacity-50"
+                  >
+                    {uploadingComposerFile ? (
+                      <Loader2 className="w-3.5 h-3.5 lg:w-3 lg:h-3 animate-spin" />
+                    ) : (
+                      <Paperclip className="w-3.5 h-3.5 lg:w-3 lg:h-3" />
+                    )}
+                    <span className="hidden sm:inline">{t('agent.attach.btnLabel')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManualMenu((curr) => (curr === 'slash' ? null : 'slash'));
+                      textareaRef.current?.focus();
+                    }}
+                    title={t('agent.skillsBtnTitle')}
+                    className={`min-h-[38px] lg:min-h-0 px-2.5 lg:px-2 py-1.5 lg:py-1 rounded-lg border-[1.5px] border-current text-xs lg:text-[11px] font-black inline-flex items-center gap-0.5 cursor-pointer touch-manipulation ${
+                      activePaletteKind === 'slash' ? 'fill-cream' : 'fill-paper hover:bg-[var(--fill-cream)]'
+                    }`}
+                  >
+                    <Slash className="w-3.5 h-3.5 lg:w-3 lg:h-3" />
+                    {t('agent.skillsBtn')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManualMenu((curr) => (curr === 'mention' ? null : 'mention'));
+                      textareaRef.current?.focus();
+                    }}
+                    title={t('agent.mentionBtnTitle')}
+                    className={`min-h-[38px] lg:min-h-0 px-2.5 lg:px-2 py-1.5 lg:py-1 rounded-lg border-[1.5px] border-current text-xs lg:text-[11px] font-black inline-flex items-center gap-0.5 cursor-pointer touch-manipulation ${
+                      activePaletteKind === 'mention' ? 'fill-sky' : 'fill-paper hover:bg-[var(--fill-sky)]'
+                    }`}
+                  >
+                    <AtSign className="w-3.5 h-3.5 lg:w-3 lg:h-3" />
+                    {t('agent.mentionBtn')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={cycleReasoningEffort}
+                    title={t('agent.effortTooltip', {
+                      hint: t(currentEffortMeta.hintKey),
+                    })}
+                    className={`min-h-[38px] lg:min-h-0 px-2.5 lg:px-2 py-1.5 lg:py-1 rounded-lg border-[1.5px] border-current text-xs lg:text-[11px] font-black inline-flex items-center gap-0.5 cursor-pointer touch-manipulation ${currentEffortMeta.fill}`}
+                  >
+                    {t('agent.effortPill', { label: t(currentEffortMeta.labelKey) })}
+                  </button>
+                  <button
+                    ref={voiceTriggerRef}
+                    type="button"
+                    data-testid="tutor-style-trigger"
+                    aria-haspopup="listbox"
+                    aria-expanded={voiceMenuOpen}
+                    onClick={() => {
+                      if (voiceMenuOpen) {
+                        setVoiceMenuOpen(false);
+                      } else {
+                        updateVoiceMenuPosition();
+                        setVoiceMenuOpen(true);
+                      }
+                    }}
+                    title={t('agent.voice.tooltip', {
+                      label: t(currentVoiceMeta.labelKey),
+                      hint: t(currentVoiceMeta.hintKey),
+                    })}
+                    className={`min-h-[38px] lg:min-h-0 px-2.5 lg:px-2 py-1.5 lg:py-1 rounded-lg border-[1.5px] border-current text-xs lg:text-[11px] font-black inline-flex items-center gap-1 cursor-pointer touch-manipulation max-w-full ${
+                      tutorStyle === 'default'
+                        ? 'fill-paper hover:bg-[var(--fill-lilac)]'
+                        : `${currentVoiceMeta.fill} shadow-[1.5px_1.5px_0_var(--shadow-ink)]`
+                    }`}
+                  >
+                    <Smile className="w-3.5 h-3.5 lg:w-3 lg:h-3 shrink-0" />
+                    <span className="truncate">
+                      {t('agent.voice.pill', {
+                        label: t(currentVoiceMeta.labelKey),
+                      })}
+                    </span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1 shrink-0">
+                  {isStreamingHere ? (
                     <>
                       <button
                         type="button"
-                        onClick={handleQueueMessage}
-                        title={t('agent.queueBtnTitle')}
-                        className="ink-btn fill-cream min-h-[38px] lg:min-h-0 px-2.5 lg:px-2 py-1.5 lg:py-1 text-xs lg:text-[11px] font-black inline-flex items-center gap-1 cursor-pointer touch-manipulation"
+                        onClick={handleStopStream}
+                        title={t('agent.stopTitle')}
+                        className="min-h-[38px] lg:min-h-0 px-2.5 lg:px-2 py-1.5 lg:py-1 rounded-lg border-2 border-[#1E1D1B] bg-[#C82829] text-white text-xs lg:text-[11px] font-black inline-flex items-center gap-1 shadow-[2px_2px_0_var(--shadow-ink)] hover:brightness-110 cursor-pointer touch-manipulation"
                       >
-                        <ListEnd className="w-3 h-3" />
-                        {t('agent.queueBtn')}
+                        <Square className="w-2.5 h-2.5 fill-current" />
+                        {t('agent.stopBtn')}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => handleSend()}
-                        title={t('agent.steerTitle')}
-                        className="ink-btn fill-coral min-h-[38px] lg:min-h-0 px-2.5 lg:px-2 py-1.5 lg:py-1 text-xs lg:text-[11px] font-black inline-flex items-center gap-1 cursor-pointer touch-manipulation"
-                      >
-                        <CornerDownLeft className="w-3 h-3" />
-                        {t('agent.steerBtn')}
-                      </button>
+                      {hasDraftToSend && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={handleQueueMessage}
+                            title={t('agent.queueBtnTitle')}
+                            className="ink-btn fill-cream min-h-[38px] lg:min-h-0 px-2.5 lg:px-2 py-1.5 lg:py-1 text-xs lg:text-[11px] font-black inline-flex items-center gap-1 cursor-pointer touch-manipulation"
+                          >
+                            <ListEnd className="w-3 h-3" />
+                            {t('agent.queueBtn')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSend()}
+                            title={t('agent.steerTitle')}
+                            className="ink-btn fill-coral min-h-[38px] lg:min-h-0 px-2.5 lg:px-2 py-1.5 lg:py-1 text-xs lg:text-[11px] font-black inline-flex items-center gap-1 cursor-pointer touch-manipulation"
+                          >
+                            <CornerDownLeft className="w-3 h-3" />
+                            {t('agent.steerBtn')}
+                          </button>
+                        </>
+                      )}
                     </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleSend()}
+                      disabled={!hasDraftToSend}
+                      aria-label={t('agent.sendAria')}
+                      className="ink-btn fill-sky min-h-[38px] lg:min-h-0 px-3 lg:px-2.5 py-1.5 lg:py-1 text-xs lg:text-[11px] font-black inline-flex items-center gap-1 disabled:opacity-45 cursor-pointer touch-manipulation"
+                    >
+                      <Send className="w-3.5 h-3.5 lg:w-3 lg:h-3" />
+                      {t('agent.sendBtn')}
+                    </button>
                   )}
-                </>
+                </div>
+              </div>
+            </div>
+          </>
+        ) : (
+          /* Modern Resizable Mobile Capsule Composer */
+          <>
+            {/* Top Drag Resize Handle (drag up/down to customize height; <=92px or double-tap resets to auto-capsule) */}
+            <DragResizeHandle
+              direction="up"
+              currentHeight={
+                activeCustomComposerHeight ?? MOBILE_COMPOSER_MIN_HEIGHT
+              }
+              minHeight={MOBILE_COMPOSER_MIN_HEIGHT}
+              maxHeight={mobileComposerMaxHeight}
+              snapPoints={[84, 168, 280]}
+              onResize={(nextHeight) => setComposerDraftHeightPx(nextHeight)}
+              onCommit={(finalHeight) => {
+                setComposerDraftHeightPx(null);
+                setAgentComposerHeightPx(finalHeight <= 92 ? null : finalHeight);
+              }}
+              onDoubleTap={() => {
+                setComposerDraftHeightPx(null);
+                setAgentComposerHeightPx(null);
+              }}
+              ariaLabel={t('mobile.agent.dragComposerAria')}
+            />
+
+            {/* Status Notice Banner */}
+            {statusNotice && (
+              <div className="mb-1.5 rounded-xl border-[1.5px] border-current fill-mint px-2 py-1 flex items-center justify-between gap-1.5 text-[10.5px] font-black">
+                <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                  {compacting && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
+                  <span className="truncate">{statusNotice}</span>
+                </span>
+                {!compacting && (
+                  <button
+                    type="button"
+                    onClick={() => setStatusNotice(null)}
+                    aria-label={t('agent.proposalDismissAria')}
+                    className="p-0.5 rounded hover:bg-black/10 cursor-pointer shrink-0 touch-manipulation"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Queued Next Message Banner */}
+            {queuedForThisCard && (
+              <div
+                title={queuedForThisCard.opts.message}
+                className="mb-1.5 rounded-xl border-[1.5px] border-current fill-cream px-2 py-1 flex items-center justify-between gap-1.5 text-[10.5px] font-black shadow-[1.5px_1.5px_0_var(--shadow-ink)]"
+              >
+                <span className="inline-flex items-center gap-1 min-w-0">
+                  <ListEnd className="w-3 h-3 shrink-0" />
+                  <span className="shrink-0">{t('agent.queuedBanner')}</span>
+                  <span className="truncate opacity-85 font-bold">
+                    {queuedForThisCard.opts.message}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={clearQueuedAgentMessage}
+                  aria-label={t('agent.queuedClearAria')}
+                  className="p-0.5 rounded hover:bg-black/10 cursor-pointer shrink-0 touch-manipulation"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
+            {/* Slim Single-Row Horizontally Scrollable Active Context Chips Strip */}
+            {hasMobileActiveChips && (
+              <div
+                data-testid="agent-mobile-active-chips"
+                data-no-swipe="true"
+                className="flex items-center gap-1.5 mb-1.5 overflow-x-auto no-scrollbar whitespace-nowrap py-0.5"
+              >
+                {pendingAgentAttachment && (
+                  <span className="inline-flex items-center gap-1.5 pl-1 pr-1.5 py-0.5 rounded-lg border-[1.5px] border-current fill-lilac text-[10.5px] font-black shrink-0 max-w-[200px]">
+                    <img
+                      src={pendingAgentAttachment.dataUrl}
+                      alt={pendingAgentAttachment.label || t('agent.attachmentLabel')}
+                      className="w-6 h-5 object-cover rounded border border-current bg-black shrink-0"
+                    />
+                    <span className="truncate">
+                      {pendingAgentAttachment.label || t('agent.attachmentLabel')}
+                    </span>
+                    {typeof pendingAgentAttachment.videoTimestampSec === 'number' && (
+                      <span className="font-mono text-[9.5px] opacity-80 shrink-0">
+                        {formatAttachmentTime(
+                          pendingAgentAttachment.videoTimestampSec
+                        )}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setPendingAgentAttachment(null)}
+                      aria-label={t('agent.attachmentRemoveAria')}
+                      className="p-0.5 opacity-80 hover:opacity-100 cursor-pointer shrink-0 touch-manipulation"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                )}
+
+                {activeSkill && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border-[1.5px] border-current fill-lilac text-[10.5px] font-black shrink-0 max-w-[200px]">
+                    <span className="font-mono shrink-0">{activeSkill.command}</span>
+                    <span className="truncate">{activeSkill.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSkill(null)}
+                      aria-label={t('agent.removeSkillAria')}
+                      className="opacity-75 hover:opacity-100 cursor-pointer shrink-0 touch-manipulation"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </span>
+                )}
+
+                {compareCard && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border-[1.5px] border-current fill-sky text-[10.5px] font-black shrink-0 max-w-[180px]">
+                    <Link2 className="w-2.5 h-2.5 shrink-0" />
+                    <span className="truncate">
+                      {t('agent.chipCard', { title: compareCard.title })}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCompareCard(null)}
+                      aria-label={t('agent.removeCompareAria')}
+                      className="opacity-75 hover:opacity-100 cursor-pointer shrink-0 touch-manipulation"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </span>
+                )}
+
+                {mentionedRefNames.map((refName) => (
+                  <span
+                    key={refName}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border-[1.5px] border-current fill-cream text-[10.5px] font-black shrink-0 max-w-[180px]"
+                  >
+                    <FileText className="w-2.5 h-2.5 shrink-0" />
+                    <span className="truncate">
+                      {t('agent.chipRef', { name: refName })}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMentionedRefNames((prev) =>
+                          prev.filter((n) => n !== refName)
+                        )
+                      }
+                      aria-label={t('agent.removeRefAria')}
+                      className="opacity-75 hover:opacity-100 cursor-pointer shrink-0 touch-manipulation"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </span>
+                ))}
+
+                {resolvedMentionedStickies.map((st) => (
+                  <span
+                    key={st.id}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border-[1.5px] border-current fill-mint text-[10.5px] font-black shrink-0 max-w-[170px]"
+                  >
+                    <StickyNoteIcon className="w-2.5 h-2.5 shrink-0" />
+                    <span className="truncate">
+                      {t('agent.chipSticky', { title: st.title })}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMentionedStickyIds((prev) =>
+                          prev.filter((id) => id !== st.id)
+                        )
+                      }
+                      aria-label={t('agent.removeStickyAria')}
+                      className="opacity-75 hover:opacity-100 cursor-pointer shrink-0 touch-manipulation"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </span>
+                ))}
+
+                {hasNonDefaultReasoning && (
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border-[1.5px] border-current text-[10.5px] font-black shrink-0 ${currentEffortMeta.fill}`}
+                  >
+                    <button
+                      type="button"
+                      onClick={cycleReasoningEffort}
+                      className="cursor-pointer touch-manipulation"
+                    >
+                      {t('agent.effortPill', {
+                        label: t(currentEffortMeta.labelKey),
+                      })}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReasoningEffort(defaultReasoningEffort)}
+                      aria-label={t('agent.proposalDismissAria')}
+                      className="opacity-75 hover:opacity-100 cursor-pointer shrink-0 touch-manipulation"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </span>
+                )}
+
+                {hasNonDefaultVoice && (
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border-[1.5px] border-current text-[10.5px] font-black shrink-0 max-w-[180px] ${currentVoiceMeta.fill}`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateVoiceMenuPosition();
+                        setVoiceMenuOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 min-w-0 cursor-pointer touch-manipulation"
+                    >
+                      <Smile className="w-2.5 h-2.5 shrink-0" />
+                      <span className="truncate">
+                        {t('agent.voice.pill', {
+                          label: t(currentVoiceMeta.labelKey),
+                        })}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTutorStyle('default')}
+                      aria-label={t('agent.voice.closeAria')}
+                      className="opacity-75 hover:opacity-100 cursor-pointer shrink-0 touch-manipulation"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </span>
+                )}
+              </div>
+            )}
+
+            {/* Inline Streaming Queue / Steer Mini Pills Above Capsule */}
+            {isStreamingHere && hasDraftToSend && (
+              <div
+                data-testid="agent-mobile-stream-actions"
+                className="flex items-center justify-end gap-1.5 mb-1.5"
+              >
+                <button
+                  type="button"
+                  onClick={handleQueueMessage}
+                  title={t('agent.queueBtnTitle')}
+                  className="ink-btn fill-cream min-h-[30px] px-2.5 py-0.5 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer touch-manipulation"
+                >
+                  <ListEnd className="w-3 h-3 shrink-0" />
+                  <span>{t('agent.queueBtn')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSend()}
+                  title={t('agent.steerTitle')}
+                  className="ink-btn fill-coral min-h-[30px] px-2.5 py-0.5 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer touch-manipulation"
+                >
+                  <CornerDownLeft className="w-3 h-3 shrink-0" />
+                  <span>{t('agent.steerBtn')}</span>
+                </button>
+              </div>
+            )}
+
+            {/* Main Mobile Capsule Row */}
+            <div
+              data-testid="agent-mobile-capsule"
+              className="rounded-2xl border-2 border-current fill-paper shadow-[2px_2px_0_var(--shadow-ink)] px-1.5 py-1 flex items-end gap-1.5 min-w-0"
+            >
+              {/* Left: [+] More Tools Button */}
+              <button
+                type="button"
+                data-testid="agent-mobile-more-tools-btn"
+                aria-label={t('mobile.agent.moreTools')}
+                aria-expanded={moreToolsOpen}
+                onClick={() => {
+                  setMoreToolsOpen((prev) => {
+                    const next = !prev;
+                    if (!next) setVoiceMenuOpen(false);
+                    return next;
+                  });
+                }}
+                className={`relative min-h-[40px] min-w-[40px] rounded-xl border-[1.5px] inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer touch-manipulation ${
+                  moreToolsOpen
+                    ? 'border-current fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                    : hasMobileNonDefaultTools
+                      ? 'border-current fill-sky shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                      : 'border-current/45 fill-paper hover:bg-[var(--fill-cream)]'
+                }`}
+              >
+                <Plus
+                  className={`w-4 h-4 transition-transform duration-150 ${
+                    moreToolsOpen ? 'rotate-45' : ''
+                  }`}
+                />
+                {!moreToolsOpen && hasMobileNonDefaultTools && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1 right-1 w-2 h-2 rounded-full border border-current bg-[var(--hl-yellow)]"
+                  />
+                )}
+              </button>
+
+              {/* Center: Auto-Growing or User-Resized Textarea */}
+              <textarea
+                ref={textareaRef}
+                value={input}
+                onChange={(e) => {
+                  setInput(e.target.value);
+                  setCaretPos(e.target.selectionStart ?? e.target.value.length);
+                  setManualMenu(null);
+                  setDismissedTriggerKey(null);
+                }}
+                onClick={(e) =>
+                  setCaretPos(e.currentTarget.selectionStart ?? input.length)
+                }
+                onKeyUp={(e) =>
+                  setCaretPos(e.currentTarget.selectionStart ?? input.length)
+                }
+                onKeyDown={handleTextareaKeyDown}
+                onPaste={handleComposerPaste}
+                rows={1}
+                style={
+                  activeCustomComposerHeight !== null
+                    ? {
+                        height: `${Math.max(40, activeCustomComposerHeight - 36)}px`,
+                      }
+                    : undefined
+                }
+                placeholder={
+                  isStreamingHere
+                    ? t('agent.placeholderStreaming')
+                    : activeSkill
+                      ? t('agent.placeholderSkill', { name: activeSkill.name })
+                      : t('agent.placeholderDefault')
+                }
+                className="flex-1 min-w-0 bg-transparent text-[15px] font-bold leading-snug resize-none focus:outline-none py-2 px-1 overflow-y-auto"
+              />
+
+              {/* Right: Dynamic Primary Action Button (Send -> Stop in-place) */}
+              {isStreamingHere ? (
+                <button
+                  type="button"
+                  onClick={handleStopStream}
+                  title={t('agent.stopTitle')}
+                  aria-label={t('agent.stopBtn')}
+                  className="min-h-[40px] min-w-[40px] rounded-xl border-2 border-[#1E1D1B] bg-[#C82829] text-white inline-flex items-center justify-center shadow-[2px_2px_0_var(--shadow-ink)] hover:brightness-110 shrink-0 cursor-pointer touch-manipulation"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => handleSend()}
                   disabled={!hasDraftToSend}
                   aria-label={t('agent.sendAria')}
-                  className="ink-btn fill-sky min-h-[38px] lg:min-h-0 px-3 lg:px-2.5 py-1.5 lg:py-1 text-xs lg:text-[11px] font-black inline-flex items-center gap-1 disabled:opacity-45 cursor-pointer touch-manipulation"
+                  title={t('agent.sendBtn')}
+                  className="ink-btn fill-sky min-h-[40px] min-w-[40px] p-0 rounded-xl inline-flex items-center justify-center shrink-0 disabled:opacity-45 cursor-pointer touch-manipulation"
                 >
-                  <Send className="w-3.5 h-3.5 lg:w-3 lg:h-3" />
-                  {t('agent.sendBtn')}
+                  <Send className="w-4 h-4" />
                 </button>
               )}
             </div>
-          </div>
-        </div>
+
+            {/* Expandable [+] Tools Drawer (Clean Compact 2-Row Tray) */}
+            {moreToolsOpen && (
+              <div
+                data-testid="agent-mobile-tools-drawer"
+                data-no-swipe="true"
+                className="mt-1.5 p-2 rounded-xl border-[1.5px] border-current fill-paper shadow-[2px_2px_0_var(--shadow-ink)] space-y-1.5"
+              >
+                {/* Row 1: Attach, / Skills, @ Mentions */}
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="agent-attach-file-btn"
+                    disabled={uploadingComposerFile}
+                    onClick={() => composerFileInputRef.current?.click()}
+                    title={t('agent.attach.btnTitle')}
+                    aria-label={t('agent.attach.btnAria')}
+                    className="min-h-[38px] px-2 py-1.5 rounded-lg border-[1.5px] border-current fill-paper hover:bg-[var(--fill-mint)] text-xs font-black inline-flex items-center justify-center gap-1 transition-colors cursor-pointer touch-manipulation disabled:opacity-50"
+                  >
+                    {uploadingComposerFile ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    ) : (
+                      <Paperclip className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span className="truncate">{t('agent.attach.btnLabel')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreToolsOpen(false);
+                      setManualMenu((curr) => (curr === 'slash' ? null : 'slash'));
+                      textareaRef.current?.focus();
+                    }}
+                    title={t('agent.skillsBtnTitle')}
+                    className={`min-h-[38px] px-2 py-1.5 rounded-lg border-[1.5px] border-current text-xs font-black inline-flex items-center justify-center gap-1 transition-colors cursor-pointer touch-manipulation ${
+                      activePaletteKind === 'slash'
+                        ? 'fill-cream shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                        : 'fill-paper hover:bg-[var(--fill-cream)]'
+                    }`}
+                  >
+                    <Slash className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{t('agent.skillsBtn')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreToolsOpen(false);
+                      setManualMenu((curr) =>
+                        curr === 'mention' ? null : 'mention'
+                      );
+                      textareaRef.current?.focus();
+                    }}
+                    title={t('agent.mentionBtnTitle')}
+                    className={`min-h-[38px] px-2 py-1.5 rounded-lg border-[1.5px] border-current text-xs font-black inline-flex items-center justify-center gap-1 transition-colors cursor-pointer touch-manipulation ${
+                      activePaletteKind === 'mention'
+                        ? 'fill-sky shadow-[1.5px_1.5px_0_var(--shadow-ink)]'
+                        : 'fill-paper hover:bg-[var(--fill-sky)]'
+                    }`}
+                  >
+                    <AtSign className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{t('agent.mentionBtn')}</span>
+                  </button>
+                </div>
+
+                {/* Row 2: Reasoning Effort, Tutor Voice Skin, & Optional Reset Height */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={cycleReasoningEffort}
+                    title={t('agent.effortTooltip', {
+                      hint: t(currentEffortMeta.hintKey),
+                    })}
+                    className={`flex-1 min-w-0 min-h-[36px] px-2.5 py-1 rounded-lg border-[1.5px] border-current text-xs font-black inline-flex items-center justify-center gap-1 transition-colors cursor-pointer touch-manipulation ${currentEffortMeta.fill}`}
+                  >
+                    <span className="truncate">
+                      {t('agent.effortPill', {
+                        label: t(currentEffortMeta.labelKey),
+                      })}
+                    </span>
+                  </button>
+                  <button
+                    ref={voiceTriggerRef}
+                    type="button"
+                    data-testid="tutor-style-trigger"
+                    aria-haspopup="listbox"
+                    aria-expanded={voiceMenuOpen}
+                    onClick={() => {
+                      if (voiceMenuOpen) {
+                        setVoiceMenuOpen(false);
+                      } else {
+                        updateVoiceMenuPosition();
+                        setVoiceMenuOpen(true);
+                      }
+                    }}
+                    title={t('agent.voice.tooltip', {
+                      label: t(currentVoiceMeta.labelKey),
+                      hint: t(currentVoiceMeta.hintKey),
+                    })}
+                    className={`flex-1 min-w-0 min-h-[36px] px-2.5 py-1 rounded-lg border-[1.5px] border-current text-xs font-black inline-flex items-center justify-center gap-1 transition-colors cursor-pointer touch-manipulation ${
+                      tutorStyle === 'default'
+                        ? 'fill-paper hover:bg-[var(--fill-lilac)]'
+                        : `${currentVoiceMeta.fill} shadow-[1.5px_1.5px_0_var(--shadow-ink)]`
+                    }`}
+                  >
+                    <Smile className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      {t('agent.voice.pill', {
+                        label: t(currentVoiceMeta.labelKey),
+                      })}
+                    </span>
+                  </button>
+                  {agentComposerHeightPx !== null && (
+                    <button
+                      type="button"
+                      data-testid="agent-mobile-reset-height-btn"
+                      onClick={() => {
+                        setComposerDraftHeightPx(null);
+                        setAgentComposerHeightPx(null);
+                      }}
+                      className="min-h-[36px] px-2.5 py-1 rounded-lg border-[1.5px] border-current/65 fill-paper hover:bg-[var(--fill-cream)] text-[11px] font-black inline-flex items-center justify-center gap-1 transition-colors cursor-pointer shrink-0 touch-manipulation"
+                    >
+                      <RotateCcw className="w-3 h-3 shrink-0" />
+                      <span>{t('mobile.agent.resetHeight')}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </>
+        )}
       </div>
 
       {/* Viewport-Clamped AI Tutor Voice Skin Selector Popover */}

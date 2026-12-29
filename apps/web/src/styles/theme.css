@@ -574,3 +574,100 @@
 .katex-error {
   color: var(--em-red);
 }
+
+/* Hide scrollbars cleanly across Chromium/WebKit/Firefox while preserving touch scrolling */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Mobile-only reading & chat font scaling driven by useMobilePrefs() -> html[data-mobile-font] */
+@media (max-width: 1023px) {
+  html[data-mobile-font="compact"] {
+    --mobile-prose-size: 0.92rem;
+    --mobile-prose-ratio: 0.92;
+    --mobile-prose-leading: 1.56;
+    --mobile-prose-gap: 0.35rem;
+  }
+
+  html[data-mobile-font="normal"] {
+    --mobile-prose-size: 1rem;
+    --mobile-prose-ratio: 1;
+    --mobile-prose-leading: 1.7;
+    --mobile-prose-gap: 0.5rem;
+  }
+
+  html[data-mobile-font="large"] {
+    --mobile-prose-size: 1.12rem;
+    --mobile-prose-ratio: 1.12;
+    --mobile-prose-leading: 1.84;
+    --mobile-prose-gap: 0.65rem;
+  }
+
+  .mobile-readable-prose,
+  .mobile-chat-prose {
+    font-size: var(--mobile-prose-size, 1rem);
+    line-height: var(--mobile-prose-leading, 1.7);
+  }
+
+  .mobile-readable-prose .sketch-prose,
+  .mobile-chat-prose .sketch-prose {
+    font-size: calc(
+      0.94rem * var(--user-font-scale, 1) * var(--mobile-prose-ratio, 1)
+    );
+    line-height: var(--mobile-prose-leading, var(--user-line-height, 1.72));
+  }
+
+  .mobile-readable-prose .select-text > h1 {
+    font-size: calc(
+      19px * var(--user-font-scale, 1) * var(--mobile-prose-ratio, 1)
+    );
+  }
+
+  .mobile-readable-prose .select-text > h2 {
+    font-size: calc(
+      16px * var(--user-font-scale, 1) * var(--mobile-prose-ratio, 1)
+    );
+  }
+
+  .mobile-readable-prose .select-text > h3 {
+    font-size: calc(
+      14.5px * var(--user-font-scale, 1) * var(--mobile-prose-ratio, 1)
+    );
+  }
+
+  .mobile-readable-prose .select-text > p,
+  .mobile-readable-prose .select-text > ul,
+  .mobile-readable-prose .select-text > ol,
+  .mobile-readable-prose .select-text > blockquote {
+    font-size: calc(
+      14px * var(--user-font-scale, 1) * var(--mobile-prose-ratio, 1)
+    );
+    line-height: var(--mobile-prose-leading, var(--user-line-height, 1.72));
+    margin-top: var(--mobile-prose-gap, 0.5rem);
+    margin-bottom: var(--mobile-prose-gap, 0.5rem);
+  }
+
+  .mobile-chat-prose .bubble-agent,
+  .mobile-chat-prose .bubble-agent p,
+  .mobile-chat-prose .bubble-agent ul,
+  .mobile-chat-prose .bubble-agent ol,
+  .mobile-chat-prose .bubble-user,
+  .bubble-agent.mobile-chat-prose,
+  .bubble-agent.mobile-chat-prose p,
+  .bubble-agent.mobile-chat-prose ul,
+  .bubble-agent.mobile-chat-prose ol,
+  .bubble-user.mobile-chat-prose {
+    font-size: calc(
+      13.5px * var(--user-font-scale, 1) * var(--mobile-prose-ratio, 1)
+    );
+    line-height: var(--mobile-prose-leading, var(--user-line-height, 1.72));
+  }
+}
