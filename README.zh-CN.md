@@ -196,4 +196,4 @@ node apps/desktop/scripts/install-local.mjs --dir D:\MarkLoop --portable
 
 ## 开源协议
 
-MIT License
+[MIT License](./LICENSE)

@@ -2,6 +2,7 @@
   "name": "learning-os",
   "version": "0.3.2",
   "private": true,
+  "license": "MIT",
   "description": "圈圈划划 (MarkLoop) — Local-first personal learning workspace and AI study assistant",
   "workspaces": [
     "packages/shared",

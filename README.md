@@ -196,4 +196,4 @@ MarkLoop started from a simple everyday goal: keeping everything you want to lea
 
 ## License
 
-MIT
+[MIT License](./LICENSE)
