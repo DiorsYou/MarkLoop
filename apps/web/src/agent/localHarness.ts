@@ -76,10 +76,37 @@ function makeMessageId(prefix: 'user' | 'assistant'): string {
   return `local-${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
-function resolveLocalChatScopeId(pluginId: string, cardId: string, requestedScopeId?: string): string {
+const SAFE_CHAT_SCOPE_RE = /^[a-zA-Z0-9._-]{1,160}$/;
+
+async function resolveLocalChatScopeId(
+  plugin: KnowledgePluginWithCards,
+  cardId: string,
+  requestedScopeId: string | undefined,
+  host: LocalAgentHost,
+): Promise<string> {
   const cleaned = requestedScopeId?.trim();
   if (!cleaned) return cardId;
-  if (cleaned === cardId || cleaned === `plugin-${pluginId}`) {
+  if (
+    !SAFE_CHAT_SCOPE_RE.test(cleaned) ||
+    cleaned.startsWith('.') ||
+    cleaned.includes('..')
+  ) {
+    return cardId;
+  }
+  if (cleaned === cardId || cleaned === `plugin-${plugin.id}`) {
+    return cleaned;
+  }
+  if (plugin.cards.some((c) => c.id === cleaned)) {
+    return cleaned;
+  }
+  const allPlugins = await host.listPlugins().catch(() => []);
+  if (cleaned.startsWith('plugin-')) {
+    const targetPluginId = cleaned.slice('plugin-'.length);
+    if (targetPluginId && allPlugins.some((p) => p.id === targetPluginId)) {
+      return cleaned;
+    }
+  }
+  if (allPlugins.some((p) => p.cards.some((c) => c.id === cleaned))) {
     return cleaned;
   }
   return cardId;
@@ -296,14 +323,25 @@ export async function runLocalAgentChat(
         ? (await host.listStickies()).filter((s) => req.mentionedStickyIds!.includes(s.id))
         : [];
 
-    const chatScopeId = resolveLocalChatScopeId(req.pluginId, req.cardId, req.chatScopeId);
+    const chatScopeId = await resolveLocalChatScopeId(
+      plugin,
+      req.cardId,
+      req.chatScopeId,
+      host,
+    );
     const isCrossCardScope = chatScopeId !== req.cardId;
     const activeChatSessionId = host.getActiveChatSessionId
       ? (await host.getActiveChatSessionId(chatScopeId)) ?? undefined
       : undefined;
-    const originChatLabel = isCrossCardScope
-      ? plugin.shortName || plugin.name
-      : card.title;
+    const pinnedSiblingCard =
+      isCrossCardScope && chatScopeId !== `plugin-${req.pluginId}`
+        ? plugin.cards.find((c) => c.id === chatScopeId) ?? null
+        : null;
+    const originChatLabel = pinnedSiblingCard
+      ? pinnedSiblingCard.title
+      : isCrossCardScope
+        ? plugin.shortName || plugin.name
+        : card.title;
 
     const priorHistory = await host.getChatMessages(chatScopeId);
     const userMessage: ChatMessage = {

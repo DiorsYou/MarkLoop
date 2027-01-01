@@ -2510,7 +2510,7 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
       return c.json({ error: `Card not found: ${reqBody.cardId}` }, 404);
     }
     try {
-      resolveAgentChatScopeId(reqBody.pluginId, reqBody.cardId, reqBody.chatScopeId);
+      resolveAgentChatScopeId(reqBody.pluginId, reqBody.cardId, reqBody.chatScopeId, store);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Invalid chatScopeId';
       return c.json({ error: message }, 400);

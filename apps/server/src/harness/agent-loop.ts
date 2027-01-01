@@ -65,30 +65,55 @@ const SAFE_CHAT_SCOPE_RE = /^[a-zA-Z0-9._-]{1,160}$/;
 
 /**
  * Resolves and validates the chat storage scope for `runAgentLoop`.
- * Strictly allows only the active card's scope (`cardId`) or the active plugin's
- * cross-card continuous thread scope (`plugin-<pluginId>`).
+ * Allows the active card's scope (`cardId`), the active plugin's continuous thread scope
+ * (`plugin-<pluginId>`), and — when `store` is supplied — any valid pinned card or plugin
+ * scope that exists in the vault (enabling card-chat decoupling and origin-chat resumption),
+ * while strictly rejecting path traversal and nonexistent/fabricated scope IDs.
  */
 export function resolveAgentChatScopeId(
   pluginId: string,
   cardId: string,
   requestedChatScopeId?: string,
+  store?: VaultStore,
 ): string {
   const scopeId =
     typeof requestedChatScopeId === 'string' && requestedChatScopeId.trim()
       ? requestedChatScopeId.trim()
       : cardId;
   const pluginScopeId = `plugin-${pluginId}`;
+
   if (
     !SAFE_CHAT_SCOPE_RE.test(scopeId) ||
     scopeId.startsWith('.') ||
-    scopeId.includes('..') ||
-    (scopeId !== cardId && scopeId !== pluginScopeId)
+    scopeId.includes('..')
   ) {
     throw new Error(
       `Invalid chatScopeId "${scopeId}": must match cardId or "${pluginScopeId}"`,
     );
   }
-  return scopeId;
+
+  if (scopeId === cardId || scopeId === pluginScopeId) {
+    return scopeId;
+  }
+
+  if (store) {
+    if (
+      Boolean(store.getCard(pluginId, scopeId)) ||
+      store.listTrashedCards(pluginId).some((c) => c.id === scopeId) ||
+      (scopeId.startsWith('plugin-') && Boolean(store.getPlugin(scopeId.slice(7)))) ||
+      store.listPlugins().some(
+        (p) =>
+          p.cards.some((c) => c.id === scopeId) ||
+          store.listTrashedCards(p.id).some((c) => c.id === scopeId),
+      )
+    ) {
+      return scopeId;
+    }
+  }
+
+  throw new Error(
+    `Invalid chatScopeId "${scopeId}": must match cardId or "${pluginScopeId}"`,
+  );
 }
 
 export interface AgentLoopCallbacks {
@@ -455,7 +480,7 @@ export async function runAgentLoop(
           .filter((s) => req.mentionedStickyIds!.includes(s.id))
       : [];
 
-  const chatScopeId = resolveAgentChatScopeId(req.pluginId, req.cardId, req.chatScopeId);
+  const chatScopeId = resolveAgentChatScopeId(req.pluginId, req.cardId, req.chatScopeId, store);
   const isCrossCardScope = chatScopeId !== req.cardId;
 
   const priorHistory = store.getChatHistory(chatScopeId);

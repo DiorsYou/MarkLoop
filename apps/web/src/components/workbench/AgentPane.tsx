@@ -453,6 +453,8 @@ export function AgentPane({
   const thinkingScrollRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const historyNavIdxRef = useRef<number>(-1);
+  const historyDraftRef = useRef<string>('');
   const composerFileInputRef = useRef<HTMLInputElement | null>(null);
   const composerDragDepthRef = useRef(0);
   const [uploadingComposerFile, setUploadingComposerFile] = useState(false);
@@ -517,6 +519,23 @@ export function AgentPane({
   const activeScopeId = pinnedChatScope?.scopeId || defaultScopeId;
 
   const messages = chatsByCard[activeScopeId] ?? [];
+  const sentHistory = useMemo(() => {
+    const out: string[] = [];
+    for (const msg of messages) {
+      if (msg.role !== 'user') continue;
+      const text = msg.content.trim();
+      if (!text) continue;
+      if (out[out.length - 1] !== text) {
+        out.push(text);
+      }
+    }
+    return out;
+  }, [messages]);
+
+  useEffect(() => {
+    historyNavIdxRef.current = -1;
+    historyDraftRef.current = '';
+  }, [activeScopeId, activeCard.id]);
   const sessions: ChatSessionSummary[] = chatSessionsByScope[activeScopeId] ?? [];
   const pluginChatGroups: PluginChatSessionGroup[] =
     pluginChatGroupsByPlugin[plugin.id] ?? [];
@@ -1640,6 +1659,8 @@ export function AgentPane({
   ) => {
     const payload = prepareOutgoingPayload(overrideMessage, overrideMode);
     if (!payload) return;
+    historyNavIdxRef.current = -1;
+    historyDraftRef.current = '';
     if (!isDesktop) {
       setMoreToolsOpen(false);
     }
@@ -1678,6 +1699,8 @@ export function AgentPane({
   const handleQueueMessage = () => {
     const payload = prepareOutgoingPayload();
     if (!payload) return;
+    historyNavIdxRef.current = -1;
+    historyDraftRef.current = '';
     enqueueAgentMessage(payload, activeScopeId);
     textareaRef.current?.focus();
   };
@@ -1841,6 +1864,90 @@ export function AgentPane({
           } else {
             handleSelectMention(mentionSections.flat[safeIdx]);
           }
+          return;
+        }
+      }
+    }
+
+    // ArrowUp / ArrowDown sent-message history recall (strictly when no slash/@ popup is open)
+    if (
+      !activePaletteKind &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !e.shiftKey
+    ) {
+      if (e.key === 'ArrowUp' && sentHistory.length > 0) {
+        const ta = e.currentTarget;
+        const val = ta.value;
+        const selStart = ta.selectionStart ?? 0;
+        const selEnd = ta.selectionEnd ?? 0;
+        const onFirstLine =
+          selStart === selEnd && !val.slice(0, selStart).includes('\n');
+        if (historyNavIdxRef.current !== -1 || val.length === 0 || onFirstLine) {
+          e.preventDefault();
+          let nextIdx: number;
+          if (historyNavIdxRef.current === -1) {
+            historyDraftRef.current = input;
+            nextIdx = sentHistory.length - 1;
+          } else {
+            nextIdx = Math.max(
+              0,
+              Math.min(historyNavIdxRef.current - 1, sentHistory.length - 1)
+            );
+          }
+          historyNavIdxRef.current = nextIdx;
+          const recalled = sentHistory[nextIdx];
+          const recalledTrigger = detectInputTrigger(recalled, recalled.length);
+          setInput(recalled);
+          setCaretPos(recalled.length);
+          setManualMenu(null);
+          setDismissedTriggerKey(
+            recalledTrigger
+              ? `${recalledTrigger.kind}:${recalledTrigger.start}`
+              : null
+          );
+          window.requestAnimationFrame(() => {
+            const el = textareaRef.current;
+            if (el) {
+              el.setSelectionRange(recalled.length, recalled.length);
+            }
+          });
+          return;
+        }
+      }
+
+      if (e.key === 'ArrowDown' && historyNavIdxRef.current !== -1) {
+        const ta = e.currentTarget;
+        const val = ta.value;
+        const selStart = ta.selectionStart ?? 0;
+        const selEnd = ta.selectionEnd ?? 0;
+        const onLastLine =
+          selStart === selEnd && !val.slice(selStart).includes('\n');
+        if (onLastLine) {
+          e.preventDefault();
+          const nextIdx = historyNavIdxRef.current + 1;
+          let nextVal: string;
+          if (nextIdx >= sentHistory.length) {
+            historyNavIdxRef.current = -1;
+            nextVal = historyDraftRef.current;
+          } else {
+            historyNavIdxRef.current = nextIdx;
+            nextVal = sentHistory[nextIdx];
+          }
+          const nextTrigger = detectInputTrigger(nextVal, nextVal.length);
+          setInput(nextVal);
+          setCaretPos(nextVal.length);
+          setManualMenu(null);
+          setDismissedTriggerKey(
+            nextTrigger ? `${nextTrigger.kind}:${nextTrigger.start}` : null
+          );
+          window.requestAnimationFrame(() => {
+            const el = textareaRef.current;
+            if (el) {
+              el.setSelectionRange(nextVal.length, nextVal.length);
+            }
+          });
           return;
         }
       }
@@ -4189,6 +4296,7 @@ export function AgentPane({
                   ref={textareaRef}
                   value={input}
                   onChange={(e) => {
+                    historyNavIdxRef.current = -1;
                     setInput(e.target.value);
                     setCaretPos(e.target.selectionStart ?? e.target.value.length);
                     setManualMenu(null);
@@ -4665,6 +4773,7 @@ export function AgentPane({
                 ref={textareaRef}
                 value={input}
                 onChange={(e) => {
+                  historyNavIdxRef.current = -1;
                   setInput(e.target.value);
                   setCaretPos(e.target.selectionStart ?? e.target.value.length);
                   setManualMenu(null);

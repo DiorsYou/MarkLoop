@@ -85,6 +85,7 @@ import {
   consumeAiSdkFullStream,
   extractJsonBlock,
   forgePluginWithHarness,
+  resolveAgentChatScopeId,
   runAgentLoop,
   runOSHarnessLoop,
   summarizeTranscriptChunks,
@@ -5821,5 +5822,80 @@ code = compile("1 + 1", "<str>", "eval")
     expect(MARKLOOP_INTERACTIVE_LAB_SPEC_EN).toContain('LearningBridge.runCode');
     expect(MARKLOOP_INTERACTIVE_LAB_SPEC_EN).toContain('LearningBridge.callTool');
     expect(/[\u4e00-\u9fff]/.test(MARKLOOP_INTERACTIVE_LAB_SPEC_EN)).toBe(false);
+  });
+
+  it('accepts pinned sibling-card and cross-card origin chatScopeId while rejecting traversal and nonexistent scope IDs with 400', async () => {
+    const plugins = store.listPlugins();
+    const pluginA = plugins[0];
+    const pluginB = plugins[1];
+    const cardA = pluginA.cards[0];
+    const cardB = pluginA.cards[1];
+    const cardOtherPlugin = pluginB.cards[0];
+    const app = createApp(store);
+
+    // 1. Unit checks on resolveAgentChatScopeId with store
+    expect(resolveAgentChatScopeId(pluginA.id, cardB.id, cardA.id, store)).toBe(cardA.id);
+    expect(resolveAgentChatScopeId(pluginA.id, cardB.id, `plugin-${pluginB.id}`, store)).toBe(
+      `plugin-${pluginB.id}`,
+    );
+    expect(resolveAgentChatScopeId(pluginA.id, cardB.id, cardOtherPlugin.id, store)).toBe(
+      cardOtherPlugin.id,
+    );
+    expect(() => resolveAgentChatScopeId(pluginA.id, cardB.id, '../escape', store)).toThrow(
+      /Invalid chatScopeId/,
+    );
+    expect(() =>
+      resolveAgentChatScopeId(pluginA.id, cardB.id, 'card-does-not-exist', store),
+    ).toThrow(/Invalid chatScopeId/);
+
+    // 2. HTTP POST /api/agent/chat accepts pinned sibling cardA.id while viewing cardB.id
+    const pinnedRes = await app.request('/api/agent/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pluginId: pluginA.id,
+        cardId: cardB.id,
+        chatScopeId: cardA.id,
+        message: '边看卡片 B 边在卡片 A 的置顶对话里追问',
+        mode: 'explain',
+      }),
+    });
+    expect(pinnedRes.status).toBe(200);
+    const sseBody = await pinnedRes.text();
+    expect(sseBody).toContain('event: done');
+
+    // Messages were persisted to pinned cardA.id scope with cross-card metadata for cardB
+    const cardAHistory = store.getChatHistory(cardA.id);
+    expect(cardAHistory.length).toBeGreaterThanOrEqual(2);
+    const userTurn = cardAHistory.find((m) => m.role === 'user');
+    expect(userTurn?.cardId).toBe(cardB.id);
+    expect(userTurn?.cardTitle).toBe(cardB.title);
+
+    // 3. HTTP POST /api/agent/chat STILL rejects traversal and nonexistent scope IDs with 400
+    const traversalRes = await app.request('/api/agent/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pluginId: pluginA.id,
+        cardId: cardB.id,
+        chatScopeId: '../escape',
+        message: 'bad path',
+        mode: 'explain',
+      }),
+    });
+    expect(traversalRes.status).toBe(400);
+
+    const nonexistentRes = await app.request('/api/agent/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pluginId: pluginA.id,
+        cardId: cardB.id,
+        chatScopeId: 'card-does-not-exist',
+        message: 'fabricated scope',
+        mode: 'explain',
+      }),
+    });
+    expect(nonexistentRes.status).toBe(400);
   });
 });

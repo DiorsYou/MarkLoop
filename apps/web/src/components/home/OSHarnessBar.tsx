@@ -211,9 +211,35 @@ export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {})
   };
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const historyNavIdxRef = useRef<number>(-1);
+  const historyDraftRef = useRef<string>('');
   const reasoningScrollRef = useRef<HTMLDivElement | null>(null);
   const desktopMode = isDesktopApp();
   const isRunning = osCommandState.running;
+
+  const sentHistory = useMemo(() => {
+    const out: string[] = [];
+    for (const msg of osCommandState.messages) {
+      if (msg.role !== 'user') continue;
+      const text = msg.content.trim();
+      if (!text) continue;
+      if (out[out.length - 1] !== text) {
+        out.push(text);
+      }
+    }
+    const activePrompt = osCommandState.prompt?.trim();
+    if (activePrompt && out[out.length - 1] !== activePrompt) {
+      out.push(activePrompt);
+    }
+    return out;
+  }, [osCommandState.messages, osCommandState.prompt]);
+
+  useEffect(() => {
+    if (osCommandState.messages.length === 0 && !osCommandState.prompt) {
+      historyNavIdxRef.current = -1;
+      historyDraftRef.current = '';
+    }
+  }, [osCommandState.messages.length, osCommandState.prompt]);
 
   // Live 1s elapsed timer ONLY while running
   useEffect(() => {
@@ -332,6 +358,8 @@ export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {})
   const handleExecute = async (overrideMessage?: string) => {
     const text = (overrideMessage ?? input).trim();
     if (!text) return;
+    historyNavIdxRef.current = -1;
+    historyDraftRef.current = '';
     const attached = localPaths.length > 0 ? [...localPaths] : undefined;
     if (!overrideMessage) {
       setInput('');
@@ -346,7 +374,71 @@ export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {})
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (isComposing || e.nativeEvent.isComposing) return;
+    if (isComposing || e.nativeEvent.isComposing || e.keyCode === 229) return;
+
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      if (e.key === 'ArrowUp' && sentHistory.length > 0) {
+        const ta = e.currentTarget;
+        const val = ta.value;
+        const selStart = ta.selectionStart ?? 0;
+        const selEnd = ta.selectionEnd ?? 0;
+        const onFirstLine =
+          selStart === selEnd && !val.slice(0, selStart).includes('\n');
+        if (historyNavIdxRef.current !== -1 || val.length === 0 || onFirstLine) {
+          e.preventDefault();
+          let nextIdx: number;
+          if (historyNavIdxRef.current === -1) {
+            historyDraftRef.current = input;
+            nextIdx = sentHistory.length - 1;
+          } else {
+            nextIdx = Math.max(
+              0,
+              Math.min(historyNavIdxRef.current - 1, sentHistory.length - 1),
+            );
+          }
+          historyNavIdxRef.current = nextIdx;
+          const recalled = sentHistory[nextIdx];
+          setInput(recalled);
+          window.requestAnimationFrame(() => {
+            const el = textareaRef.current;
+            if (el) {
+              el.setSelectionRange(recalled.length, recalled.length);
+            }
+          });
+          return;
+        }
+      }
+
+      if (e.key === 'ArrowDown' && historyNavIdxRef.current !== -1) {
+        const ta = e.currentTarget;
+        const val = ta.value;
+        const selStart = ta.selectionStart ?? 0;
+        const selEnd = ta.selectionEnd ?? 0;
+        const onLastLine =
+          selStart === selEnd && !val.slice(selStart).includes('\n');
+        if (onLastLine) {
+          e.preventDefault();
+          const nextIdx = historyNavIdxRef.current + 1;
+          let nextVal: string;
+          if (nextIdx >= sentHistory.length) {
+            historyNavIdxRef.current = -1;
+            nextVal = historyDraftRef.current;
+          } else {
+            historyNavIdxRef.current = nextIdx;
+            nextVal = sentHistory[nextIdx];
+          }
+          setInput(nextVal);
+          window.requestAnimationFrame(() => {
+            const el = textareaRef.current;
+            if (el) {
+              el.setSelectionRange(nextVal.length, nextVal.length);
+            }
+          });
+          return;
+        }
+      }
+    }
+
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (input.trim()) {
@@ -1013,7 +1105,10 @@ export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {})
             ref={textareaRef}
             rows={2}
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              historyNavIdxRef.current = -1;
+              setInput(e.target.value);
+            }}
             onKeyDown={handleKeyDown}
             onCompositionStart={() => setIsComposing(true)}
             onCompositionEnd={() => setIsComposing(false)}
@@ -1087,7 +1182,10 @@ export function OSHarnessBar({ mobileFullPage = false }: OSHarnessBarProps = {})
               ref={textareaRef}
               rows={1}
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                historyNavIdxRef.current = -1;
+                setInput(e.target.value);
+              }}
               onKeyDown={handleKeyDown}
               onCompositionStart={() => setIsComposing(true)}
               onCompositionEnd={() => setIsComposing(false)}
