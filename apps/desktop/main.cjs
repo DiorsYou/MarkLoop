@@ -2979,7 +2979,7 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
           accent: 'lilac',
           locale: 'zh-CN',
           quotes: ['上传本地透明 PNG/WebP 即可自定义桌宠！'],
-          bubbleText: '桌宠就位！',
+          bubbleText: '桌宠就位！这是一段用来验证多行长回复气泡头部不被裁切、底部小三角不被遮挡、滚动条清爽纤细的测试文案。\\n第一行重点回顾\\n第二行重点回顾\\n第三行重点回顾\\n第四行重点回顾\\n第五行重点回顾\\n第六行重点回顾\\n第七行重点回顾',
           mood: 'celebrate',
           focusTimerText: '24:59'
         })`,
@@ -3017,6 +3017,13 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
               const img = document.getElementById('petAvatar');
               const fallback = document.getElementById('petFallbackSvg');
               const svg = fallback ? fallback.querySelector('svg') : null;
+              const bubble = document.getElementById('speechBubble');
+              const bubbleBody = document.getElementById('bubbleBody');
+              const bubbleSlot = document.querySelector('.bubble-slot');
+              const bubbleStyle = bubble ? getComputedStyle(bubble) : null;
+              const bodyStyle = bubbleBody ? getComputedStyle(bubbleBody) : null;
+              const slotRect = bubbleSlot ? bubbleSlot.getBoundingClientRect() : null;
+              const bubbleRect = bubble ? bubble.getBoundingClientRect() : null;
               return {
                 hasBridge: Boolean(
                   window.petBridge &&
@@ -3028,7 +3035,12 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
                 ),
                 imgHiddenWithoutSrc: Boolean(img && img.classList.contains('hidden') && !img.hasAttribute('src')),
                 fallbackSvgVisible: Boolean(fallback && !fallback.classList.contains('hidden') && svg),
-                hasBubble: Boolean(document.getElementById('speechBubble')),
+                hasBubble: Boolean(bubble && bubbleBody),
+                bubbleOverflowVisible: Boolean(bubbleStyle && bubbleStyle.overflow === 'visible'),
+                bubbleBodyScrollAuto: Boolean(bodyStyle && bodyStyle.overflowY === 'auto'),
+                bubbleHeadroomOk: Boolean(slotRect && bubbleRect && slotRect.height >= bubbleRect.height),
+                bubbleSlotHeight: slotRect ? Math.round(slotRect.height) : 0,
+                bubbleOuterHeight: bubbleRect ? Math.round(bubbleRect.height) : 0,
                 hasHoverBar: Boolean(document.getElementById('hoverBar')),
                 hasChatBar: Boolean(document.getElementById('petChatBar') && document.getElementById('btnChat')),
               };
@@ -3075,6 +3087,9 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
             fallbackProbe.imgHiddenWithoutSrc &&
             fallbackProbe.fallbackSvgVisible &&
             fallbackProbe.hasBubble &&
+            fallbackProbe.bubbleOverflowVisible &&
+            fallbackProbe.bubbleBodyScrollAuto &&
+            fallbackProbe.bubbleHeadroomOk &&
             fallbackProbe.hasHoverBar &&
             fallbackProbe.hasChatBar &&
             expandOk &&

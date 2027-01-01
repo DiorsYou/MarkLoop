@@ -11,10 +11,10 @@ const STICKY_ACCENTS = {
   paper: { bg: '#FFFDF8', header: '#F2EAD9' },
 };
 
-const PET_WIN_WIDTH = 240;
-const PET_WIN_HEIGHT = 240;
-const PET_CHAT_WIDTH = 276;
-const PET_CHAT_HEIGHT = 336;
+const PET_WIN_WIDTH = 264;
+const PET_WIN_HEIGHT = 304;
+const PET_CHAT_WIDTH = 284;
+const PET_CHAT_HEIGHT = 368;
 
 function isDarkHexColor(hex) {
   const normalized = normalizeHexColor(hex);
@@ -597,18 +597,17 @@ function buildDesktopPetHtml(initialState) {
   .bubble-slot {
     width: 100%;
     flex: 1 1 auto;
-    min-height: 60px;
+    min-height: 112px;
     display: flex;
     align-items: flex-end;
     justify-content: center;
-    padding-bottom: 6px;
+    padding-bottom: 10px;
     pointer-events: none;
   }
   .speech-bubble {
     position: relative;
-    max-width: 218px;
-    max-height: 112px;
-    padding: 7px 10px;
+    max-width: 244px;
+    padding: 0;
     border-radius: 12px;
     border: 2px solid #1E1D1B;
     background: #FFFDF7;
@@ -624,24 +623,38 @@ function buildDesktopPetHtml(initialState) {
     transform: translateY(6px) scale(0.92);
     transition: opacity 180ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
     visibility: hidden;
-    word-break: break-word;
-    overflow-y: auto;
-    overflow-x: hidden;
-    scrollbar-width: thin;
+    overflow: visible;
   }
   .pet-root.chat-expanded .speech-bubble {
-    max-width: 254px;
-    max-height: 124px;
+    max-width: 264px;
   }
   .speech-bubble.long-reply {
     text-align: left;
   }
-  .speech-bubble::-webkit-scrollbar {
-    width: 4px;
+  .bubble-body {
+    padding: 7px 10px;
+    max-height: 106px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    border-radius: 10px;
+    word-break: break-word;
   }
-  .speech-bubble::-webkit-scrollbar-thumb {
+  .pet-root.chat-expanded .bubble-body {
+    max-height: 120px;
+  }
+  .bubble-body::-webkit-scrollbar {
+    width: 4px;
+    background: transparent;
+  }
+  .bubble-body::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .bubble-body::-webkit-scrollbar-thumb {
     background: rgba(30, 29, 27, 0.28);
-    border-radius: 4px;
+    border-radius: 999px;
+  }
+  .bubble-body::-webkit-scrollbar-thumb:hover {
+    background: rgba(30, 29, 27, 0.45);
   }
   .speech-bubble.visible {
     opacity: 1;
@@ -956,7 +969,9 @@ function buildDesktopPetHtml(initialState) {
   <div id="petRoot" class="pet-root">
     <div class="bubble-slot">
       <div id="speechBubble" class="speech-bubble" role="status" aria-live="polite">
-        <span id="bubbleText" class="bubble-text"></span>
+        <div id="bubbleBody" class="bubble-body">
+          <span id="bubbleText" class="bubble-text"></span>
+        </div>
       </div>
     </div>
     <div id="petInteractive" class="pet-interactive">
@@ -1000,6 +1015,7 @@ function buildDesktopPetHtml(initialState) {
       var state = ${initialJson};
       var rootEl = document.getElementById('petRoot');
       var bubbleEl = document.getElementById('speechBubble');
+      var bubbleBodyEl = document.getElementById('bubbleBody');
       var bubbleTextEl = document.getElementById('bubbleText');
       var stageEl = document.getElementById('petStage');
       var avatarEl = document.getElementById('petAvatar');
@@ -1077,7 +1093,7 @@ function buildDesktopPetHtml(initialState) {
         bubbleTextEl.textContent = clean;
         bubbleEl.classList.toggle('long-reply', clean.length > 34 || clean.indexOf('\\n') !== -1);
         bubbleEl.classList.add('visible');
-        bubbleEl.scrollTop = 0;
+        if (bubbleBodyEl) bubbleBodyEl.scrollTop = 0;
         lastBubbleShown = clean;
         scheduleBubbleHide(options.durationMs || 5500);
       }
