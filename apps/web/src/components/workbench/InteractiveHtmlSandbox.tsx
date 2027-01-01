@@ -3,8 +3,12 @@ import { createPortal } from 'react-dom';
 import type {
   AccentToken,
   AppLocale,
+  CodeSandboxRunRequest,
+  CodeSandboxRunResult,
+  CustomToolRunResult,
   KnowledgeCard,
   KnowledgePluginWithCards,
+  SandboxLanguage,
 } from '@learning-os/shared';
 import {
   Activity,
@@ -19,6 +23,7 @@ import {
   Sparkles,
   Wand2,
 } from 'lucide-react';
+import * as api from '../../lib/api';
 import { useOSStore } from '../../store/useOSStore';
 import { CardRevisionPopover } from './CardRevisionPopover';
 import { InkAnnotationOverlay } from './InkAnnotationOverlay';
@@ -41,6 +46,15 @@ let lastConsumedFullscreenSeq = 0;
 const WIDGET_KV_PREFIX = 'learningos:widget-kv:';
 const WIDGET_ACTION_WINDOW_MS = 1000;
 const WIDGET_ACTION_MAX_PER_WINDOW = 5;
+const WIDGET_RPC_WINDOW_MS = 10_000;
+const WIDGET_RPC_MAX_PER_WINDOW = 4;
+const VALID_SANDBOX_LANGUAGES: ReadonlySet<SandboxLanguage> = new Set([
+  'python',
+  'javascript',
+  'typescript',
+  'cpp',
+  'c',
+]);
 const VALID_ACCENT_TOKENS: ReadonlySet<AccentToken> = new Set([
   'cream',
   'mint',
@@ -130,6 +144,34 @@ function extractProblemLabelsFromHtml(rawHtml: string): Record<string, string> {
 function truncateText(text: string, maxLen: number): string {
   if (text.length <= maxLen) return text;
   return `${text.slice(0, Math.max(0, maxLen - 1))}…`;
+}
+
+function tailText(text: string, maxLen: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxLen) return trimmed;
+  return `…${trimmed.slice(Math.max(0, trimmed.length - (maxLen - 1)))}`;
+}
+
+function buildLastRunTelemetry(res: CodeSandboxRunResult): Record<string, unknown> {
+  const rawStderr = res.stderr || res.error || '';
+  const summary: Record<string, unknown> = {
+    language: res.language,
+    ok: res.ok,
+    exitCode: res.exitCode,
+    durationMs: res.durationMs,
+    ...(res.stdout.trim() ? { stdoutTail: tailText(res.stdout, 140) } : {}),
+    ...(rawStderr.trim() ? { stderrTail: tailText(rawStderr, 140) } : {}),
+    at: new Date().toISOString(),
+  };
+  if (JSON.stringify(summary).length > 400) {
+    if (typeof summary.stdoutTail === 'string') {
+      summary.stdoutTail = tailText(res.stdout, 75);
+    }
+    if (typeof summary.stderrTail === 'string') {
+      summary.stderrTail = tailText(rawStderr, 75);
+    }
+  }
+  return summary;
 }
 
 async function copyTextToHostClipboard(text: string): Promise<boolean> {
@@ -525,13 +567,77 @@ export function buildSandboxedHtml(
   }
 
   var commandListeners = [];
+  var rpcSeq = 0;
+  var pendingRpcs = Object.create(null);
+  var RPC_CLIENT_TIMEOUT_MS = 15000;
+
+  function invokeHostRpc(method, payload) {
+    return new Promise(function (resolve) {
+      rpcSeq += 1;
+      var reqId = CARD_ID + ':rpc:' + rpcSeq + ':' + Date.now();
+      var timer = setTimeout(function () {
+        if (!Object.prototype.hasOwnProperty.call(pendingRpcs, reqId)) return;
+        delete pendingRpcs[reqId];
+        resolve({
+          ok: false,
+          exitCode: null,
+          timedOut: true,
+          durationMs: RPC_CLIENT_TIMEOUT_MS,
+          stdout: '',
+          stderr: '',
+          error: 'LearningBridge.' + method + ' timed out waiting for host response (15s)'
+        });
+      }, RPC_CLIENT_TIMEOUT_MS);
+
+      pendingRpcs[reqId] = function (result) {
+        clearTimeout(timer);
+        resolve(result);
+      };
+
+      try {
+        window.parent.postMessage(
+          {
+            type: 'LEARNING_WIDGET_RPC_REQUEST',
+            cardId: CARD_ID,
+            reqId: reqId,
+            method: method,
+            payload: payload
+          },
+          '*'
+        );
+      } catch (err) {
+        clearTimeout(timer);
+        delete pendingRpcs[reqId];
+        resolve({
+          ok: false,
+          exitCode: null,
+          timedOut: false,
+          durationMs: 0,
+          stdout: '',
+          stderr: '',
+          error: err && err.message ? err.message : String(err)
+        });
+      }
+    });
+  }
 
   window.addEventListener('message', function (ev) {
     try {
       var data = ev && ev.data;
       if (!data || typeof data !== 'object') return;
-      if (data.type !== 'LEARNING_WIDGET_COMMAND') return;
       if (data.cardId !== CARD_ID) return;
+
+      if (data.type === 'LEARNING_WIDGET_RPC_RESPONSE') {
+        var rid = typeof data.reqId === 'string' ? data.reqId : '';
+        if (rid && Object.prototype.hasOwnProperty.call(pendingRpcs, rid)) {
+          var resolver = pendingRpcs[rid];
+          delete pendingRpcs[rid];
+          resolver(data.result);
+        }
+        return;
+      }
+
+      if (data.type !== 'LEARNING_WIDGET_COMMAND') return;
       var cmd = typeof data.command === 'string' ? data.command : '';
       if (!cmd) return;
       var cmdArgs =
@@ -620,6 +726,22 @@ export function buildSandboxedHtml(
           commandListeners.splice(idx, 1);
         }
       };
+    },
+    runCode: function (req) {
+      var safeReq = req && typeof req === 'object' ? req : {};
+      return invokeHostRpc('runCode', {
+        language: typeof safeReq.language === 'string' ? safeReq.language : 'python',
+        files: safeReq.files && typeof safeReq.files === 'object' ? safeReq.files : {},
+        entry: typeof safeReq.entry === 'string' ? safeReq.entry : undefined,
+        stdin: typeof safeReq.stdin === 'string' ? safeReq.stdin : undefined,
+        timeoutMs: typeof safeReq.timeoutMs === 'number' ? safeReq.timeoutMs : undefined
+      });
+    },
+    callTool: function (nameOrId, args) {
+      return invokeHostRpc('callTool', {
+        nameOrId: String(nameOrId === undefined || nameOrId === null ? '' : nameOrId),
+        args: args && typeof args === 'object' && !Array.isArray(args) ? args : {}
+      });
     }
   };
 
@@ -859,6 +981,7 @@ const HIDDEN_TELEMETRY_KEYS = new Set([
   'pass1Count',
   'masteredCount',
   'notesCount',
+  'lastRun',
 ]);
 
 export function InteractiveHtmlSandbox({
@@ -871,6 +994,9 @@ export function InteractiveHtmlSandbox({
   const pulseTimerRef = useRef<number | null>(null);
   const storagePulseTimerRef = useRef<number | null>(null);
   const actionTimestampsRef = useRef<number[]>([]);
+  const rpcTimestampsRef = useRef<number[]>([]);
+  const rpcInFlightRef = useRef<boolean>(false);
+  const rpcGenerationRef = useRef<number>(0);
   const lastForwardedCommandRef = useRef<string | null>(null);
 
   const [iframeKey, setIframeKey] = useState(0);
@@ -958,8 +1084,11 @@ export function InteractiveHtmlSandbox({
     }
   }, [card.id, problemLabels, locale]);
 
-  // Clear runtime errors whenever switching cards, editing content, or reloading iframe
+  // Clear runtime errors & invalidate any in-flight RPCs whenever switching cards, editing content, or reloading iframe
   useEffect(() => {
+    rpcGenerationRef.current += 1;
+    rpcInFlightRef.current = false;
+    rpcTimestampsRef.current = [];
     setRuntimeErrors([]);
     const existing = useOSStore.getState().widgetTelemetry[card.id];
     if (existing && '_runtimeErrors' in existing) {
@@ -967,6 +1096,10 @@ export function InteractiveHtmlSandbox({
       delete next._runtimeErrors;
       useOSStore.getState().setWidgetTelemetry(card.id, next);
     }
+    return () => {
+      rpcGenerationRef.current += 1;
+      rpcInFlightRef.current = false;
+    };
   }, [card.id, card.content, iframeKey]);
 
   // Allow Escape key to exit Focus/Expand mode (after inkDrawMode exits first)
@@ -1001,6 +1134,8 @@ export function InteractiveHtmlSandbox({
       const msg = data as {
         type?: unknown;
         cardId?: unknown;
+        reqId?: unknown;
+        method?: unknown;
         action?: unknown;
         payload?: unknown;
         data?: unknown;
@@ -1013,6 +1148,208 @@ export function InteractiveHtmlSandbox({
         colno?: unknown;
       };
       if (msg.cardId !== card.id) {
+        return;
+      }
+
+      if (msg.type === 'LEARNING_WIDGET_RPC_REQUEST') {
+        const reqId = typeof msg.reqId === 'string' ? msg.reqId : '';
+        const method = typeof msg.method === 'string' ? msg.method : '';
+        const targetWindow = iframeRef.current?.contentWindow;
+        if (!reqId || !targetWindow) return;
+
+        const postRpcReply = (
+          gen: number,
+          result: CodeSandboxRunResult | CustomToolRunResult,
+        ) => {
+          if (
+            rpcGenerationRef.current !== gen ||
+            iframeRef.current?.contentWindow !== targetWindow
+          ) {
+            return;
+          }
+          try {
+            targetWindow.postMessage(
+              {
+                type: 'LEARNING_WIDGET_RPC_RESPONSE',
+                cardId: card.id,
+                reqId,
+                result,
+              },
+              '*',
+            );
+          } catch {
+            // Ignore cross-frame messaging errors during teardown
+          }
+        };
+
+        const rpcPayload =
+          msg.payload && typeof msg.payload === 'object' && !Array.isArray(msg.payload)
+            ? (msg.payload as Record<string, unknown>)
+            : {};
+
+        const makeErrorReply = (
+          error: string,
+        ): CodeSandboxRunResult | CustomToolRunResult => {
+          if (method === 'runCode') {
+            const langRaw =
+              typeof rpcPayload.language === 'string'
+                ? (rpcPayload.language.trim().toLowerCase() as SandboxLanguage)
+                : 'python';
+            return {
+              ok: false,
+              language: VALID_SANDBOX_LANGUAGES.has(langRaw) ? langRaw : 'python',
+              runtime: 'host',
+              exitCode: null,
+              timedOut: false,
+              durationMs: 0,
+              stdout: '',
+              stderr: '',
+              error,
+            };
+          }
+          return {
+            ok: false,
+            exitCode: null,
+            timedOut: false,
+            durationMs: 0,
+            stdout: '',
+            stderr: '',
+            error,
+          };
+        };
+
+        const myGen = rpcGenerationRef.current;
+
+        if (method !== 'runCode' && method !== 'callTool') {
+          postRpcReply(myGen, makeErrorReply(`Unsupported LearningBridge RPC method: ${method}`));
+          return;
+        }
+
+        if (rpcInFlightRef.current) {
+          postRpcReply(
+            myGen,
+            makeErrorReply('Another execution is already in progress for this card.'),
+          );
+          return;
+        }
+
+        if (
+          !consumeWidgetActionSlot(
+            rpcTimestampsRef.current,
+            Date.now(),
+            WIDGET_RPC_WINDOW_MS,
+            WIDGET_RPC_MAX_PER_WINDOW,
+          )
+        ) {
+          postRpcReply(
+            myGen,
+            makeErrorReply('Execution rate limit reached (max 4 runs per 10 seconds).'),
+          );
+          return;
+        }
+
+        if (method === 'runCode') {
+          const langRaw =
+            typeof rpcPayload.language === 'string'
+              ? (rpcPayload.language.trim().toLowerCase() as SandboxLanguage)
+              : ('python' as SandboxLanguage);
+          if (!VALID_SANDBOX_LANGUAGES.has(langRaw)) {
+            postRpcReply(
+              myGen,
+              makeErrorReply(`Unsupported sandbox language: ${String(rpcPayload.language ?? '')}`),
+            );
+            return;
+          }
+          const rawFiles =
+            rpcPayload.files &&
+            typeof rpcPayload.files === 'object' &&
+            !Array.isArray(rpcPayload.files)
+              ? (rpcPayload.files as Record<string, unknown>)
+              : {};
+          const files: Record<string, string> = {};
+          for (const [k, v] of Object.entries(rawFiles)) {
+            if (typeof v === 'string') {
+              files[k] = v;
+            }
+          }
+          const runReq: CodeSandboxRunRequest = {
+            language: langRaw,
+            files,
+            ...(typeof rpcPayload.entry === 'string' && rpcPayload.entry.trim()
+              ? { entry: rpcPayload.entry.trim() }
+              : {}),
+            ...(typeof rpcPayload.stdin === 'string'
+              ? { stdin: rpcPayload.stdin }
+              : {}),
+            ...(typeof rpcPayload.timeoutMs === 'number' &&
+            Number.isFinite(rpcPayload.timeoutMs)
+              ? { timeoutMs: rpcPayload.timeoutMs }
+              : {}),
+          };
+
+          rpcInFlightRef.current = true;
+          void api
+            .runCodeSandbox(runReq)
+            .then((res) => {
+              if (
+                rpcGenerationRef.current !== myGen ||
+                iframeRef.current?.contentWindow !== targetWindow
+              ) {
+                return;
+              }
+              const existingTelemetry =
+                useOSStore.getState().widgetTelemetry[card.id] ?? {};
+              useOSStore.getState().setWidgetTelemetry(card.id, {
+                ...existingTelemetry,
+                lastRun: buildLastRunTelemetry(res),
+              });
+              postRpcReply(myGen, res);
+            })
+            .catch((err) => {
+              postRpcReply(
+                myGen,
+                makeErrorReply(err instanceof Error ? err.message : String(err)),
+              );
+            })
+            .finally(() => {
+              if (rpcGenerationRef.current === myGen) {
+                rpcInFlightRef.current = false;
+              }
+            });
+          return;
+        }
+
+        // method === 'callTool'
+        const nameOrId =
+          typeof rpcPayload.nameOrId === 'string' ? rpcPayload.nameOrId.trim() : '';
+        if (!nameOrId) {
+          postRpcReply(myGen, makeErrorReply('Missing custom tool name or id.'));
+          return;
+        }
+        const toolArgs =
+          rpcPayload.args &&
+          typeof rpcPayload.args === 'object' &&
+          !Array.isArray(rpcPayload.args)
+            ? (rpcPayload.args as Record<string, unknown>)
+            : {};
+
+        rpcInFlightRef.current = true;
+        void api
+          .runCustomTool(nameOrId, toolArgs)
+          .then((res) => {
+            postRpcReply(myGen, res);
+          })
+          .catch((err) => {
+            postRpcReply(
+              myGen,
+              makeErrorReply(err instanceof Error ? err.message : String(err)),
+            );
+          })
+          .finally(() => {
+            if (rpcGenerationRef.current === myGen) {
+              rpcInFlightRef.current = false;
+            }
+          });
         return;
       }
 
@@ -1192,10 +1529,12 @@ export function InteractiveHtmlSandbox({
             ? (rawPayload as Record<string, unknown>)
             : { value: rawPayload };
 
-        const existingRuntimeErrors =
-          useOSStore.getState().widgetTelemetry[card.id]?._runtimeErrors;
+        const existingTelemetry = useOSStore.getState().widgetTelemetry[card.id];
+        const existingRuntimeErrors = existingTelemetry?._runtimeErrors;
+        const existingLastRun = existingTelemetry?.lastRun;
         useOSStore.getState().setWidgetTelemetry(card.id, {
           ...(existingRuntimeErrors ? { _runtimeErrors: existingRuntimeErrors } : {}),
+          ...(existingLastRun ? { lastRun: existingLastRun } : {}),
           ...normalizedPayload,
         });
         setJustSynced(true);
@@ -1231,10 +1570,12 @@ export function InteractiveHtmlSandbox({
           locale
         );
         setStorageBadgeHint(badgeHint);
-        const existingRuntimeErrors =
-          useOSStore.getState().widgetTelemetry[card.id]?._runtimeErrors;
+        const existingTelemetry = useOSStore.getState().widgetTelemetry[card.id];
+        const existingRuntimeErrors = existingTelemetry?._runtimeErrors;
+        const existingLastRun = existingTelemetry?.lastRun;
         useOSStore.getState().setWidgetTelemetry(card.id, {
           ...(existingRuntimeErrors ? { _runtimeErrors: existingRuntimeErrors } : {}),
+          ...(existingLastRun ? { lastRun: existingLastRun } : {}),
           ...summaryTelemetry,
         });
 

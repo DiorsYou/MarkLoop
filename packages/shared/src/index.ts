@@ -846,6 +846,68 @@ export interface WidgetCommandPayload {
   issuedAt: string;
 }
 
+export type SandboxLanguage = 'python' | 'javascript' | 'typescript' | 'cpp' | 'c';
+
+export interface CodeSandboxRunRequest {
+  language: SandboxLanguage;
+  files: Record<string, string>;
+  entry?: string;
+  stdin?: string;
+  timeoutMs?: number;
+}
+
+export interface CodeSandboxRunResult {
+  ok: boolean;
+  language: SandboxLanguage;
+  runtime: string;
+  exitCode: number | null;
+  timedOut: boolean;
+  durationMs: number;
+  stdout: string;
+  stderr: string;
+  error?: string;
+}
+
+export interface CustomToolRunResult {
+  ok: boolean;
+  exitCode: number | null;
+  timedOut: boolean;
+  durationMs: number;
+  stdout: string;
+  stderr: string;
+  parsed?: unknown;
+  error?: string;
+}
+
+export interface WorkspaceStatePatch {
+  kind:
+    | 'plugin_created'
+    | 'plugin_updated'
+    | 'card_created'
+    | 'card_updated'
+    | 'card_deleted'
+    | 'plan_created'
+    | 'plan_updated'
+    | 'plan_deleted'
+    | 'sticky_created'
+    | 'sticky_updated'
+    | 'reference_linked'
+    | 'references_updated'
+    | 'skills_updated'
+    | 'custom_tools_updated'
+    | 'memory_updated'
+    | 'widget_command'
+    | 'jobs_updated'
+    | 'ui_action';
+  pluginId?: string;
+  cardId?: string;
+  plugin?: unknown;
+  card?: unknown;
+  sticky?: unknown;
+  action?: UIActionEvent;
+  payload?: unknown;
+}
+
 export type RuntimeMode = 'server' | 'standalone';
 
 export interface RuntimeCapabilities {

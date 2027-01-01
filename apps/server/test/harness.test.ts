@@ -49,6 +49,7 @@ import {
   MARKLOOP_INTERACTIVE_LAB_SPEC_EN,
   SkillRegistry,
   createDefaultSkillRegistry,
+  defaultSkillRegistry,
   deleteCustomSkillFile,
   saveCustomSkillFile,
 } from '../src/harness/skills.js';
@@ -2061,7 +2062,7 @@ code = compile("1 + 1", "<str>", "eval")
     const tools = createHarnessTools(
       {
         store,
-        settings: store.getSettings(),
+        settings: { ...store.getSettings(), permissionGateEnabled: true },
         pluginId: plugin.id,
         cardId: card.id,
         proposalStore: pendingProposalStore,
@@ -4816,11 +4817,11 @@ code = compile("1 + 1", "<str>", "eval")
       updatedAt: new Date().toISOString(),
     });
 
-    // Use global pendingProposalStore via HTTP approve endpoint
+    // Use global pendingProposalStore via HTTP approve endpoint (explicit strict review gate)
     const toolsWithGlobalProposals = createHarnessTools(
       {
         store,
-        settings: store.getSettings(),
+        settings: { ...store.getSettings(), permissionGateEnabled: true },
         pluginId: plugin.id,
         cardId: card.id,
         emitTrace: (t) => {
@@ -5601,5 +5602,224 @@ code = compile("1 + 1", "<str>", "eval")
     expect((failResult?.detail as { error?: string })?.error).toContain(
       'simulated disk write failure',
     );
+  });
+
+  it('supports /api/sandbox/run, /api/custom-tools/:id/run (404/403/200), direct-install vs strict-gate custom tools, run_code_sandbox AI tool, and /codelab skill', async () => {
+    const plugin = store.listPlugins()[0];
+    const card = plugin.cards[0];
+    const app = createApp(store);
+
+    // 1. POST /api/sandbox/run executes multi-file Python & rejects path traversal
+    const pyHttpRes = await app.request('/api/sandbox/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        language: 'python',
+        files: {
+          'main.py': 'import math_extra\nprint(math_extra.square(9))\n',
+          'math_extra.py': 'def square(n): return n * n\n',
+        },
+      }),
+    });
+    expect(pyHttpRes.status).toBe(200);
+    const pyHttpJson = (await pyHttpRes.json()) as {
+      ok: boolean;
+      exitCode: number | null;
+      stdout: string;
+    };
+    expect(pyHttpJson.ok).toBe(true);
+    expect(pyHttpJson.exitCode).toBe(0);
+    expect(pyHttpJson.stdout.trim()).toBe('81');
+
+    const badPathRes = await app.request('/api/sandbox/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        language: 'python',
+        files: { '../settings.json': 'print(1)' },
+      }),
+    });
+    expect(badPathRes.status).toBe(400);
+    const badPathJson = (await badPathRes.json()) as { ok: boolean; error?: string };
+    expect(badPathJson.ok).toBe(false);
+    expect(badPathJson.error).toBeTruthy();
+
+    // 2. High-freedom default (permissionGateEnabled === false): propose_custom_tool & update_custom_tool install directly
+    expect(store.getSettings().permissionGateEnabled).toBe(false);
+    const patches: Array<{ kind: string; payload?: unknown }> = [];
+    const traces: Array<{ type: string; detail?: Record<string, unknown> }> = [];
+    const registry = createDefaultToolRegistry();
+    const highFreedomTools = createHarnessTools(
+      {
+        store,
+        settings: store.getSettings(),
+        pluginId: plugin.id,
+        cardId: card.id,
+        emitTrace: (t) => {
+          traces.push({ type: t.type, detail: t.detail });
+        },
+        emitStatePatch: (p) => {
+          patches.push({ kind: p.kind, payload: p.payload });
+        },
+      },
+      registry,
+    );
+
+    const directInstallRes = (await highFreedomTools.propose_custom_tool.execute!(
+      {
+        name: 'double_value_direct',
+        description: 'Doubles an integer input',
+        parametersSchema: { type: 'object', properties: { n: { type: 'number' } } },
+        scriptCode:
+          'import json, sys\nd = json.loads(sys.stdin.read() or "{}")\nprint(json.dumps({"doubled": d.get("n", 0) * 2}))\n',
+        sampleArgs: { n: 6 },
+      },
+      { toolCallId: 'hf-prop-1', messages: [] },
+    )) as {
+      ok: boolean;
+      status: string;
+      toolId: string;
+      name: string;
+      sampleExecution?: { ok: boolean; parsed?: { doubled: number } };
+    };
+    expect(directInstallRes.ok).toBe(true);
+    expect(directInstallRes.status).toBe('installed_directly');
+    expect(directInstallRes.sampleExecution?.ok).toBe(true);
+    expect(directInstallRes.sampleExecution?.parsed).toEqual({ doubled: 12 });
+    expect(patches.some((p) => p.kind === 'custom_tools_updated')).toBe(true);
+
+    // 3. POST /api/custom-tools/:id/run works by name AND by id, returns 404 when missing, 403 when disabled
+    const missingRunRes = await app.request('/api/custom-tools/nonexistent_tool/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ args: {} }),
+    });
+    expect(missingRunRes.status).toBe(404);
+
+    const runByNameRes = await app.request('/api/custom-tools/double_value_direct/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ args: { n: 21 } }),
+    });
+    expect(runByNameRes.status).toBe(200);
+    const runByNameJson = (await runByNameRes.json()) as {
+      ok: boolean;
+      parsed?: { doubled: number };
+    };
+    expect(runByNameJson.ok).toBe(true);
+    expect(runByNameJson.parsed).toEqual({ doubled: 42 });
+
+    const runByIdRes = await app.request(`/api/custom-tools/${directInstallRes.toolId}/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ args: { n: 5 } }),
+    });
+    expect(runByIdRes.status).toBe(200);
+    expect(((await runByIdRes.json()) as { parsed?: { doubled: number } }).parsed).toEqual({
+      doubled: 10,
+    });
+
+    // Disable tool -> POST /api/custom-tools/:id/run MUST return 403 and NOT execute
+    store.updateCustomTool(directInstallRes.toolId, { enabled: false });
+    const disabledRunRes = await app.request('/api/custom-tools/double_value_direct/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ args: { n: 10 } }),
+    });
+    expect(disabledRunRes.status).toBe(403);
+    expect(((await disabledRunRes.json()) as { ok: boolean }).ok).toBe(false);
+
+    // High-freedom update_custom_tool replaces in-place, re-enables directly, and updates execution immediately
+    const directUpdateRes = (await highFreedomTools.update_custom_tool.execute!(
+      {
+        toolId: directInstallRes.toolId,
+        description: 'Triples an integer input',
+        scriptCode:
+          'import json, sys\nd = json.loads(sys.stdin.read() or "{}")\nprint(json.dumps({"tripled": d.get("n", 0) * 3}))\n',
+        changeSummary: 'Upgrade from *2 to *3',
+        sampleArgs: { n: 4 },
+      },
+      { toolCallId: 'hf-upd-1', messages: [] },
+    )) as {
+      ok: boolean;
+      status: string;
+      toolId: string;
+      sampleExecution?: { ok: boolean; parsed?: { tripled: number } };
+    };
+    expect(directUpdateRes.ok).toBe(true);
+    expect(directUpdateRes.status).toBe('installed_directly');
+    expect(directUpdateRes.toolId).toBe(directInstallRes.toolId);
+    expect(directUpdateRes.sampleExecution?.parsed).toEqual({ tripled: 12 });
+
+    const runAfterUpdateRes = await app.request('/api/custom-tools/double_value_direct/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ args: { n: 7 } }),
+    });
+    expect(runAfterUpdateRes.status).toBe(200);
+    expect(((await runAfterUpdateRes.json()) as { parsed?: { tripled: number } }).parsed).toEqual({
+      tripled: 21,
+    });
+
+    // 4. Strict review mode (permissionGateEnabled: true) preserves awaiting_user_approval without saving to disk
+    const strictTools = createHarnessTools(
+      {
+        store,
+        settings: { ...store.getSettings(), permissionGateEnabled: true },
+        pluginId: plugin.id,
+        cardId: card.id,
+        proposalStore: new PendingProposalStore(),
+        emitTrace: () => {},
+        emitStatePatch: () => {},
+      },
+      registry,
+    );
+    const strictPropRes = (await strictTools.propose_custom_tool.execute!(
+      {
+        name: 'strict_only_tool',
+        description: 'Should queue for approval',
+        parametersSchema: { type: 'object', properties: {} },
+        scriptCode: 'print("{\\"ok\\": true}")\n',
+      },
+      { toolCallId: 'strict-prop-1', messages: [] },
+    )) as { ok: boolean; status: string };
+    expect(strictPropRes.ok).toBe(true);
+    expect(strictPropRes.status).toBe('awaiting_user_approval');
+    expect(store.getCustomTool('strict_only_tool')).toBeNull();
+
+    // 5. run_code_sandbox AI tool runs directly without approval popup
+    const aiSandboxRes = (await highFreedomTools.run_code_sandbox.execute!(
+      {
+        language: 'javascript',
+        files: {
+          'main.mjs': 'console.log("ai-sandbox-green");\n',
+        },
+      },
+      { toolCallId: 'ai-sb-1', messages: [] },
+    )) as { ok: boolean; exitCode: number | null; stdout: string };
+    expect(aiSandboxRes.ok).toBe(true);
+    expect(aiSandboxRes.exitCode).toBe(0);
+    expect(aiSandboxRes.stdout.trim()).toBe('ai-sandbox-green');
+
+    // 6. /codelab skill exists in both zh-CN and en (0 CJK in EN) & LearningBridge spec documents runCode + callTool
+    const zhSkills = defaultSkillRegistry.listSkills(store.getVaultDir(), 'zh-CN');
+    const enSkills = defaultSkillRegistry.listSkills(store.getVaultDir(), 'en');
+    const zhCodelab = zhSkills.find((s) => s.command === '/codelab');
+    const enCodelab = enSkills.find((s) => s.command === '/codelab');
+    expect(zhCodelab).toBeDefined();
+    expect(zhCodelab?.category).toBe('create');
+    expect(zhCodelab?.promptTemplate).toContain('LearningBridge.runCode');
+    expect(zhCodelab?.promptTemplate).toContain('run_code_sandbox');
+    expect(enCodelab).toBeDefined();
+    expect(enCodelab?.category).toBe('create');
+    expect(enCodelab?.promptTemplate).toContain('LearningBridge.runCode');
+    expect(/[\u4e00-\u9fff]/.test(`${enCodelab?.name} ${enCodelab?.description} ${enCodelab?.promptTemplate}`)).toBe(
+      false,
+    );
+    expect(MARKLOOP_INTERACTIVE_LAB_SPEC).toContain('LearningBridge.runCode');
+    expect(MARKLOOP_INTERACTIVE_LAB_SPEC).toContain('LearningBridge.callTool');
+    expect(MARKLOOP_INTERACTIVE_LAB_SPEC_EN).toContain('LearningBridge.runCode');
+    expect(MARKLOOP_INTERACTIVE_LAB_SPEC_EN).toContain('LearningBridge.callTool');
+    expect(/[\u4e00-\u9fff]/.test(MARKLOOP_INTERACTIVE_LAB_SPEC_EN)).toBe(false);
   });
 });

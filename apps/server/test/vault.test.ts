@@ -317,7 +317,7 @@ describe('VaultStore', () => {
     ).toBe(false);
     expect(defaultSettings.compactionThresholdPct).toBe(75);
     expect(defaultSettings.maxContextTokens).toBe(128000);
-    expect(defaultSettings.permissionGateEnabled).toBe(true);
+    expect(defaultSettings.permissionGateEnabled).toBe(false);
 
     // Save a secret key and verify public masking
     const pub1 = store.updateSettings({

@@ -9,8 +9,11 @@ import type {
   CardRevision,
   ChatMessage,
   ChatSessionSummary,
+  CodeSandboxRunRequest,
+  CodeSandboxRunResult,
   ContextBudgetSnapshot,
   CustomToolDefinition,
+  CustomToolRunResult,
   DiagnosticErrorEntry,
   DiagnosticsBundle,
   ExtractCardsRequest,
@@ -462,6 +465,11 @@ export interface WorkspaceDriver {
     >,
   ): Promise<CustomToolDefinition>;
   deleteCustomTool(id: string): Promise<{ ok: boolean }>;
+  runCodeSandbox(req: CodeSandboxRunRequest): Promise<CodeSandboxRunResult>;
+  runCustomTool(
+    nameOrId: string,
+    args?: Record<string, unknown>,
+  ): Promise<CustomToolRunResult>;
   listMcpServers(): Promise<McpServersListResponse>;
   createMcpServer(input: CreateMcpServerInput): Promise<McpServerMutationResponse>;
   updateMcpServer(

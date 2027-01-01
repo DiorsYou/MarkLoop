@@ -27,7 +27,7 @@ export const MARKLOOP_INTERACTIVE_LAB_SPEC = [
   '- 视觉体系：纸面背景 `#FAF6EC`，卡片表面 `#FFFDF7`，主墨色 `#1E1D1B`，次墨色 `#5A5448`；马卡龙强调色：奶黄 `#FFF6D1`、薄荷 `#D9F5E3`、天蓝 `#D9EEFF`、淡紫 `#E8DDFD`、珊瑚 `#FFDAD6`；边框 `2px solid #1E1D1B`，圆角 `12px–14px`，硬偏移阴影 `3px 3px 0 #1E1D1B`，按钮按下态 `transform: translate(1.5px, 1.5px); box-shadow: 1px 1px 0 #1E1D1B`；数字与指标统一启用 `font-variant-numeric: tabular-nums`。',
   '- 布局与离线要求：单流响应式布局（绝不制造嵌套滚动条/多层 overflow 滚框），100% 离线自包含单文件 HTML+CSS+JS（禁止加载任何外部 CDN 字体、脚本或样式）；制作可折叠/展开面板时，仅在标题栏绑定切换点击（或在回调开头判断 `if (window.getSelection()?.toString()) return;`），确保学习者可自由划词复制与右键提问。',
   '- 创作自主权：根据学科与主题自由挑选最具启发性的互动形态——不限于滑块，可以是分步模拟器（Step / Play / Reset，如算法/内存/调度推演）、实时 SVG/Canvas 可视化画板（曲线、热力图、注意力/分布图、时延拆解）、互动排障台（定位瓶颈与根因）、代码执行追踪器或互动演练打卡台。',
-  '- Harness 联动：通过 `localStorage` 自动持久化用户进度（宿主已透明桥接）；支持双向 `window.LearningBridge` 总线：`reportState({ ... })` 上报实验状态、`askAI("问题", { autoSend?: boolean })` 一键向 AI 导师提问、`copyText("文本")` 安全复制、`openCard(cardId)` 跳转卡片、`pinSticky(title, text, accent?)` 贴便签、`addPlan(text, minutes?)` 加计划、`recordReview(rating)`（1..4）提交 FSRS 复习，以及 `onCommand((command, args) => ...)` 接收 AI 通过 `dispatch_widget_command` 下发的实时操控指令。',
+  '- Harness 联动：通过 `localStorage` 自动持久化用户进度（宿主已透明桥接）；支持双向 `window.LearningBridge` 总线：`reportState({ ... })` 上报实验状态、`askAI("问题", { autoSend?: boolean })` 一键向 AI 导师提问、`copyText("文本")` 安全复制、`openCard(cardId)` 跳转卡片、`pinSticky(title, text, accent?)` 贴便签、`addPlan(text, minutes?)` 加计划、`recordReview(rating)`（1..4）提交 FSRS 复习、`onCommand((command, args) => ...)` 接收 AI 通过 `dispatch_widget_command` 下发的实时操控指令；以及零 LLM 消耗的异步执行能力：`await window.LearningBridge.runCode({ language, files, entry?, stdin?, timeoutMs? })`（在隔离多文件沙箱中真实运行 Python / JS / TS / C++ / C 并返回 `{ ok, stdout, stderr, exitCode, timedOut, durationMs, runtime, error? }`）与 `await window.LearningBridge.callTool(nameOrId, args?)`（直接调用已安装的本地自定义 Python 工具并返回 `{ ok, stdout, stderr, parsed?, exitCode, durationMs, error? }`）。',
 ].join('\n');
 
 export const MARKLOOP_INTERACTIVE_LAB_SPEC_EN = [
@@ -35,7 +35,7 @@ export const MARKLOOP_INTERACTIVE_LAB_SPEC_EN = [
   '- Visual tokens: paper canvas `#FAF6EC`, card surface `#FFFDF7`, ink `#1E1D1B`, muted ink `#5A5448`; pastel accents: cream `#FFF6D1`, mint `#D9F5E3`, sky `#D9EEFF`, lilac `#E8DDFD`, coral `#FFDAD6`; `2px solid #1E1D1B` borders, `12px–14px` border-radius, hard offset shadow `3px 3px 0 #1E1D1B`, button press `transform: translate(1.5px, 1.5px); box-shadow: 1px 1px 0 #1E1D1B`, and `font-variant-numeric: tabular-nums` on numbers.',
   '- Layout & offline contract: clean responsive single-flow layout (zero nested scrollboxes), 100% offline self-contained single-file HTML+CSS+JS with zero external CDN fonts, scripts, or stylesheets; for expandable/collapsible panels, bind toggle clicks only to the header bar (or return early when `window.getSelection()?.toString()` is non-empty) so learners can freely highlight and right-click text.',
   '- Creative autonomy: choose the most illuminating interactive form for the topic — not limited to sliders: step-by-step simulators (Step / Play / Reset), live SVG/Canvas visual playgrounds (curves, heatmaps, attention/distribution plots, latency breakdowns), interactive fault-diagnosis/debugging labs, code execution tracers, or interactive drills/checklists.',
-  '- Harness bridge: persist learner state via `localStorage` (host-bridged automatically); use the bidirectional `window.LearningBridge` bus: `reportState({ ... })`, `askAI("prompt", { autoSend?: boolean })`, `copyText("text")`, `openCard(cardId)`, `pinSticky(title, text, accent?)`, `addPlan(text, minutes?)`, `recordReview(rating)` (`1..4`), and `onCommand((command, args) => ...)` to respond to live commands sent by the AI Mentor via `dispatch_widget_command`.',
+  '- Harness bridge: persist learner state via `localStorage` (host-bridged automatically); use the bidirectional `window.LearningBridge` bus: `reportState({ ... })`, `askAI("prompt", { autoSend?: boolean })`, `copyText("text")`, `openCard(cardId)`, `pinSticky(title, text, accent?)`, `addPlan(text, minutes?)`, `recordReview(rating)` (`1..4`), `onCommand((command, args) => ...)` to respond to live commands sent via `dispatch_widget_command`, plus zero-token async execution RPCs: `await window.LearningBridge.runCode({ language, files, entry?, stdin?, timeoutMs? })` (runs real multi-file Python / JS / TS / C++ / C inside the isolated host sandbox returning `{ ok, stdout, stderr, exitCode, timedOut, durationMs, runtime, error? }`) and `await window.LearningBridge.callTool(nameOrId, args?)` (invokes installed local custom Python tools directly returning `{ ok, stdout, stderr, parsed?, exitCode, durationMs, error? }`).',
 ].join('\n');
 
 export const BUILTIN_LEARNING_SKILLS: LearningSkillDefinition[] = [
@@ -55,6 +55,14 @@ export const BUILTIN_LEARNING_SKILLS: LearningSkillDefinition[] = [
     description: '自主构思并生成手账风离线互动实验卡（模拟器、可视化画板、排障台或演练工具）',
     category: 'create',
     promptTemplate: `请围绕当前卡片、讨论主题或用户 @ 提及的资料（如有 @ 资料，先用 \`inspect_reference_file\` 读取关键内容），自主构思最能讲透底层机制的互动实验形态，并调用 \`create_card\` 创建一张互动实验卡（\`renderKind: "interactive-html"\`，\`bentoSpan: "wide"\` 或 \`"feature"\`）。\n\n${MARKLOOP_INTERACTIVE_LAB_SPEC}\n\n创建完成后，用 2–3 句话简明告诉用户这张实验卡模拟了什么，以及推荐先动手试哪 1–2 个操作！`,
+  },
+  {
+    id: 'skill-codelab',
+    command: '/codelab',
+    name: '建代码实验室',
+    description: '打造带多文件代码编辑、真实沙箱运行终端与 AI 实时联动的代码实验室卡片',
+    category: 'create',
+    promptTemplate: `请围绕当前卡片、算法/系统主题或用户 @ 提及的参考资料，构建一张**可真实运行代码的手账风多文件代码实验室微插件**（\`renderKind: "interactive-html"\`，\`bentoSpan: "feature"\` 或 \`"wide"\`）：\n\n1. 如需验证起始代码或测试用例（例如红→绿调试题或算法基准），先调用 \`run_code_sandbox\` 实测确认预期输出/报错，再写入卡片。\n2. 卡片界面需包含：简洁多文件切换栏、带行号的可编辑代码区（支持高亮 AI 改动行）、零 Token 消耗的「运行」按钮（调用 \`await window.LearningBridge.runCode({ language, files, entry, stdin })\`）、可折叠的输出终端（展示 \`stdout\` / \`stderr\` / \`exitCode\` / \`durationMs\`），以及「让导师诊断报错 / 讲这一段」一键按钮（调用 \`window.LearningBridge.askAI\`）。\n3. 通过 \`localStorage\` 持久化用户修改过的全部文件；每次切文件、修改或运行后调用 \`window.LearningBridge.reportState({ activeFile, filesSummary, lastRun })\` 同步上下文给右侧 AI 导师；并注册 \`window.LearningBridge.onCommand((cmd, args) => ...)\` 支持 \`update_file\`、\`create_file\`、\`highlight_lines\` 与 \`run\` 指令让 AI 可直接实时改代码并触发运行。\n\n${MARKLOOP_INTERACTIVE_LAB_SPEC}\n\n创建完成后，用 2–3 句话向用户说明文件结构、默认运行语言以及建议先动手的实验步骤。`,
   },
   {
     id: 'skill-plan',
@@ -166,6 +174,12 @@ const EN_BUILTIN_SKILL_COPY: Record<
     description:
       'Freely design an offline sketch-style interactive lab (simulator, visualizer, debugger, or drill)',
     promptTemplate: `Design the most illuminating hands-on interactive artifact for the active card, discussion topic, or @-mentioned sources (read referenced excerpts via \`inspect_reference_file\` first if needed), then call \`create_card\` with \`renderKind: "interactive-html"\` and \`bentoSpan: "wide"\` or \`"feature"\`.\n\n${MARKLOOP_INTERACTIVE_LAB_SPEC_EN}\n\nOnce created, tell the learner in 2–3 concise sentences what the lab explores and 1–2 concrete experiments to try first.`,
+  },
+  'skill-codelab': {
+    name: 'Build Code Lab',
+    description:
+      'Create a multi-file editable Code Lab card with real zero-token sandbox execution and live AI commands',
+    promptTemplate: `Design a sketchbook-style **multi-file executable Code Lab micro-plugin** (\`renderKind: "interactive-html"\`, \`bentoSpan: "feature"\` or \`"wide"\`) for the active card, coding topic, or @-mentioned sources:\n\n1. Optionally verify your starter files and test suite via \`run_code_sandbox\` first so the initial pass/fail behavior is guaranteed accurate.\n2. Include a clean file tabs/tree bar, a line-numbered editable code area (with highlighted AI diff lines), a zero-token Run button calling \`await window.LearningBridge.runCode({ language, files, entry, stdin })\`, a collapsible output console showing \`stdout\`, \`stderr\`, \`exitCode\`, and \`durationMs\`, plus an Ask Mentor button using \`window.LearningBridge.askAI\`.\n3. Persist edited files in \`localStorage\`, call \`window.LearningBridge.reportState({ activeFile, filesSummary, lastRun })\` on edits/runs, and register \`window.LearningBridge.onCommand((cmd, args) => ...)\` handling \`update_file\`, \`create_file\`, \`highlight_lines\`, and \`run\` so the AI Mentor can patch files and trigger runs live.\n\n${MARKLOOP_INTERACTIVE_LAB_SPEC_EN}\n\nOnce created, explain the file layout, language, and 1–2 concrete experiments to run first in 2–3 concise sentences.`,
   },
   'skill-plan': {
     name: 'Add to Today Plan',

@@ -527,7 +527,13 @@ export const osEn: OsMessages = {
   'settings.budget.inputAria': 'Context token limit value',
   'settings.budget.compaction': 'Auto-compact at',
   'settings.budget.unlockCap': 'Unlock custom cap (up to 2M)',
-  'settings.budget.auditGate': 'Audit AI write actions',
+  'settings.budget.auditGate': 'Strict Review Gate for Custom Tools (Tier-2 Popup)',
+  'settings.budget.auditGateBadgeOff': 'High-Freedom (Default)',
+  'settings.budget.auditGateBadgeOn': 'Strict Review',
+  'settings.budget.auditGateDescOff':
+    'Unchecked (Default · High-Freedom): AI-created custom Python tools and micro-plugins install and activate directly without pausing for approval popups (still safety-scanned, env-stripped, and inspectable/toggleable/deletable anytime in Local Tools).',
+  'settings.budget.auditGateDescOn':
+    'Checked (Strict Review Mode): AI-proposed Python tool additions or updates pause for explicit Tier-2 code review before saving or running.',
 
   // Settings: Vision & Transcription
   'settings.vision.title': '2. Optional Dedicated Vision Model',
@@ -669,11 +675,11 @@ export const osEn: OsMessages = {
     'Standalone Local Mode: Python custom tools and Stdio MCP servers require Desktop Server mode. Long-Term Learner Memory and App Diagnostics below remain fully available locally.',
   'settings.tools.title': 'Local Custom Tools',
   'settings.tools.desc':
-    'Approved Python tools are stored in vault/tools/ and run in an isolated environment without API keys.',
+    'Installed local Python tools live in vault/tools/, run in a stripped environment without API keys, and can be inspected, toggled, or deleted anytime.',
   'settings.tools.refreshBtn': 'Refresh',
   'settings.tools.emptyTitle': 'No custom tools saved yet',
   'settings.tools.emptyDesc':
-    'When AI proposes a local helper script in chat, it appears here only after you review and approve it.',
+    'When AI authors a custom Python helper or micro-plugin tool, it installs here directly in High-Freedom mode—or pauses for your review first if Strict Review Gate is enabled.',
   'settings.tools.deleteTitle': 'Delete custom tool',
   'settings.tools.declaredPaths': 'Declared paths:',
   'settings.tools.viewSource': 'View Python Source',
@@ -857,6 +863,7 @@ export const osEn: OsMessages = {
   'cmdBar.toolLabel.update_memory': 'Update Learner Memory',
   'cmdBar.toolLabel.ask_user_choices': 'Ask User Choices',
   'cmdBar.toolLabel.start_batch_card_extract': 'Start Batch Card Extract',
+  'cmdBar.toolLabel.run_code_sandbox': 'Run Code Sandbox',
 
   // Background batch jobs pill & popover
   'batchJobs.pillTitle': 'View background batch jobs',

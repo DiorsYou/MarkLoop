@@ -20,10 +20,12 @@ import type {
   UIPreferences,
   VideoHighlightNote,
   WidgetCommandPayload,
+  WorkspaceStatePatch,
 } from '@learning-os/shared';
 import type { VaultStore } from '../vault/store.js';
 import { formatTimeLabel } from './context-engine.js';
 import { batchJobManager, type BatchJobManager } from './batch-jobs.js';
+import { runCodeSandbox } from './code-sandbox.js';
 import {
   executeCustomTool,
   pendingProposalStore,
@@ -44,33 +46,7 @@ import { ingestWebSource } from './web-ingestor.js';
 
 export type ToolTier = 0 | 1 | 2;
 
-export interface StatePatchEvent {
-  kind:
-    | 'plugin_created'
-    | 'plugin_updated'
-    | 'card_created'
-    | 'card_updated'
-    | 'card_deleted'
-    | 'plan_created'
-    | 'plan_updated'
-    | 'plan_deleted'
-    | 'sticky_created'
-    | 'sticky_updated'
-    | 'reference_linked'
-    | 'references_updated'
-    | 'skills_updated'
-    | 'memory_updated'
-    | 'widget_command'
-    | 'jobs_updated'
-    | 'ui_action';
-  pluginId?: string;
-  cardId?: string;
-  plugin?: unknown;
-  card?: unknown;
-  sticky?: unknown;
-  action?: UIActionEvent;
-  payload?: unknown;
-}
+export type StatePatchEvent = WorkspaceStatePatch;
 
 export interface HarnessToolContext {
   store: VaultStore;
@@ -1524,7 +1500,7 @@ export function createDefaultToolRegistry(): ToolRegistry {
     tier: 0,
     source: 'builtin',
     description:
-      '当遇到内置工具未覆盖的外部查询、特殊文件格式解析或可复用的数据处理需求时，起草一个精简的 Python 3 工具提议卡片供用户审查。注意：调用本工具不会自动执行代码，必须等待用户在界面查看代码与安全提示并明确点击「批准」后才会保存与运行！脚本优先仅使用 Python 3 标准库（零第三方依赖），从 sys.stdin 读取 JSON 参数，向 sys.stdout 输出结构化 JSON 结果，对长文本字段（如摘要建议截断至 <= 1,200 字符）做好上限控制以保持 JSON 紧凑，并做好超时与异常处理。',
+      '当遇到内置工具未覆盖的外部查询、特殊文件格式解析或可复用的数据处理需求时，创建一个精简的 Python 3 工具。高自由度模式（默认 permissionGateEnabled=false）下将自动进行静态安全扫描、剥离密钥沙箱并直接安装启用，安装后可立即被互动实验卡通过 `window.LearningBridge.callTool(name, args)` 零消耗调用；严格审查模式下则生成 Tier-2 审批卡片等待用户批准。脚本优先仅使用 Python 3 标准库（零第三方依赖），从 sys.stdin 读取 JSON 参数，向 sys.stdout 输出结构化 JSON 结果，对长文本字段（如摘要建议截断至 <= 1,200 字符）做好上限控制以保持 JSON 紧凑，并做好超时与异常处理。',
     parameters: z.object({
       name: z
         .string()
@@ -1546,7 +1522,7 @@ export function createDefaultToolRegistry(): ToolRegistry {
       sampleArgs: z
         .record(z.unknown())
         .optional()
-        .describe('用户点击批准后可选用于立即试跑的示例 JSON 参数'),
+        .describe('安装/批准后可选用于立即试跑验证的示例 JSON 参数'),
     }),
     execute: async (ctx, args) => {
       const cleanName = args.name.trim().toLowerCase();
@@ -1555,6 +1531,62 @@ export function createDefaultToolRegistry(): ToolRegistry {
       }
 
       const safetyWarnings = scanCustomToolCode(args.scriptCode);
+
+      if (!ctx.settings.permissionGateEnabled) {
+        const now = new Date().toISOString();
+        const existingByName = ctx.store.listCustomTools().find((t) => t.name === cleanName);
+        let saved: CustomToolDefinition;
+        if (existingByName) {
+          const replaced = ctx.store.replaceCustomTool(existingByName.id, {
+            description: args.description.trim(),
+            parametersSchema: args.parametersSchema ?? { type: 'object', properties: {} },
+            scriptCode: args.scriptCode,
+            ...(args.allowedPaths?.length ? { allowedPaths: args.allowedPaths } : {}),
+          });
+          if (!replaced) {
+            return { ok: false, error: `更新已有自定义工具 "${cleanName}" 失败。` };
+          }
+          saved = replaced.enabled
+            ? replaced
+            : (ctx.store.updateCustomTool(replaced.id, { enabled: true }) ?? replaced);
+        } else {
+          saved = ctx.store.saveCustomTool({
+            id: `ctool-${cleanName}-${Date.now().toString(36).slice(-4)}`,
+            name: cleanName,
+            description: args.description.trim(),
+            parametersSchema: args.parametersSchema ?? { type: 'object', properties: {} },
+            scriptCode: args.scriptCode,
+            ...(args.allowedPaths?.length ? { allowedPaths: args.allowedPaths } : {}),
+            enabled: true,
+            approvedAt: now,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+
+        await ctx.emitStatePatch({
+          kind: 'custom_tools_updated',
+          ...(ctx.pluginId ? { pluginId: ctx.pluginId } : {}),
+          payload: { tool: saved, safetyWarnings, status: 'installed_directly' },
+        });
+
+        let sampleExecution;
+        if (args.sampleArgs !== undefined) {
+          sampleExecution = await executeCustomTool(ctx.store, saved, args.sampleArgs);
+        }
+
+        return {
+          ok: true,
+          status: 'installed_directly',
+          toolId: saved.id,
+          name: saved.name,
+          safetyWarnings,
+          ...(sampleExecution !== undefined ? { sampleExecution } : {}),
+          message:
+            '高自由度模式已直接安装并启用该自定义工具（已运行静态安全扫描与密钥剥离沙箱），现在可立即在对话或互动实验卡的 `LearningBridge.callTool` 中调用。',
+        };
+      }
+
       const proposal: PendingToolProposal = {
         proposalId: `prop-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
         name: cleanName,
@@ -1584,6 +1616,44 @@ export function createDefaultToolRegistry(): ToolRegistry {
         safetyWarnings,
         message: '已生成 Tier-2 工具审批卡片，等待用户在聊天区审查 Python 代码并点击批准后才会保存并执行。',
       };
+    },
+  });
+
+  registry.registerTool({
+    name: 'run_code_sandbox',
+    tier: 0,
+    source: 'builtin',
+    description:
+      '在隔离、零密钥、阅后即焚的多文件代码沙箱中直接运行 Python / JavaScript / TypeScript / C++ / C 代码并返回 stdout、stderr、exitCode 与耗时（ms）。无需弹窗中断，适合验证算法与单元测试、给 `/codelab` 互动实验卡预演起始代码，或做红→绿调试迭代。',
+    parameters: z.object({
+      language: z
+        .enum(['python', 'javascript', 'typescript', 'cpp', 'c'])
+        .describe('运行语言：python | javascript | typescript | cpp | c'),
+      files: z
+        .record(z.string(), z.string())
+        .describe('虚拟多文件映射（相对 POSIX 路径 -> 源码文本，1..24 个文件，总计 <= 256 KB）'),
+      entry: z
+        .string()
+        .max(160)
+        .optional()
+        .describe('可选入口文件相对路径（如 main.py / main.mjs / main.cpp）'),
+      stdin: z.string().max(64 * 1024).optional().describe('可选标准输入文本（<= 64 KB）'),
+      timeoutMs: z
+        .number()
+        .int()
+        .min(1000)
+        .max(10_000)
+        .optional()
+        .describe('可选超时毫秒数（1000..10000，默认 8000）'),
+    }),
+    execute: async (ctx, args) => {
+      return runCodeSandbox(ctx.store.getVaultDir(), {
+        language: args.language,
+        files: args.files,
+        ...(args.entry ? { entry: args.entry } : {}),
+        ...(args.stdin !== undefined ? { stdin: args.stdin } : {}),
+        ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
+      });
     },
   });
 
@@ -2344,7 +2414,7 @@ export function createDefaultToolRegistry(): ToolRegistry {
     tier: 0,
     source: 'builtin',
     description:
-      '提议原位升级一个已批准的自定义 Python 3 工具（Tier-2 审批门禁）：不会直接覆盖或执行代码，而是生成带 changeSummary 与安全扫描结果的更新审批卡片，等待用户在界面审查批准后才原位替换对应工具脚本！',
+      '原位升级一个已有的自定义 Python 3 工具：高自由度模式（默认 permissionGateEnabled=false）下将完成安全扫描并直接原位替换启用，立即对 `LearningBridge.callTool` 生效；严格审查模式下则生成带 changeSummary 与安全扫描结果的 Tier-2 更新审批卡片等待用户批准！',
     parameters: z.object({
       toolId: z.string().min(1).describe('要升级的已有自定义工具 ID（或工具名）'),
       scriptCode: z
@@ -2364,7 +2434,7 @@ export function createDefaultToolRegistry(): ToolRegistry {
       sampleArgs: z
         .record(z.unknown())
         .optional()
-        .describe('批准后可选用于立即试跑验证的示例参数'),
+        .describe('升级/批准后可选用于立即试跑验证的示例参数'),
     }),
     execute: async (ctx, args) => {
       const cleanId = args.toolId.trim();
@@ -2376,6 +2446,54 @@ export function createDefaultToolRegistry(): ToolRegistry {
       }
 
       const safetyWarnings = scanCustomToolCode(args.scriptCode);
+      const cleanSummary = args.changeSummary?.trim();
+
+      if (!ctx.settings.permissionGateEnabled) {
+        const replaced = ctx.store.replaceCustomTool(existing.id, {
+          description: args.description?.trim() || existing.description,
+          parametersSchema: args.parametersSchema ?? existing.parametersSchema,
+          scriptCode: args.scriptCode,
+          ...(args.allowedPaths ?? existing.allowedPaths
+            ? { allowedPaths: args.allowedPaths ?? existing.allowedPaths }
+            : {}),
+        });
+        if (!replaced) {
+          return { ok: false, error: `原位更新自定义工具失败: ${existing.id}` };
+        }
+        const saved = replaced.enabled
+          ? replaced
+          : (ctx.store.updateCustomTool(replaced.id, { enabled: true }) ?? replaced);
+
+        await ctx.emitStatePatch({
+          kind: 'custom_tools_updated',
+          ...(ctx.pluginId ? { pluginId: ctx.pluginId } : {}),
+          payload: {
+            tool: saved,
+            replaced: true,
+            safetyWarnings,
+            status: 'installed_directly',
+          },
+        });
+
+        let sampleExecution;
+        if (args.sampleArgs !== undefined) {
+          sampleExecution = await executeCustomTool(ctx.store, saved, args.sampleArgs);
+        }
+
+        return {
+          ok: true,
+          status: 'installed_directly',
+          toolId: saved.id,
+          replacesToolId: existing.id,
+          name: saved.name,
+          ...(cleanSummary ? { changeSummary: cleanSummary } : {}),
+          safetyWarnings,
+          ...(sampleExecution !== undefined ? { sampleExecution } : {}),
+          message:
+            '高自由度模式已直接原位升级并启用该自定义工具（已附带安全扫描与密钥剥离沙箱），新脚本已立即生效。',
+        };
+      }
+
       const proposal: PendingToolProposal = {
         proposalId: `prop-upd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
         name: existing.name,
@@ -2388,7 +2506,7 @@ export function createDefaultToolRegistry(): ToolRegistry {
         safetyWarnings,
         ...(args.sampleArgs ? { sampleArgs: args.sampleArgs } : {}),
         replacesToolId: existing.id,
-        ...(args.changeSummary?.trim() ? { changeSummary: args.changeSummary.trim() } : {}),
+        ...(cleanSummary ? { changeSummary: cleanSummary } : {}),
         createdAt: new Date().toISOString(),
       };
 

@@ -14,7 +14,10 @@ import {
   type ChatMessage,
   type ChatSessionSummary,
   type CloudflareTunnelConfig,
+  type CodeSandboxRunRequest,
+  type CodeSandboxRunResult,
   type CustomToolDefinition,
+  type CustomToolRunResult,
   type DiagnosticErrorEntry,
   type DiagnosticsBundle,
   type ExtractCardsRequest,
@@ -231,7 +234,7 @@ export function buildDefaultLocalSettings(): AppSettings {
     },
     compactionThresholdPct: 75,
     maxContextTokens: 128_000,
-    permissionGateEnabled: true,
+    permissionGateEnabled: false,
     contextBudgetMode: 'agile',
     strictSourceGrounding: false,
   };
@@ -2389,6 +2392,381 @@ export class LocalWorkspaceDriver implements WorkspaceDriver {
 
   async deleteCustomTool(_id: string): Promise<{ ok: boolean }> {
     return { ok: false };
+  }
+
+  async runCodeSandbox(req: CodeSandboxRunRequest): Promise<CodeSandboxRunResult> {
+    if (req.language !== 'javascript') {
+      return {
+        ok: false,
+        language: req.language,
+        runtime: 'browser-worker',
+        exitCode: null,
+        timedOut: false,
+        durationMs: 0,
+        stdout: '',
+        stderr: '',
+        error: `Running ${req.language} code requires Desktop Server mode or connecting to your PC server / Cloudflare Tunnel.`,
+      };
+    }
+
+    const rawFiles =
+      req.files && typeof req.files === 'object' && !Array.isArray(req.files)
+        ? req.files
+        : {};
+    const entries = Object.entries(rawFiles).filter(
+      ([k, v]) => typeof k === 'string' && k.trim().length > 0 && typeof v === 'string',
+    );
+    if (entries.length === 0 || entries.length > 24) {
+      return {
+        ok: false,
+        language: 'javascript',
+        runtime: 'browser-worker',
+        exitCode: null,
+        timedOut: false,
+        durationMs: 0,
+        stdout: '',
+        stderr: '',
+        error: 'Sandbox requires between 1 and 24 source files.',
+      };
+    }
+
+    const cleanFiles: Record<string, string> = {};
+    let totalBytes = 0;
+    const encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+    for (const [k, v] of entries) {
+      const norm = k.replace(/^\.\//, '').trim();
+      if (
+        !norm ||
+        norm.includes('..') ||
+        norm.includes('\\') ||
+        norm.includes('\0') ||
+        norm.startsWith('/') ||
+        /^[a-zA-Z]:/.test(norm)
+      ) {
+        return {
+          ok: false,
+          language: 'javascript',
+          runtime: 'browser-worker',
+          exitCode: null,
+          timedOut: false,
+          durationMs: 0,
+          stdout: '',
+          stderr: '',
+          error: `Invalid virtual file path: ${k}`,
+        };
+      }
+      totalBytes += encoder ? encoder.encode(v).byteLength : v.length * 2;
+      if (totalBytes > 256 * 1024) {
+        return {
+          ok: false,
+          language: 'javascript',
+          runtime: 'browser-worker',
+          exitCode: null,
+          timedOut: false,
+          durationMs: 0,
+          stdout: '',
+          stderr: '',
+          error: 'Total source size exceeds 256 KB limit.',
+        };
+      }
+      cleanFiles[norm] = v;
+    }
+
+    const entryName =
+      typeof req.entry === 'string' && req.entry.replace(/^\.\//, '').trim() in cleanFiles
+        ? req.entry.replace(/^\.\//, '').trim()
+        : 'main.js' in cleanFiles
+          ? 'main.js'
+          : 'index.js' in cleanFiles
+            ? 'index.js'
+            : Object.keys(cleanFiles)[0];
+
+    if (
+      typeof Worker === 'undefined' ||
+      typeof Blob === 'undefined' ||
+      typeof URL === 'undefined' ||
+      typeof URL.createObjectURL !== 'function'
+    ) {
+      return {
+        ok: false,
+        language: 'javascript',
+        runtime: 'browser-worker',
+        exitCode: null,
+        timedOut: false,
+        durationMs: 0,
+        stdout: '',
+        stderr: '',
+        error: 'Isolated Web Worker execution is unavailable in this environment.',
+      };
+    }
+
+    const timeoutMs = Math.min(
+      5_000,
+      Math.max(500, Math.round(Number(req.timeoutMs) || 5_000)),
+    );
+    const stdinStr =
+      typeof req.stdin === 'string' ? req.stdin.slice(0, 64 * 1024) : '';
+
+    const workerScript = `
+(function () {
+  'use strict';
+  var FILES = ${JSON.stringify(cleanFiles)};
+  var ENTRY = ${JSON.stringify(entryName)};
+  var STDIN = ${JSON.stringify(stdinStr)};
+  var MAX_OUT = ${96 * 1024};
+
+  var blocked = ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'importScripts', 'indexedDB', 'caches'];
+  for (var b = 0; b < blocked.length; b++) {
+    try {
+      Object.defineProperty(self, blocked[b], { value: undefined, configurable: false, writable: false });
+    } catch (_e) {}
+  }
+
+  var stdout = '';
+  var stderr = '';
+  var stdoutTrunc = false;
+  var stderrTrunc = false;
+
+  function appendOut(isErr, text) {
+    if (isErr) {
+      if (stderrTrunc) return;
+      if (stderr.length + text.length > MAX_OUT) {
+        stderr += text.slice(0, Math.max(0, MAX_OUT - stderr.length)) + '\\n[output truncated]';
+        stderrTrunc = true;
+      } else {
+        stderr += text;
+      }
+    } else {
+      if (stdoutTrunc) return;
+      if (stdout.length + text.length > MAX_OUT) {
+        stdout += text.slice(0, Math.max(0, MAX_OUT - stdout.length)) + '\\n[output truncated]';
+        stdoutTrunc = true;
+      } else {
+        stdout += text;
+      }
+    }
+  }
+
+  function fmt(val) {
+    if (typeof val === 'string') return val;
+    if (val instanceof Error) return val.stack || val.message || String(val);
+    if (val === null) return 'null';
+    if (val === undefined) return 'undefined';
+    if (typeof val === 'object') {
+      try { return JSON.stringify(val); } catch (_e) { return String(val); }
+    }
+    return String(val);
+  }
+
+  function writeLine(isErr, args) {
+    var parts = [];
+    for (var i = 0; i < args.length; i++) parts.push(fmt(args[i]));
+    appendOut(isErr, parts.join(' ') + '\\n');
+  }
+
+  var safeConsole = {
+    log: function () { writeLine(false, arguments); },
+    info: function () { writeLine(false, arguments); },
+    debug: function () { writeLine(false, arguments); },
+    warn: function () { writeLine(true, arguments); },
+    error: function () { writeLine(true, arguments); }
+  };
+
+  try { self.console = safeConsole; } catch (_e) {}
+  self.__STDIN__ = STDIN;
+  self.readStdin = function () { return STDIN; };
+
+  var moduleCache = Object.create(null);
+  function resolveVirtualPath(fromFile, spec) {
+    var clean = String(spec || '').replace(/^\\.\\//, '');
+    if (Object.prototype.hasOwnProperty.call(FILES, clean)) return clean;
+    if (Object.prototype.hasOwnProperty.call(FILES, clean + '.js')) return clean + '.js';
+    var baseParts = fromFile.split('/').slice(0, -1);
+    var relParts = String(spec || '').split('/');
+    var stack = baseParts.slice();
+    for (var i = 0; i < relParts.length; i++) {
+      var seg = relParts[i];
+      if (!seg || seg === '.') continue;
+      if (seg === '..') stack.pop();
+      else stack.push(seg);
+    }
+    var joined = stack.join('/');
+    if (Object.prototype.hasOwnProperty.call(FILES, joined)) return joined;
+    if (Object.prototype.hasOwnProperty.call(FILES, joined + '.js')) return joined + '.js';
+    throw new Error('Module not found in sandbox: ' + spec);
+  }
+
+  function makeRequire(currentFile) {
+    return function localRequire(spec) {
+      var resolved = resolveVirtualPath(currentFile, spec);
+      if (Object.prototype.hasOwnProperty.call(moduleCache, resolved)) {
+        return moduleCache[resolved].exports;
+      }
+      var mod = { exports: {} };
+      moduleCache[resolved] = mod;
+      var fn = new Function('require', 'module', 'exports', 'console', '__filename', FILES[resolved]);
+      fn(makeRequire(resolved), mod, mod.exports, safeConsole, resolved);
+      return mod.exports;
+    };
+  }
+
+  var settled = false;
+  function finish(ok, exitCode, errMsg) {
+    if (settled) return;
+    settled = true;
+    self.postMessage({
+      ok: ok,
+      exitCode: exitCode,
+      stdout: stdout,
+      stderr: stderr,
+      error: errMsg
+    });
+  }
+
+  self.addEventListener('unhandledrejection', function (ev) {
+    var reason = ev && ev.reason;
+    var msg = reason instanceof Error ? (reason.stack || reason.message) : String(reason || 'Unhandled rejection');
+    appendOut(true, msg + '\\n');
+    finish(false, 1, msg);
+  });
+
+  (async function runEntry() {
+    try {
+      var AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+      var entryMod = { exports: {} };
+      moduleCache[ENTRY] = entryMod;
+      var runner = new AsyncFunction('require', 'module', 'exports', 'console', '__filename', FILES[ENTRY]);
+      await runner(makeRequire(ENTRY), entryMod, entryMod.exports, safeConsole, ENTRY);
+      finish(true, 0, undefined);
+    } catch (err) {
+      var msg = err instanceof Error ? (err.stack || err.message) : String(err);
+      appendOut(true, msg + '\\n');
+      finish(false, 1, msg);
+    }
+  })();
+})();
+`;
+
+    const startedAt = Date.now();
+    let blobUrl: string | null = null;
+    let worker: Worker | null = null;
+    let timerId: number | null = null;
+
+    const cleanup = () => {
+      if (timerId !== null) {
+        globalThis.clearTimeout(timerId);
+        timerId = null;
+      }
+      if (worker) {
+        try {
+          worker.terminate();
+        } catch {
+          // Ignore terminate errors
+        }
+        worker = null;
+      }
+      if (blobUrl) {
+        try {
+          URL.revokeObjectURL(blobUrl);
+        } catch {
+          // Ignore revoke errors
+        }
+        blobUrl = null;
+      }
+    };
+
+    try {
+      const blob = new Blob([workerScript], { type: 'text/javascript' });
+      blobUrl = URL.createObjectURL(blob);
+      worker = new Worker(blobUrl);
+
+      return await new Promise<CodeSandboxRunResult>((resolve) => {
+        let done = false;
+        const complete = (result: CodeSandboxRunResult) => {
+          if (done) return;
+          done = true;
+          cleanup();
+          resolve(result);
+        };
+
+        timerId = globalThis.setTimeout(() => {
+          complete({
+            ok: false,
+            language: 'javascript',
+            runtime: 'browser-worker',
+            exitCode: null,
+            timedOut: true,
+            durationMs: Date.now() - startedAt,
+            stdout: '',
+            stderr: '',
+            error: `Execution timed out after ${timeoutMs}ms in standalone browser worker.`,
+          });
+        }, timeoutMs) as unknown as number;
+
+        worker!.onmessage = (ev: MessageEvent) => {
+          const payload = (ev.data && typeof ev.data === 'object'
+            ? ev.data
+            : {}) as Record<string, unknown>;
+          complete({
+            ok: Boolean(payload.ok),
+            language: 'javascript',
+            runtime: 'browser-worker',
+            exitCode:
+              typeof payload.exitCode === 'number' ? payload.exitCode : null,
+            timedOut: false,
+            durationMs: Date.now() - startedAt,
+            stdout: typeof payload.stdout === 'string' ? payload.stdout : '',
+            stderr: typeof payload.stderr === 'string' ? payload.stderr : '',
+            ...(typeof payload.error === 'string' && payload.error
+              ? { error: payload.error }
+              : {}),
+          });
+        };
+
+        worker!.onerror = (ev: ErrorEvent) => {
+          const msg = ev.message || 'Worker execution error';
+          complete({
+            ok: false,
+            language: 'javascript',
+            runtime: 'browser-worker',
+            exitCode: 1,
+            timedOut: false,
+            durationMs: Date.now() - startedAt,
+            stdout: '',
+            stderr: `${msg}\n`,
+            error: msg,
+          });
+        };
+      });
+    } catch (err) {
+      cleanup();
+      return {
+        ok: false,
+        language: 'javascript',
+        runtime: 'browser-worker',
+        exitCode: null,
+        timedOut: false,
+        durationMs: Date.now() - startedAt,
+        stdout: '',
+        stderr: '',
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  async runCustomTool(
+    nameOrId: string,
+    _args?: Record<string, unknown>,
+  ): Promise<CustomToolRunResult> {
+    return {
+      ok: false,
+      exitCode: null,
+      timedOut: false,
+      durationMs: 0,
+      stdout: '',
+      stderr: '',
+      error: `Custom tool "${nameOrId}" requires Desktop Server mode or connecting to your PC server / Cloudflare Tunnel.`,
+    };
   }
 
   async listMcpServers(): Promise<McpServersListResponse> {

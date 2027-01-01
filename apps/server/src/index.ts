@@ -20,7 +20,9 @@ import {
   type AppSettings,
   type BentoSpan,
   type CardRenderKind,
+  type CodeSandboxRunRequest,
   type CustomToolDefinition,
+  type CustomToolRunResult,
   type ExtractCardsRequest,
   type ForgePluginRequest,
   type InkStroke,
@@ -51,6 +53,11 @@ import {
   summarizeTranscriptChunks,
 } from './harness/agent-loop.js';
 import { batchJobManager } from './harness/batch-jobs.js';
+import {
+  cleanupStaleSandboxRuns,
+  runCodeSandbox,
+  validateSandboxFiles,
+} from './harness/code-sandbox.js';
 import {
   executeCustomTool,
   pendingProposalStore,
@@ -535,6 +542,18 @@ const petChatSchema = z.object({
     )
     .max(20)
     .optional(),
+});
+
+const sandboxRunSchema = z.object({
+  language: z.enum(['python', 'javascript', 'typescript', 'cpp', 'c']),
+  files: z.record(z.string(), z.string()),
+  entry: z.string().max(160).optional(),
+  stdin: z.string().max(64 * 1024).optional(),
+  timeoutMs: z.number().int().min(1000).max(10_000).optional(),
+});
+
+const customToolRunSchema = z.object({
+  args: z.record(z.unknown()).optional(),
 });
 
 function buildOfflinePetReply(
@@ -2164,6 +2183,141 @@ export function createApp(store: VaultStore, options: CreateAppOptions = {}): Ho
     return c.json({ ok: true });
   });
 
+  // Ephemeral Multi-File Code Sandbox Execution (zero LLM token cost, vault-local isolated runner)
+  app.post('/api/sandbox/run', async (c) => {
+    let rawBody: unknown;
+    try {
+      rawBody = await c.req.json();
+    } catch {
+      return c.json(
+        {
+          ok: false,
+          language: 'python',
+          runtime: 'validator',
+          exitCode: null,
+          timedOut: false,
+          durationMs: 0,
+          stdout: '',
+          stderr: '',
+          error: 'Invalid JSON body',
+        },
+        400,
+      );
+    }
+    const parsed = sandboxRunSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return c.json(
+        {
+          ok: false,
+          language: 'python',
+          runtime: 'validator',
+          exitCode: null,
+          timedOut: false,
+          durationMs: 0,
+          stdout: '',
+          stderr: '',
+          error: parsed.error.issues[0]?.message || 'Invalid sandbox run payload',
+        },
+        400,
+      );
+    }
+
+    const reqData: CodeSandboxRunRequest = parsed.data;
+    const filesCheck = validateSandboxFiles(reqData.files);
+    if (!filesCheck.ok) {
+      return c.json(
+        {
+          ok: false,
+          language: reqData.language,
+          runtime: 'validator',
+          exitCode: null,
+          timedOut: false,
+          durationMs: 0,
+          stdout: '',
+          stderr: '',
+          error: filesCheck.error,
+        },
+        400,
+      );
+    }
+
+    const result = await runCodeSandbox(store.getVaultDir(), reqData);
+    return c.json(result);
+  });
+
+  // Direct Execution of Enabled Local Custom Tools (for LearningBridge.callTool, zero LLM token cost)
+  app.post('/api/custom-tools/:id/run', async (c) => {
+    const rawId = (c.req.param('id') || '').trim();
+    const allTools = store.listCustomTools();
+    const tool =
+      allTools.find((t) => t.id === rawId) ||
+      allTools.find((t) => t.name === rawId) ||
+      null;
+    if (!tool) {
+      const missingResp: CustomToolRunResult = {
+        ok: false,
+        exitCode: null,
+        timedOut: false,
+        durationMs: 0,
+        stdout: '',
+        stderr: '',
+        error: `Custom tool not found: ${rawId}`,
+      };
+      return c.json(missingResp, 404);
+    }
+    if (!tool.enabled) {
+      const disabledResp: CustomToolRunResult = {
+        ok: false,
+        exitCode: null,
+        timedOut: false,
+        durationMs: 0,
+        stdout: '',
+        stderr: '',
+        error: `Custom tool is disabled: ${tool.name}`,
+      };
+      return c.json(disabledResp, 403);
+    }
+
+    let args: Record<string, unknown> = {};
+    try {
+      const rawText = await c.req.text();
+      if (rawText.trim().length > 0) {
+        const parsed = customToolRunSchema.safeParse(JSON.parse(rawText));
+        if (!parsed.success) {
+          return c.json(
+            {
+              ok: false,
+              exitCode: null,
+              timedOut: false,
+              durationMs: 0,
+              stdout: '',
+              stderr: '',
+              error: parsed.error.issues[0]?.message || 'Invalid custom tool run payload',
+            } satisfies CustomToolRunResult,
+            400,
+          );
+        }
+        args = parsed.data.args ?? {};
+      }
+    } catch {
+      return c.json(
+        {
+          ok: false,
+          exitCode: null,
+          timedOut: false,
+          durationMs: 0,
+          stdout: '',
+          stderr: '',
+          error: 'Invalid JSON body',
+        } satisfies CustomToolRunResult,
+        400,
+      );
+    }
+
+    const result: CustomToolRunResult = await executeCustomTool(store, tool, args);
+    return c.json(result);
+  });
+
   // Reading Appearance & Layout Preferences
   app.get('/api/preferences', (c) => {
     return c.json(store.getPreferences());
@@ -2757,6 +2911,7 @@ export async function startServer(
     options.store ?? (options.vaultDir ? createVaultStore(options.vaultDir) : getDefaultVaultStore());
 
   await activeStore.init();
+  cleanupStaleSandboxRuns(activeStore.getVaultDir());
   const webDistDir = resolveWebDistDir(options.webDistDir);
 
   // Use a mutable ref so `/api/network` reports the actual bound port even when requestedPort === 0

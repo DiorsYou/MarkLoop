@@ -5,7 +5,10 @@ import type {
   CardRevision,
   ChatMessage,
   ChatSessionSummary,
+  CodeSandboxRunRequest,
+  CodeSandboxRunResult,
   CustomToolDefinition,
+  CustomToolRunResult,
   DiagnosticErrorEntry,
   DiagnosticsBundle,
   ExtractCardsRequest,
@@ -1098,6 +1101,133 @@ export class ServerWorkspaceDriver implements WorkspaceDriver {
       { method: 'DELETE' },
     );
     return { ok: data?.ok !== false };
+  }
+
+  async runCodeSandbox(req: CodeSandboxRunRequest): Promise<CodeSandboxRunResult> {
+    try {
+      const headers = withAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(buildApiUrl('/sandbox/run'), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(req),
+      });
+      const text = await res.text();
+      let parsed: Partial<CodeSandboxRunResult> & { error?: string } = {};
+      if (text) {
+        try {
+          parsed = JSON.parse(text) as Partial<CodeSandboxRunResult> & {
+            error?: string;
+          };
+        } catch {
+          parsed = {};
+        }
+      }
+      if (!res.ok && parsed.ok === undefined) {
+        return {
+          ok: false,
+          language: req.language,
+          runtime: 'server',
+          exitCode: null,
+          timedOut: false,
+          durationMs: 0,
+          stdout: '',
+          stderr: '',
+          error:
+            typeof parsed.error === 'string' && parsed.error
+              ? parsed.error
+              : `Sandbox request failed (HTTP ${res.status})`,
+        };
+      }
+      return {
+        ok: Boolean(parsed.ok),
+        language: parsed.language ?? req.language,
+        runtime: typeof parsed.runtime === 'string' ? parsed.runtime : 'server',
+        exitCode: typeof parsed.exitCode === 'number' ? parsed.exitCode : null,
+        timedOut: Boolean(parsed.timedOut),
+        durationMs: typeof parsed.durationMs === 'number' ? parsed.durationMs : 0,
+        stdout: typeof parsed.stdout === 'string' ? parsed.stdout : '',
+        stderr: typeof parsed.stderr === 'string' ? parsed.stderr : '',
+        ...(typeof parsed.error === 'string' && parsed.error
+          ? { error: parsed.error }
+          : {}),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        language: req.language,
+        runtime: 'server',
+        exitCode: null,
+        timedOut: false,
+        durationMs: 0,
+        stdout: '',
+        stderr: '',
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  async runCustomTool(
+    nameOrId: string,
+    args?: Record<string, unknown>,
+  ): Promise<CustomToolRunResult> {
+    try {
+      const headers = withAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(
+        buildApiUrl(`/custom-tools/${encodeURIComponent(nameOrId)}/run`),
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ args: args ?? {} }),
+        },
+      );
+      const text = await res.text();
+      let parsed: Partial<CustomToolRunResult> & { error?: string } = {};
+      if (text) {
+        try {
+          parsed = JSON.parse(text) as Partial<CustomToolRunResult> & {
+            error?: string;
+          };
+        } catch {
+          parsed = {};
+        }
+      }
+      if (!res.ok && parsed.ok === undefined) {
+        return {
+          ok: false,
+          exitCode: null,
+          timedOut: false,
+          durationMs: 0,
+          stdout: '',
+          stderr: '',
+          error:
+            typeof parsed.error === 'string' && parsed.error
+              ? parsed.error
+              : `Custom tool request failed (HTTP ${res.status})`,
+        };
+      }
+      return {
+        ok: Boolean(parsed.ok),
+        exitCode: typeof parsed.exitCode === 'number' ? parsed.exitCode : null,
+        timedOut: Boolean(parsed.timedOut),
+        durationMs: typeof parsed.durationMs === 'number' ? parsed.durationMs : 0,
+        stdout: typeof parsed.stdout === 'string' ? parsed.stdout : '',
+        stderr: typeof parsed.stderr === 'string' ? parsed.stderr : '',
+        ...(parsed.parsed !== undefined ? { parsed: parsed.parsed } : {}),
+        ...(typeof parsed.error === 'string' && parsed.error
+          ? { error: parsed.error }
+          : {}),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        exitCode: null,
+        timedOut: false,
+        durationMs: 0,
+        stdout: '',
+        stderr: '',
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 
   async listMcpServers(): Promise<McpServersListResponse> {

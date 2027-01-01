@@ -5,7 +5,10 @@ import type {
   CardRevision,
   ChatMessage,
   ChatSessionSummary,
+  CodeSandboxRunRequest,
+  CodeSandboxRunResult,
   CustomToolDefinition,
+  CustomToolRunResult,
   DiagnosticErrorEntry,
   DiagnosticsBundle,
   ExtractCardsRequest,
@@ -27,6 +30,7 @@ import type {
   PluginChatSessionsResponse,
   PublicPetAiConfig,
   PublicSettings,
+  SandboxLanguage,
   StickyNote,
   StorageBreakdown,
   StudyPlanItem,
@@ -719,12 +723,29 @@ export async function petChat(
   return getActiveDriver().petChat(payload);
 }
 
+export async function runCodeSandbox(
+  req: CodeSandboxRunRequest,
+): Promise<CodeSandboxRunResult> {
+  return getActiveDriver().runCodeSandbox(req);
+}
+
+export async function runCustomTool(
+  nameOrId: string,
+  args?: Record<string, unknown>,
+): Promise<CustomToolRunResult> {
+  return getActiveDriver().runCustomTool(nameOrId, args);
+}
+
 export type {
+  CodeSandboxRunRequest,
+  CodeSandboxRunResult,
+  CustomToolRunResult,
   PeerSyncConfig,
   PetAiConfig,
   PetChatRequest,
   PetChatResponse,
   PublicPetAiConfig,
+  SandboxLanguage,
   StorageBreakdown,
   SyncCatalogResponse,
 };

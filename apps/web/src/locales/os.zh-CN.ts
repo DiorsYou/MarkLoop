@@ -513,7 +513,13 @@ export const osZhCN = {
   'settings.budget.inputAria': '上下文 Token 上限数值',
   'settings.budget.compaction': '长对话自动精简',
   'settings.budget.unlockCap': '解锁自定义上限 (最高 2M)',
-  'settings.budget.auditGate': 'AI 改动留痕检查',
+  'settings.budget.auditGate': '自定义工具严格审批（Tier-2 代码弹窗）',
+  'settings.budget.auditGateBadgeOff': '高自由度（默认）',
+  'settings.budget.auditGateBadgeOn': '严格审核',
+  'settings.budget.auditGateDescOff':
+    '未勾选（默认 · 高自由度）：AI 编写的自定义 Python 工具与微插件会直接安装并激活，无需审批弹窗打断（仍执行安全扫描、剥离密钥环境变量，并可随时在「本地工具库」查看源码、停用或删除）。',
+  'settings.budget.auditGateDescOn':
+    '已勾选（严格审核模式）：AI 提议新增或修改本地 Python 工具时，会先暂停并弹出代码审查卡片，经你确认后才会保存与执行。',
 
   // Settings: Vision & Transcription
   'settings.vision.title': '2. 可选独立看图模型',
@@ -648,11 +654,11 @@ export const osZhCN = {
     '当前为本地独立模式：Python 本地脚本工具与 Stdio MCP 服务仅在电脑桌面端运行；下方「长期学习记忆」与「应用诊断」在本机完全可用。',
   'settings.tools.title': '本地自定义工具库',
   'settings.tools.desc':
-    '经你批准保存的 Python 工具存放在 vault/tools/，运行时自动隔离环境变量，不传递任何 API 密钥。',
+    '已安装的本地 Python 工具存放在 vault/tools/，运行时自动隔离环境变量且不传递任何 API 密钥，可随时查看源码、停用或删除。',
   'settings.tools.refreshBtn': '刷新列表',
   'settings.tools.emptyTitle': '当前还没有已保存的自定义工具',
   'settings.tools.emptyDesc':
-    '当 AI 遇到特殊文件格式或需要定制本地脚本时，会在对话区提交工具提议卡片，经你审查并批准后才会出现在这里。',
+    '当 AI 为你编写定制 Python 工具或微插件后端时，高自由度模式下会直接安装并出现在这里；若开启严格审批，则会先请你审查后再入库。',
   'settings.tools.deleteTitle': '删除此自定义工具',
   'settings.tools.declaredPaths': '声明访问路径：',
   'settings.tools.viewSource': '查看 Python 源码',
@@ -823,6 +829,7 @@ export const osZhCN = {
   'cmdBar.toolLabel.update_memory': '更新学习记忆',
   'cmdBar.toolLabel.ask_user_choices': '询问你的选择',
   'cmdBar.toolLabel.start_batch_card_extract': '启动批量制卡',
+  'cmdBar.toolLabel.run_code_sandbox': '沙盒运行代码',
 
   // Background batch jobs pill & popover
   'batchJobs.pillTitle': '查看后台批量任务进度',

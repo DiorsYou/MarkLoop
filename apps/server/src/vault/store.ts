@@ -5175,7 +5175,7 @@ export class VaultStore {
       },
       compactionThresholdPct: 75,
       maxContextTokens: DEFAULT_MAX_CONTEXT_TOKENS,
-      permissionGateEnabled: true,
+      permissionGateEnabled: false,
     };
   }
 

@@ -4175,6 +4175,11 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
       return false;
     }
 
+    if (kind === 'custom_tools_updated') {
+      void get().refreshCustomTools();
+      return false;
+    }
+
     if (kind === 'references_updated' || kind === 'reference_linked') {
       set((s) => ({ referencesRevision: s.referencesRevision + 1 }));
       return true;
