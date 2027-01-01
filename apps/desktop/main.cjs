@@ -54,6 +54,7 @@ const {
   buildStickyHtml,
   buildDesktopPetHtml,
 } = require('./lib/templates.cjs');
+const { createTunnelManager } = require('./lib/tunnel-manager.cjs');
 
 const IS_SMOKE_TEST = process.env.LEARNING_OS_SMOKE_TEST === '1';
 const PREFERRED_PORT = Number(process.env.LEARNING_OS_PORT || process.env.PORT || 3456);
@@ -248,6 +249,7 @@ let currentPetState = null;
 let petClosingSilently = false;
 let appTray = null;
 let embeddedServerHandle = null;
+let tunnelManager = null;
 let serverPort = PREFERRED_PORT;
 let activeLocalOrigin = null;
 let activeVaultDir = null;
@@ -359,6 +361,36 @@ function notifyRendererCloseBehaviorChanged(behavior) {
   }
 }
 
+function notifyRendererTunnelStatusChanged(status) {
+  if (
+    mainWindow &&
+    !mainWindow.isDestroyed() &&
+    mainWindow.webContents &&
+    !mainWindow.webContents.isDestroyed()
+  ) {
+    try {
+      mainWindow.webContents.send('desktop:tunnel-status-changed', status);
+    } catch {
+      // Ignore send race during teardown
+    }
+  }
+}
+
+function ensureTunnelManager() {
+  if (!tunnelManager) {
+    tunnelManager = createTunnelManager({
+      getPort: () => serverPort,
+      getVaultDir: () => activeVaultDir || resolveVaultDir(),
+      log: bootLog,
+      onStatusChange: (status) => {
+        notifyRendererTunnelStatusChanged(status);
+        refreshTrayMenu();
+      },
+    });
+  }
+  return tunnelManager;
+}
+
 function persistMainWindowState(win, immediate = false) {
   if (IS_SMOKE_TEST || !resolvedUserDataDir || !win || win.isDestroyed()) return;
 
@@ -448,6 +480,23 @@ function buildTrayMenu() {
   const behavior = currentCloseBehavior || readCloseBehaviorFromDisk();
   const isEn = readLocaleFromDisk() === 'en';
   const stickyCount = stickyWindows.size;
+  const tunnelStatus = tunnelManager ? tunnelManager.getCachedStatus() : null;
+  const tunnelActive = Boolean(
+    tunnelStatus && (tunnelStatus.state === 'running' || tunnelStatus.state === 'starting'),
+  );
+  const tunnelLabel =
+    tunnelStatus && tunnelStatus.state === 'running'
+      ? isEn
+        ? 'Stop Public Tunnel (Online)'
+        : '停止公网隧道 (在线)'
+      : tunnelStatus && tunnelStatus.state === 'starting'
+        ? isEn
+          ? 'Stop Public Tunnel (Starting…)'
+          : '停止公网隧道 (启动中…)'
+        : isEn
+          ? 'Start Public Tunnel'
+          : '开启公网隧道';
+
   const template = [
     {
       label: isEn ? 'Open MarkLoop' : '打开主窗口',
@@ -466,6 +515,17 @@ function buildTrayMenu() {
           closeDesktopPetWindow();
         } else {
           openOrUpdateDesktopPetWindow(currentPetState || {}, { createIfClosed: true });
+        }
+      },
+    },
+    {
+      label: tunnelLabel,
+      click: () => {
+        const mgr = ensureTunnelManager();
+        if (tunnelActive) {
+          void mgr.stop();
+        } else {
+          void mgr.start();
         }
       },
     },
@@ -585,7 +645,10 @@ function performFullQuit() {
     mainWindow = null;
   }
 
-  quitPromise = stopEmbeddedServerAsync(3500)
+  quitPromise = Promise.allSettled([
+    tunnelManager ? tunnelManager.stop() : Promise.resolve(),
+    stopEmbeddedServerAsync(3500),
+  ])
     .catch(() => {})
     .finally(() => {
       quitFinalized = true;
@@ -942,6 +1005,50 @@ function registerIpcHandlers() {
 
   ipcMain.handle('desktop:respond-close-request', async (_event, decision) => {
     await handleCloseDecision(decision);
+  });
+
+  ipcMain.handle('desktop:tunnel-status', async (event) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+      return ensureTunnelManager().getStatus();
+    }
+    return ensureTunnelManager().getStatus();
+  });
+
+  ipcMain.handle('desktop:tunnel-start', async (event, opts) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+      return ensureTunnelManager().getStatus();
+    }
+    return ensureTunnelManager().start(opts);
+  });
+
+  ipcMain.handle('desktop:tunnel-stop', async (event) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+      return ensureTunnelManager().getStatus();
+    }
+    return ensureTunnelManager().stop();
+  });
+
+  ipcMain.handle('desktop:tunnel-pick-binary', async (event) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+      return null;
+    }
+    const isEn = readLocaleFromDisk() === 'en';
+    const owner = BrowserWindow.getFocusedWindow() || mainWindow || undefined;
+    const result = await dialog.showOpenDialog(owner, {
+      title: isEn ? 'Select cloudflared Executable' : '选择 cloudflared 可执行文件',
+      properties: ['openFile'],
+      filters:
+        process.platform === 'win32'
+          ? [
+              { name: isEn ? 'cloudflared Executable' : 'cloudflared 可执行文件', extensions: ['exe'] },
+              { name: isEn ? 'All Files' : '所有文件', extensions: ['*'] },
+            ]
+          : [{ name: isEn ? 'All Files' : '所有文件', extensions: ['*'] }],
+    });
+    if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+      return null;
+    }
+    return result.filePaths[0];
   });
 
   ipcMain.handle('desktop:pet-open', async (_event, rawPet) => {
@@ -2690,6 +2797,11 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
         hasCloseDesktopPet: Boolean(bridge && typeof bridge.closeDesktopPet === 'function'),
         hasIsDesktopPetOpen: Boolean(bridge && typeof bridge.isDesktopPetOpen === 'function'),
         hasOnDesktopPetEvent: Boolean(bridge && typeof bridge.onDesktopPetEvent === 'function'),
+        hasGetTunnelStatus: Boolean(bridge && typeof bridge.getTunnelStatus === 'function'),
+        hasStartTunnel: Boolean(bridge && typeof bridge.startTunnel === 'function'),
+        hasStopTunnel: Boolean(bridge && typeof bridge.stopTunnel === 'function'),
+        hasPickTunnelBinary: Boolean(bridge && typeof bridge.pickTunnelBinary === 'function'),
+        hasOnTunnelStatusChanged: Boolean(bridge && typeof bridge.onTunnelStatusChanged === 'function'),
         rootTextLen: latestText.length,
       };
     })()
@@ -2713,6 +2825,15 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
       probe.hasCloseDesktopPet &&
       probe.hasIsDesktopPetOpen &&
       probe.hasOnDesktopPetEvent,
+  );
+
+  const hasTunnelBridge = Boolean(
+    probe &&
+      probe.hasGetTunnelStatus &&
+      probe.hasStartTunnel &&
+      probe.hasStopTunnel &&
+      probe.hasPickTunnelBinary &&
+      probe.hasOnTunnelStatusChanged,
   );
 
   let setWindowBgIpcOk = false;
@@ -2980,6 +3101,25 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
     }
   }
 
+  let tunnelStatusIpcOk = false;
+  if (hasTunnelBridge) {
+    try {
+      const tStatus = await win.webContents.executeJavaScript(
+        `window.learningOSDesktop.getTunnelStatus()`,
+        true,
+      );
+      tunnelStatusIpcOk = Boolean(
+        tStatus &&
+          tStatus.state === 'stopped' &&
+          (tStatus.mode === 'named' || tStatus.mode === 'quick') &&
+          typeof tStatus.binaryFound === 'boolean' &&
+          Array.isArray(tStatus.recentLogs),
+      );
+    } catch {
+      tunnelStatusIpcOk = false;
+    }
+  }
+
   let closeBehaviorIpcOk = false;
   if (hasCloseBridge) {
     try {
@@ -3034,9 +3174,11 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
       setWindowBgIpcOk &&
       Boolean(probe.hasContextActionBridge) &&
       hasDesktopPetBridge &&
+      hasTunnelBridge &&
       floatStickyIpcOk &&
       stickyPinToggleOk &&
       desktopPetIpcOk &&
+      tunnelStatusIpcOk &&
       closeBehaviorIpcOk &&
       probe.rootTextLen >= 120 &&
       smokeConsoleErrors.length === 0 &&
@@ -3061,12 +3203,14 @@ async function runSmokeProbe(win, serverInfo, smokeConsoleErrors = []) {
     setWindowBgIpcOk,
     hasContextActionBridge: Boolean(probe && probe.hasContextActionBridge),
     hasDesktopPetBridge,
+    hasTunnelBridge,
     floatStickyIpcOk,
     stickyPinToggleOk,
     desktopPetIpcOk,
     desktopPetFallbackSvgOk,
     desktopPetCustomPngOk,
     ...(!desktopPetFallbackSvgOk && desktopPetFallbackDetail ? { desktopPetFallbackDetail } : {}),
+    tunnelStatusIpcOk,
     closeBehaviorIpcOk,
     rootTextLen: probe ? probe.rootTextLen : 0,
     consoleErrorCount: smokeConsoleErrors.length,
@@ -3190,6 +3334,16 @@ if (shouldBoot) {
       if (!IS_SMOKE_TEST && !win.isDestroyed()) {
         if (!win.isVisible()) win.show();
         win.focus();
+      }
+
+      if (!IS_SMOKE_TEST) {
+        const mgr = ensureTunnelManager();
+        if (mgr.shouldAutoStart()) {
+          bootLog('TUNNEL_AUTOSTART', 'Auto-starting Cloudflare Tunnel in background.');
+          void mgr.start().catch((err) => {
+            bootLog('TUNNEL_AUTOSTART_ERR', err instanceof Error ? err.message : String(err));
+          });
+        }
       }
 
       bootLog(

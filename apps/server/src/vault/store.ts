@@ -22,6 +22,8 @@ import {
   type ChatMessage,
   type ChatSessionRecord,
   type ChatSessionSummary,
+  type CloudflareTunnelConfig,
+  type CloudflareTunnelMode,
   type CustomToolDefinition,
   type DesktopCloseBehavior,
   type DiagnosticErrorEntry,
@@ -171,6 +173,7 @@ interface StoredSettings extends Partial<AppSettings> {
     vision?: boolean;
     transcription?: boolean;
     remoteAccess?: boolean;
+    tunnel?: boolean;
     petAi?: boolean;
   };
 }
@@ -188,18 +191,26 @@ type RemoteAccessPatch = Partial<RemoteAccessConfig> & {
   clearAccessToken?: boolean;
 };
 
+type TunnelPatch = Partial<CloudflareTunnelConfig> & {
+  clearTunnelToken?: boolean;
+};
+
 type PetAiPatch = Partial<PetAiConfig> & {
   clearApiKey?: boolean;
 };
 
 type SettingsPatch = Partial<
-  Omit<AppSettings, 'primary' | 'reasoner' | 'vision' | 'transcription' | 'remoteAccess' | 'petAi'>
+  Omit<
+    AppSettings,
+    'primary' | 'reasoner' | 'vision' | 'transcription' | 'remoteAccess' | 'tunnel' | 'petAi'
+  >
 > & {
   primary?: EndpointPatch;
   reasoner?: EndpointPatch;
   vision?: EndpointPatch;
   transcription?: TranscriptionPatch;
   remoteAccess?: RemoteAccessPatch;
+  tunnel?: TunnelPatch;
   petAi?: PetAiPatch;
 };
 
@@ -217,6 +228,47 @@ const SAFE_TARGET_KEY_RE = /^[a-zA-Z0-9._:-]{1,160}$/;
 const SAFE_TOOL_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_-]{1,63}$/;
 const SAFE_EXT_RE = /^\.[a-z0-9]{1,12}$/;
 const CLEAR_KEY_SENTINEL = '__CLEAR__';
+
+function isCloudflareTunnelMode(val: unknown): val is CloudflareTunnelMode {
+  return val === 'named' || val === 'quick';
+}
+
+function normalizeTunnelCustomDomain(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/\0/g, '').trim().replace(/\/+$/, '');
+}
+
+function normalizeTunnelBinaryPath(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/\0/g, '').trim().replace(/^["']|["']$/g, '');
+}
+
+function extractCloudflareTunnelToken(raw: string): string {
+  const cleaned = raw.replace(/\0/g, '').trim();
+  if (!cleaned) return '';
+
+  const tokenFlagMatch = /--token(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/i.exec(cleaned);
+  if (tokenFlagMatch) {
+    return (tokenFlagMatch[1] || tokenFlagMatch[2] || tokenFlagMatch[3] || '').trim();
+  }
+
+  const serviceInstallMatch = /\bservice\s+install\s+(?:"([^"]+)"|'([^']+)'|(\S+))/i.exec(cleaned);
+  if (serviceInstallMatch) {
+    return (serviceInstallMatch[1] || serviceInstallMatch[2] || serviceInstallMatch[3] || '').trim();
+  }
+
+  const envTokenMatch = /(?:^|\s)TUNNEL_TOKEN=(?:"([^"]+)"|'([^']+)'|(\S+))/i.exec(cleaned);
+  if (envTokenMatch) {
+    return (envTokenMatch[1] || envTokenMatch[2] || envTokenMatch[3] || '').trim();
+  }
+
+  if (/\s/.test(cleaned)) {
+    const jwtMatch = /\beyJ[A-Za-z0-9_=-]{16,}\b/.exec(cleaned);
+    if (jwtMatch) return jwtMatch[0];
+  }
+
+  return cleaned.replace(/^["']|["']$/g, '').trim();
+}
 
 const FRAME_DATA_URL_RE = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i;
 const FRAME_EXT_BY_MIME: Record<string, { ext: '.jpg' | '.png' | '.webp'; mimeType: string }> = {
@@ -5104,6 +5156,13 @@ export class VaultStore {
         publicUrl: remotePublicUrl,
         accessToken: remoteToken,
       },
+      tunnel: {
+        mode: 'named',
+        autoStart: false,
+        binaryPath: '',
+        tunnelToken: '',
+        customDomain: '',
+      },
       petAi: {
         enabled: false,
         usePrimaryApi: true,
@@ -5133,6 +5192,7 @@ export class VaultStore {
     const storedVisionKey = stored.vision?.apiKey?.trim() || '';
     const storedTranscriptionKey = stored.transcription?.apiKey?.trim() || '';
     const storedRemoteToken = stored.remoteAccess?.accessToken?.trim() || '';
+    const storedTunnelToken = stored.tunnel?.tunnelToken?.trim() || '';
     const storedPetAiKey = stored.petAi?.apiKey?.trim() || '';
 
     const primaryUsesEnvFallback = !storedPrimaryKey && !cleared.primary;
@@ -5207,6 +5267,9 @@ export class VaultStore {
       ? ''
       : storedRemoteToken || defaultRemote.accessToken;
 
+    const defaultTunnel = defaults.tunnel!;
+    const tunnelToken = cleared.tunnel ? '' : storedTunnelToken || defaultTunnel.tunnelToken;
+
     const defaultPetAi = defaults.petAi!;
     const petAiProvider = isProviderKind(stored.petAi?.provider)
       ? stored.petAi.provider
@@ -5264,6 +5327,22 @@ export class VaultStore {
             : defaultRemote.enabled,
         publicUrl: (stored.remoteAccess?.publicUrl ?? defaultRemote.publicUrl).trim(),
         accessToken: remoteAccessToken,
+      },
+      tunnel: {
+        mode: isCloudflareTunnelMode(stored.tunnel?.mode)
+          ? stored.tunnel.mode
+          : defaultTunnel.mode,
+        autoStart:
+          typeof stored.tunnel?.autoStart === 'boolean'
+            ? stored.tunnel.autoStart
+            : defaultTunnel.autoStart,
+        binaryPath: normalizeTunnelBinaryPath(
+          stored.tunnel?.binaryPath ?? defaultTunnel.binaryPath,
+        ),
+        tunnelToken,
+        customDomain: normalizeTunnelCustomDomain(
+          stored.tunnel?.customDomain ?? defaultTunnel.customDomain,
+        ),
       },
       petAi: {
         enabled:
@@ -5331,6 +5410,8 @@ export class VaultStore {
     const transcriptionMask = maskApiKey(transcriptionCfg.apiKey);
     const remoteCfg = s.remoteAccess!;
     const remoteMask = maskApiKey(remoteCfg.accessToken);
+    const tunnelCfg = s.tunnel!;
+    const tunnelMask = maskApiKey(tunnelCfg.tunnelToken);
     const petAiCfg = s.petAi!;
     const petAiMask = maskApiKey(petAiCfg.apiKey);
 
@@ -5368,6 +5449,14 @@ export class VaultStore {
         publicUrl: remoteCfg.publicUrl,
         hasAccessToken: remoteMask.hasApiKey,
         accessTokenMasked: remoteMask.apiKeyMasked,
+      },
+      tunnel: {
+        mode: tunnelCfg.mode,
+        autoStart: tunnelCfg.autoStart,
+        binaryPath: tunnelCfg.binaryPath,
+        hasTunnelToken: tunnelMask.hasApiKey,
+        tunnelTokenMasked: tunnelMask.apiKeyMasked,
+        customDomain: tunnelCfg.customDomain,
       },
       petAi: {
         enabled: petAiCfg.enabled,
@@ -5534,6 +5623,45 @@ export class VaultStore {
       accessToken: nextRemoteToken,
     };
 
+    const curTunnel = current.tunnel!;
+    const prevTunnelToken = prevStored?.tunnel?.tunnelToken?.trim() || '';
+    const incTunnel = typedPatch.tunnel;
+    let nextTunnelToken = prevTunnelToken;
+    if (incTunnel) {
+      const clearT =
+        incTunnel.clearTunnelToken === true ||
+        incTunnel.tunnelToken === CLEAR_KEY_SENTINEL ||
+        (incTunnel.tunnelToken as unknown) === null;
+      if (clearT) {
+        nextTunnelToken = '';
+        cleared.tunnel = true;
+      } else if (
+        typeof incTunnel.tunnelToken === 'string' &&
+        incTunnel.tunnelToken.trim().length > 0 &&
+        !incTunnel.tunnelToken.includes('****')
+      ) {
+        const extracted = extractCloudflareTunnelToken(incTunnel.tunnelToken);
+        if (extracted.length > 0) {
+          nextTunnelToken = extracted;
+          cleared.tunnel = false;
+        }
+      }
+    }
+    const nextTunnel: CloudflareTunnelConfig = {
+      mode: isCloudflareTunnelMode(incTunnel?.mode) ? incTunnel.mode : curTunnel.mode,
+      autoStart:
+        typeof incTunnel?.autoStart === 'boolean' ? incTunnel.autoStart : curTunnel.autoStart,
+      binaryPath:
+        typeof incTunnel?.binaryPath === 'string'
+          ? normalizeTunnelBinaryPath(incTunnel.binaryPath)
+          : curTunnel.binaryPath,
+      tunnelToken: nextTunnelToken,
+      customDomain:
+        typeof incTunnel?.customDomain === 'string'
+          ? normalizeTunnelCustomDomain(incTunnel.customDomain)
+          : curTunnel.customDomain,
+    };
+
     const curPetAi = current.petAi!;
     const prevPetAiKey = prevStored?.petAi?.apiKey?.trim() || '';
     const incPetAi = typedPatch.petAi;
@@ -5597,6 +5725,7 @@ export class VaultStore {
       },
       transcription: nextTranscription,
       remoteAccess: nextRemoteAccess,
+      tunnel: nextTunnel,
       petAi: nextPetAi,
       compactionThresholdPct:
         typeof typedPatch.compactionThresholdPct === 'number' &&

@@ -1089,6 +1089,7 @@ export interface OSStoreState {
   ) => Promise<SyncCatalogResponse | null>;
   updatePeerSyncConfig: (patch: Partial<PeerSyncConfig>) => Promise<PeerSyncConfig>;
   syncNow: () => Promise<void>;
+  pullToRefreshSync: () => Promise<'synced' | 'local' | 'error'>;
   pruneLocalPlugin: (pluginId: string) => Promise<void>;
   deletePlugin: (pluginId: string) => Promise<void>;
   refreshStorageBreakdown: () => Promise<StorageBreakdown | null>;
@@ -1678,6 +1679,64 @@ export const useOSStore = create<OSStoreState>((set, get) => ({
         },
       }));
     }
+  },
+
+  pullToRefreshSync: async () => {
+    const mode = get().runtimeMode;
+    const storedConfig = await api
+      .getPeerSyncConfig()
+      .catch(() => get().peerSyncConfig);
+
+    const quietRefreshWorkspace = async (): Promise<boolean> => {
+      try {
+        const [plugins, plans, stickies] = await Promise.all([
+          api.fetchPlugins(),
+          api.fetchPlans(),
+          api.fetchStickies(),
+        ]);
+        set((s) => {
+          let nextCardId = s.activeCardId;
+          if (s.activePluginId) {
+            const plugin = plugins.find((p) => p.id === s.activePluginId);
+            if (
+              plugin &&
+              (!nextCardId || !plugin.cards.some((c) => c.id === nextCardId))
+            ) {
+              nextCardId = plugin.cards[0]?.id ?? null;
+            }
+          }
+          return {
+            plugins,
+            plans,
+            stickies: sortStickies(stickies),
+            activeCardId: nextCardId,
+          };
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const hasRemoteSync =
+      mode === 'server' ||
+      (mode === 'standalone' && storedConfig.serverUrl.trim().length > 0);
+
+    if (hasRemoteSync) {
+      await get().syncNow();
+      const afterStatus = get().syncState.status;
+      if (afterStatus === 'error' || afterStatus === 'offline') {
+        return 'error';
+      }
+      if (mode === 'server') {
+        const ok = await quietRefreshWorkspace();
+        if (!ok) return 'error';
+      }
+      return 'synced';
+    }
+
+    const ok = await quietRefreshWorkspace();
+    return ok ? 'local' : 'error';
   },
 
   pruneLocalPlugin: async (pluginId) => {

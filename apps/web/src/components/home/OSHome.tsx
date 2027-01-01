@@ -36,6 +36,7 @@ import { getMascotQuote, resolveActiveMascot } from '../../lib/mascots';
 import { useIsDesktopViewport, useIsShortViewport } from '../../lib/viewport';
 import {
   BACK_PRIORITY,
+  PullToRefresh,
   SwipeTabPager,
   useBackHandler,
   useMobileKeyboardOpen,
@@ -454,6 +455,7 @@ export function OSHome() {
   const setXrayOpen = useOSStore((s) => s.setXrayOpen);
   const mobileTab = useOSStore((s) => s.mobileHomeTab);
   const setMobileTab = useOSStore((s) => s.setMobileHomeTab);
+  const pullToRefreshSync = useOSStore((s) => s.pullToRefreshSync);
 
   const isDesktopViewport = useIsDesktopViewport(1024);
   const isShortViewport = useIsShortViewport(720);
@@ -638,9 +640,13 @@ export function OSHome() {
               }
               if (tab === 'libraries') {
                 return (
-                  <div
-                    ref={mobileScrollRef}
-                    className="flex-1 min-h-0 overflow-y-auto ink-scroll flex flex-col gap-2.5 pb-1 min-w-0"
+                  <PullToRefresh
+                    testId="ptr-home-libraries"
+                    enabled={!isDesktopViewport}
+                    onRefresh={pullToRefreshSync}
+                    scrollMode="self"
+                    scrollRef={mobileScrollRef}
+                    scrollClassName="flex-1 min-h-0 overflow-y-auto ink-scroll flex flex-col gap-2.5 pb-1 min-w-0"
                   >
                   <div className="ink-box p-3 space-y-3 min-w-0 grow shrink-0 flex flex-col">
                     <div className="flex items-center justify-between gap-2 min-w-0">
@@ -789,12 +795,18 @@ export function OSHome() {
                     </button>
                   </div>
                 </div>
-                  </div>
+                  </PullToRefresh>
                 );
               }
               if (tab === 'plans') {
                 return (
-                  <div className="flex-1 min-h-0 overflow-y-auto ink-scroll flex flex-col gap-2.5 pb-1 min-w-0">
+                  <PullToRefresh
+                    testId="ptr-home-plans"
+                    enabled={!isDesktopViewport}
+                    onRefresh={pullToRefreshSync}
+                    scrollMode="self"
+                    scrollClassName="flex-1 min-h-0 overflow-y-auto ink-scroll flex flex-col gap-2.5 pb-1 min-w-0"
+                  >
               <div className="ink-box p-3 space-y-3 min-w-0 grow shrink-0 flex flex-col">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
@@ -935,7 +947,7 @@ export function OSHome() {
                   )}
                 </div>
               </div>
-                  </div>
+                  </PullToRefresh>
                 );
               }
               return (

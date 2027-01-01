@@ -2,14 +2,17 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
+  AlertTriangle,
   Award,
   Brain,
   Check,
   Code2,
   Copy,
   Database,
+  Download,
   Eye,
   EyeOff,
+  FolderOpen,
   Gauge,
   Globe,
   HardDrive,
@@ -21,15 +24,19 @@ import {
   Monitor,
   Network,
   Palette,
+  Play,
   Plug,
   Plus,
   QrCode,
+  Radio,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Square,
   Tablet,
+  Terminal,
   Trash2,
   Unlink,
   Unlock,
@@ -40,7 +47,9 @@ import {
   Zap,
 } from 'lucide-react';
 import type {
+  CloudflareTunnelMode,
   DesktopCloseBehavior,
+  DesktopTunnelStatus,
   DiagnosticsBundle,
   McpServerStatus,
   ModelCapabilityInfo,
@@ -52,7 +61,14 @@ import type {
 } from '@learning-os/shared';
 import webPkg from '../../../package.json';
 import * as api from '../../lib/api';
-import { isDesktopApp } from '../../lib/desktop';
+import {
+  getDesktopTunnelStatus,
+  isDesktopApp,
+  pickDesktopTunnelBinary,
+  startDesktopTunnel,
+  stopDesktopTunnel,
+  subscribeDesktopTunnelStatus,
+} from '../../lib/desktop';
 import { processCustomMascotFile, resolveActiveMascot } from '../../lib/mascots';
 import { STUDY_STAMP_DEFS } from '../../lib/studyStamps';
 import { useOsI18n, type OsMessageKey } from '../../lib/i18n';
@@ -472,6 +488,48 @@ interface PetAiDraft {
   autoReact: boolean;
 }
 
+interface TunnelDraft {
+  mode: CloudflareTunnelMode;
+  autoStart: boolean;
+  binaryPath: string;
+  tunnelToken: string;
+  customDomain: string;
+}
+
+function extractCleanCloudflareToken(raw: string): { token: string; extracted: boolean } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { token: '', extracted: false };
+  const tokenFlagMatch = trimmed.match(/--token(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/i);
+  if (tokenFlagMatch) {
+    const tok = (tokenFlagMatch[1] ?? tokenFlagMatch[2] ?? tokenFlagMatch[3] ?? '').trim();
+    if (tok) return { token: tok, extracted: true };
+  }
+  const installMatch = trimmed.match(/service\s+install\s+(?:"([^"]+)"|'([^']+)'|(\S+))/i);
+  if (installMatch) {
+    const tok = (installMatch[1] ?? installMatch[2] ?? installMatch[3] ?? '').trim();
+    if (tok) return { token: tok, extracted: true };
+  }
+  return { token: trimmed, extracted: false };
+}
+
+function normalizeTunnelDomainUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
+function createTunnelDraft(settings: SettingsSnapshot): TunnelDraft {
+  const tunnel = settings?.tunnel;
+  return {
+    mode: tunnel?.mode === 'quick' ? 'quick' : 'named',
+    autoStart: Boolean(tunnel?.autoStart),
+    binaryPath: tunnel?.binaryPath ?? '',
+    tunnelToken: '',
+    customDomain: tunnel?.customDomain ?? '',
+  };
+}
+
 interface DiscoveredModelsState {
   models: string[];
   modelDetails: ModelCapabilityInfo[];
@@ -774,6 +832,12 @@ function SettingsModalInner() {
     createRemoteAccessDraft(settings),
   );
   const [petAi, setPetAi] = useState<PetAiDraft>(() => createPetAiDraft(settings));
+  const [tunnelDraft, setTunnelDraft] = useState<TunnelDraft>(() => createTunnelDraft(settings));
+  const [tunnelStatus, setTunnelStatus] = useState<DesktopTunnelStatus | null>(null);
+  const [tunnelBusy, setTunnelBusy] = useState<'starting' | 'stopping' | 'saving' | null>(null);
+  const [tunnelNotice, setTunnelNotice] = useState<string | null>(null);
+  const [tunnelError, setTunnelError] = useState<string | null>(null);
+  const tunnelImportInputRef = useRef<HTMLInputElement | null>(null);
   const [compactionPct, setCompactionPct] = useState(() => settings?.compactionThresholdPct ?? 75);
   const [maxTokens, setMaxTokens] = useState(() => settings?.maxContextTokens ?? 128_000);
   const [budgetMode, setBudgetMode] = useState<ContextBudgetMode>(
@@ -881,6 +945,7 @@ function SettingsModalInner() {
       setTranscription(createTranscriptionDraft(settings));
       setRemoteAccess(createRemoteAccessDraft(settings));
       setPetAi(createPetAiDraft(settings));
+      setTunnelDraft(createTunnelDraft(settings));
       setCompactionPct(settings.compactionThresholdPct);
       setMaxTokens(settings.maxContextTokens);
       setBudgetMode(settings.contextBudgetMode ?? 'agile');
@@ -1069,6 +1134,25 @@ function SettingsModalInner() {
     if (settingsTab !== 'tools') return;
     void loadLearnerMemory();
   }, [settingsTab, learnerMemoryRevision, loadLearnerMemory]);
+
+  useEffect(() => {
+    if (!desktopApp || settingsTab !== 'mobile') return;
+    let cancelled = false;
+    void getDesktopTunnelStatus().then((st) => {
+      if (!cancelled && st) {
+        setTunnelStatus(st);
+      }
+    });
+    const unsubscribe = subscribeDesktopTunnelStatus((st) => {
+      if (!cancelled) {
+        setTunnelStatus(st);
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [desktopApp, settingsTab]);
 
   useEffect(() => {
     if (settingsTab === 'mobile') {
@@ -1750,7 +1834,241 @@ function SettingsModalInner() {
 
   const activePort = networkInfo?.port ?? 3456;
 
-  // Classify Server QR targets: Public URL, Wi-Fi LAN, and Tailscale Mesh
+  const liveTunnelUrl =
+    desktopApp && tunnelStatus?.state === 'running' && tunnelStatus.publicUrl
+      ? tunnelStatus.publicUrl
+      : null;
+
+  const handleSaveTunnelConfig = async (
+    e?: React.FormEvent,
+    overrides?: Partial<TunnelDraft> & { clearTunnelToken?: boolean; silentNotice?: boolean },
+  ): Promise<boolean> => {
+    e?.preventDefault();
+    setTunnelBusy('saving');
+    setTunnelError(null);
+    if (!overrides?.silentNotice) {
+      setTunnelNotice(null);
+    }
+    try {
+      const merged: TunnelDraft = {
+        ...tunnelDraft,
+        ...(overrides ?? {}),
+      };
+      const normalizedDomain = normalizeTunnelDomainUrl(merged.customDomain);
+      const { token: cleanToken } = extractCleanCloudflareToken(merged.tunnelToken);
+
+      const tunnelPayload: Record<string, unknown> = {
+        mode: merged.mode,
+        autoStart: Boolean(merged.autoStart),
+        binaryPath: merged.binaryPath.trim(),
+        customDomain: normalizedDomain,
+      };
+      if (overrides?.clearTunnelToken) {
+        tunnelPayload.clearTunnelToken = true;
+      } else if (cleanToken) {
+        tunnelPayload.tunnelToken = cleanToken;
+      }
+
+      const patch: Record<string, unknown> = { tunnel: tunnelPayload };
+      let syncedRemoteDomain = false;
+      if (merged.mode === 'named' && normalizedDomain) {
+        const currentRemoteUrl = (
+          remoteAccess.publicUrl ||
+          settings?.remoteAccess?.publicUrl ||
+          ''
+        )
+          .trim()
+          .replace(/\/+$/, '');
+        const prevTunnelDomain = (settings?.tunnel?.customDomain || '').trim().replace(/\/+$/, '');
+        if (!currentRemoteUrl || currentRemoteUrl === prevTunnelDomain) {
+          patch.remoteAccess = { publicUrl: normalizedDomain };
+          syncedRemoteDomain = true;
+        }
+      }
+
+      await saveSettings(patch);
+      setTunnelDraft({
+        ...merged,
+        customDomain: normalizedDomain,
+        tunnelToken: '',
+      });
+      if (syncedRemoteDomain) {
+        setRemoteAccess((prev) => ({ ...prev, publicUrl: normalizedDomain }));
+      }
+      if (!overrides?.silentNotice) {
+        setTunnelNotice(
+          overrides?.clearTunnelToken
+            ? t('settings.tunnel.tokenClearedNotice')
+            : syncedRemoteDomain
+              ? t('settings.tunnel.savedAndSyncedDomainNotice')
+              : t('settings.tunnel.savedNotice'),
+        );
+      }
+      void loadNetwork();
+      const refreshedStatus = await getDesktopTunnelStatus();
+      if (refreshedStatus) {
+        setTunnelStatus(refreshedStatus);
+      }
+      return true;
+    } catch (err) {
+      setTunnelError(
+        t('settings.tunnel.errActionFailed', {
+          msg: err instanceof Error ? err.message : String(err),
+        }),
+      );
+      return false;
+    } finally {
+      setTunnelBusy(null);
+    }
+  };
+
+  const handleToggleTunnel = async () => {
+    const isActive = tunnelStatus?.state === 'running' || tunnelStatus?.state === 'starting';
+    setTunnelError(null);
+    setTunnelNotice(null);
+
+    if (isActive) {
+      setTunnelBusy('stopping');
+      try {
+        const st = await stopDesktopTunnel();
+        if (st) setTunnelStatus(st);
+      } catch (err) {
+        setTunnelError(
+          t('settings.tunnel.errActionFailed', {
+            msg: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      } finally {
+        setTunnelBusy(null);
+      }
+      return;
+    }
+
+    const { token: cleanToken } = extractCleanCloudflareToken(tunnelDraft.tunnelToken);
+    const normalizedDomain = normalizeTunnelDomainUrl(tunnelDraft.customDomain);
+    if (tunnelDraft.mode === 'named' && !cleanToken && !settings?.tunnel?.hasTunnelToken) {
+      setTunnelError(t('settings.tunnel.errTokenRequired'));
+      return;
+    }
+
+    const saved = await handleSaveTunnelConfig(undefined, { silentNotice: true });
+    if (!saved) return;
+
+    setTunnelBusy('starting');
+    try {
+      const st = await startDesktopTunnel({
+        mode: tunnelDraft.mode,
+        binaryPath: tunnelDraft.binaryPath.trim() || undefined,
+        customDomain: normalizedDomain || undefined,
+        tunnelToken: cleanToken || undefined,
+      });
+      if (st) {
+        setTunnelStatus(st);
+        if (st.publicUrl) {
+          setSelectedQrUrl(st.publicUrl);
+        }
+        if (st.state === 'error' && st.lastError) {
+          setTunnelError(st.lastError);
+        }
+      }
+    } catch (err) {
+      setTunnelError(
+        t('settings.tunnel.errActionFailed', {
+          msg: err instanceof Error ? err.message : String(err),
+        }),
+      );
+    } finally {
+      setTunnelBusy(null);
+    }
+  };
+
+  const handlePickTunnelBinary = async () => {
+    const picked = await pickDesktopTunnelBinary();
+    if (!picked) return;
+    setTunnelDraft((prev) => ({ ...prev, binaryPath: picked }));
+    setTunnelError(null);
+  };
+
+  const handleTunnelTokenChange = (rawValue: string) => {
+    const parsed = extractCleanCloudflareToken(rawValue);
+    if (parsed.extracted) {
+      setTunnelDraft((prev) => ({ ...prev, tunnelToken: parsed.token }));
+      setTunnelNotice(t('settings.tunnel.tokenParsedNotice'));
+      setTunnelError(null);
+    } else {
+      setTunnelDraft((prev) => ({ ...prev, tunnelToken: rawValue }));
+    }
+  };
+
+  const handleExportTunnelConfig = () => {
+    const payload: Record<string, unknown> = {
+      mode: tunnelDraft.mode,
+    };
+    const domain = normalizeTunnelDomainUrl(tunnelDraft.customDomain);
+    if (domain) payload.customDomain = domain;
+    const binPath = tunnelDraft.binaryPath.trim();
+    if (binPath) payload.binaryPath = binPath;
+    if (tunnelDraft.autoStart) payload.autoStart = true;
+    const { token: cleanToken } = extractCleanCloudflareToken(tunnelDraft.tunnelToken);
+    if (cleanToken) payload.tunnelToken = cleanToken;
+
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'markloop-tunnel-config.json';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setTunnelError(null);
+    setTunnelNotice(t('settings.tunnel.exportSuccess'));
+  };
+
+  const handleImportTunnelConfig = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setTunnelError(null);
+    setTunnelNotice(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        setTunnelError(t('settings.tunnel.importInvalid'));
+        return;
+      }
+      const obj = parsed as Record<string, unknown>;
+      const nextOverrides: Partial<TunnelDraft> = {};
+      if (obj.mode === 'named' || obj.mode === 'quick') {
+        nextOverrides.mode = obj.mode;
+      }
+      if (typeof obj.customDomain === 'string') {
+        nextOverrides.customDomain = obj.customDomain;
+      }
+      if (typeof obj.binaryPath === 'string') {
+        nextOverrides.binaryPath = obj.binaryPath;
+      }
+      if (typeof obj.autoStart === 'boolean') {
+        nextOverrides.autoStart = obj.autoStart;
+      }
+      if (typeof obj.tunnelToken === 'string' && obj.tunnelToken.trim()) {
+        nextOverrides.tunnelToken = extractCleanCloudflareToken(obj.tunnelToken).token;
+      }
+
+      const ok = await handleSaveTunnelConfig(undefined, {
+        ...nextOverrides,
+        silentNotice: true,
+      });
+      if (ok) {
+        setTunnelNotice(t('settings.tunnel.importSuccess'));
+      }
+    } catch {
+      setTunnelError(t('settings.tunnel.importInvalid'));
+    }
+  };
+
+  // Classify Server QR targets: Live Tunnel URL, Public URL, Wi-Fi LAN, and Tailscale Mesh
   const tailscaleUrls = useMemo(
     () => networkInfo?.tailscaleUrls ?? [],
     [networkInfo?.tailscaleUrls],
@@ -1759,17 +2077,22 @@ function SettingsModalInner() {
     () => networkInfo?.lanUrls ?? [],
     [networkInfo?.lanUrls],
   );
-  const defaultQrUrl = useMemo(
+  const serverDefaultQrUrl = useMemo(
     () => networkInfo?.publicUrl || lanUrls[0] || tailscaleUrls[0] || null,
     [networkInfo?.publicUrl, lanUrls, tailscaleUrls],
   );
+  const defaultQrUrl = useMemo(
+    () => liveTunnelUrl || serverDefaultQrUrl,
+    [liveTunnelUrl, serverDefaultQrUrl],
+  );
   const allQrCandidates = useMemo(() => {
     const set = new Set<string>();
+    if (liveTunnelUrl) set.add(liveTunnelUrl);
     if (networkInfo?.publicUrl) set.add(networkInfo.publicUrl);
     for (const u of lanUrls) set.add(u);
     for (const u of tailscaleUrls) set.add(u);
     return set;
-  }, [networkInfo?.publicUrl, lanUrls, tailscaleUrls]);
+  }, [liveTunnelUrl, networkInfo?.publicUrl, lanUrls, tailscaleUrls]);
 
   const activeQrUrl =
     selectedQrUrl && allQrCandidates.has(selectedQrUrl)
@@ -1777,6 +2100,9 @@ function SettingsModalInner() {
       : defaultQrUrl;
 
   const activeQrKind: 'public' | 'tailscale' | 'lan' = useMemo(() => {
+    if (activeQrUrl && liveTunnelUrl && activeQrUrl === liveTunnelUrl) {
+      return 'public';
+    }
     if (activeQrUrl && networkInfo?.publicUrl && activeQrUrl === networkInfo.publicUrl) {
       return 'public';
     }
@@ -1784,15 +2110,15 @@ function SettingsModalInner() {
       return 'tailscale';
     }
     return 'lan';
-  }, [activeQrUrl, networkInfo?.publicUrl, tailscaleUrls]);
+  }, [activeQrUrl, liveTunnelUrl, networkInfo?.publicUrl, tailscaleUrls]);
 
   const activeQrSvg = useMemo(() => {
     if (!activeQrUrl) return null;
-    if (activeQrUrl === defaultQrUrl && networkInfo?.qrSvg) {
+    if (activeQrUrl === serverDefaultQrUrl && networkInfo?.qrSvg) {
       return networkInfo.qrSvg;
     }
     return generateLocalQrSvg(activeQrUrl);
-  }, [activeQrUrl, defaultQrUrl, networkInfo?.qrSvg]);
+  }, [activeQrUrl, serverDefaultQrUrl, networkInfo?.qrSvg]);
 
   const resolvedAppVersion =
     diagBundle?.appVersion && diagBundle.appVersion !== 'standalone'
@@ -3686,6 +4012,68 @@ function SettingsModalInner() {
                               </p>
                             )}
 
+                            {/* 0. Live Desktop Tunnel URL (when active & distinct from saved publicUrl) */}
+                            {liveTunnelUrl && liveTunnelUrl !== networkInfo?.publicUrl && (
+                              <div>
+                                <p className="text-xs font-black mb-1 flex items-center gap-1">
+                                  <Radio className="w-3.5 h-3.5 shrink-0" />
+                                  <span>{t('settings.tunnel.qrLiveLabel')}</span>
+                                </p>
+                                <div
+                                  className={`flex items-center justify-between gap-1.5 rounded-lg border-[1.5px] border-[var(--ink)] px-2 py-1.5 ${
+                                    activeQrUrl === liveTunnelUrl
+                                      ? 'fill-sky'
+                                      : 'bg-[var(--bg-surface)]'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedQrUrl(liveTunnelUrl)}
+                                    className="text-left min-w-0 flex-1"
+                                  >
+                                    <code className="block text-xs font-black truncate">
+                                      {liveTunnelUrl}
+                                    </code>
+                                  </button>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedQrUrl(liveTunnelUrl)}
+                                      className={`ink-btn px-1.5 py-0.5 text-[10.5px] ${
+                                        activeQrUrl === liveTunnelUrl
+                                          ? 'fill-cream'
+                                          : 'bg-[var(--bg-surface)]'
+                                      }`}
+                                    >
+                                      <QrCode className="w-3 h-3" />
+                                      <span>
+                                        {activeQrUrl === liveTunnelUrl
+                                          ? t('settings.mobile.qrActiveBtn')
+                                          : t('settings.mobile.qrShowBtn')}
+                                      </span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleCopy(liveTunnelUrl)}
+                                      className="ink-btn fill-mint px-2 py-0.5 text-[10.5px]"
+                                    >
+                                      {copiedText === liveTunnelUrl ? (
+                                        <>
+                                          <Check className="w-3 h-3" />
+                                          <span>{t('common.copied')}</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Copy className="w-3 h-3" />
+                                          <span>{t('common.copy')}</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+
                             {/* 1. Public URL */}
                             {networkInfo?.publicUrl && (
                               <div>
@@ -3908,6 +4296,416 @@ function SettingsModalInner() {
                           </div>
                         </div>
                       </div>
+
+                      {/* One-Click Cloudflare Tunnel Card (Desktop Electron only) */}
+                      {desktopApp && (
+                        <form
+                          data-testid="desktop-tunnel-card"
+                          onSubmit={(e) => void handleSaveTunnelConfig(e)}
+                          className="rounded-xl border-2 border-[var(--ink)] fill-paper p-3 space-y-2.5 min-w-0"
+                        >
+                          <input
+                            ref={tunnelImportInputRef}
+                            type="file"
+                            accept="application/json,.json"
+                            onChange={(e) => void handleImportTunnelConfig(e)}
+                            className="hidden"
+                          />
+
+                          {/* Header: Title + Status Pill + 1-Click Start/Stop */}
+                          <div className="flex flex-wrap items-start justify-between gap-2 min-w-0">
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <h4 className="text-sm font-black tracking-tight flex items-center gap-1.5">
+                                  <Radio className="w-4 h-4 shrink-0" />
+                                  <span>{t('settings.tunnel.title')}</span>
+                                </h4>
+                                <span
+                                  data-testid="tunnel-status-pill"
+                                  className={`rounded-md border-[1.5px] border-[var(--ink)] px-2 py-0.5 text-[10.5px] font-black ${
+                                    tunnelStatus?.state === 'running'
+                                      ? 'fill-mint'
+                                      : tunnelStatus?.state === 'starting'
+                                        ? 'fill-cream'
+                                        : tunnelStatus?.state === 'error'
+                                          ? 'fill-coral'
+                                          : 'bg-[var(--bg-muted)]'
+                                  }`}
+                                >
+                                  {tunnelStatus?.state === 'running'
+                                    ? t('settings.tunnel.statusRunning')
+                                    : tunnelStatus?.state === 'starting'
+                                      ? t('settings.tunnel.statusStarting')
+                                      : tunnelStatus?.state === 'error'
+                                        ? t('settings.tunnel.statusError')
+                                        : t('settings.tunnel.statusStopped')}
+                                </span>
+                              </div>
+                              <p className="text-[11px] font-bold text-[var(--ink-soft)] leading-snug break-words">
+                                {t('settings.tunnel.desc')}
+                              </p>
+                            </div>
+
+                            <button
+                              type="button"
+                              data-testid="tunnel-toggle-btn"
+                              disabled={tunnelBusy !== null}
+                              onClick={() => void handleToggleTunnel()}
+                              className={`ink-btn px-3 py-1.5 text-xs shrink-0 ${
+                                tunnelStatus?.state === 'running' ||
+                                tunnelStatus?.state === 'starting'
+                                  ? 'fill-coral'
+                                  : 'fill-mint'
+                              }`}
+                            >
+                              {tunnelBusy === 'starting' || tunnelBusy === 'stopping' ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : tunnelStatus?.state === 'running' ||
+                                tunnelStatus?.state === 'starting' ? (
+                                <Square className="w-3.5 h-3.5" />
+                              ) : (
+                                <Play className="w-3.5 h-3.5" />
+                              )}
+                              <span>
+                                {tunnelBusy === 'starting'
+                                  ? t('settings.tunnel.startingBtn')
+                                  : tunnelBusy === 'stopping'
+                                    ? t('settings.tunnel.stoppingBtn')
+                                    : tunnelStatus?.state === 'running' ||
+                                        tunnelStatus?.state === 'starting'
+                                      ? t('settings.tunnel.stopBtn')
+                                      : t('settings.tunnel.startBtn')}
+                              </span>
+                            </button>
+                          </div>
+
+                          {/* Gentle Security Warning if Tunnel Active without Remote Access Password */}
+                          {(tunnelStatus?.state === 'running' ||
+                            tunnelStatus?.state === 'starting') &&
+                            !remoteAccess.enabled && (
+                              <div
+                                data-testid="tunnel-no-password-warn"
+                                className="rounded-lg border-[1.5px] border-[var(--ink)] fill-coral px-2.5 py-1.5 flex items-start gap-2 text-[11px] font-black leading-snug"
+                              >
+                                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                <span className="break-words">
+                                  {t('settings.tunnel.noPasswordWarn')}
+                                </span>
+                              </div>
+                            )}
+
+                          {/* Live Tunnel URL Banner */}
+                          {liveTunnelUrl && (
+                            <div
+                              data-testid="tunnel-live-url"
+                              className="rounded-lg border-[1.5px] border-[var(--ink)] fill-mint px-2.5 py-2 space-y-1 min-w-0"
+                            >
+                              <p className="text-[10.5px] font-black">
+                                {t('settings.tunnel.liveUrlLabel')}
+                              </p>
+                              <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                                <code className="text-xs font-black truncate min-w-0 flex-1 select-all">
+                                  {liveTunnelUrl}
+                                </code>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedQrUrl(liveTunnelUrl)}
+                                    className="ink-btn fill-cream px-2 py-0.5 text-[10.5px]"
+                                  >
+                                    <QrCode className="w-3 h-3" />
+                                    <span>
+                                      {activeQrUrl === liveTunnelUrl
+                                        ? t('settings.mobile.qrActiveBtn')
+                                        : t('settings.mobile.qrShowBtn')}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleCopy(liveTunnelUrl)}
+                                    className="ink-btn bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px]"
+                                  >
+                                    {copiedText === liveTunnelUrl ? (
+                                      <>
+                                        <Check className="w-3 h-3" />
+                                        <span>{t('common.copied')}</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="w-3 h-3" />
+                                        <span>{t('common.copy')}</span>
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Mode Toggle Pills */}
+                          <div className="space-y-1.5 min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                data-testid="tunnel-mode-named"
+                                onClick={() =>
+                                  setTunnelDraft((prev) => ({ ...prev, mode: 'named' }))
+                                }
+                                className={`rounded-md border-[1.5px] border-[var(--ink)] px-2.5 py-1 text-[11px] font-black transition-colors ${
+                                  tunnelDraft.mode === 'named'
+                                    ? 'fill-cream shadow-[2px_2px_0_var(--shadow-ink)]'
+                                    : 'bg-[var(--bg-muted)] hover:bg-[var(--fill-cream)]'
+                                }`}
+                              >
+                                {t('settings.tunnel.modeNamed')}
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="tunnel-mode-quick"
+                                onClick={() =>
+                                  setTunnelDraft((prev) => ({ ...prev, mode: 'quick' }))
+                                }
+                                className={`rounded-md border-[1.5px] border-[var(--ink)] px-2.5 py-1 text-[11px] font-black transition-colors ${
+                                  tunnelDraft.mode === 'quick'
+                                    ? 'fill-sky shadow-[2px_2px_0_var(--shadow-ink)]'
+                                    : 'bg-[var(--bg-muted)] hover:bg-[var(--fill-sky)]'
+                                }`}
+                              >
+                                {t('settings.tunnel.modeQuick')}
+                              </button>
+                            </div>
+                            <p className="text-[11px] font-bold text-[var(--ink-soft)] leading-snug break-words">
+                              {tunnelDraft.mode === 'named'
+                                ? t('settings.tunnel.modeNamedHint')
+                                : t('settings.tunnel.modeQuickHint')}
+                            </p>
+                          </div>
+
+                          {/* Named Tunnel Inputs */}
+                          {tunnelDraft.mode === 'named' && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
+                              <div className="min-w-0">
+                                <label className="block text-[11px] font-black mb-1">
+                                  {t('settings.tunnel.domainLabel')}
+                                </label>
+                                <input
+                                  type="text"
+                                  data-testid="tunnel-domain-input"
+                                  value={tunnelDraft.customDomain}
+                                  onChange={(e) =>
+                                    setTunnelDraft((prev) => ({
+                                      ...prev,
+                                      customDomain: e.target.value,
+                                    }))
+                                  }
+                                  placeholder={t('settings.tunnel.domainPlaceholder')}
+                                  className="ink-input w-full min-w-0 px-2.5 py-1.5 text-xs"
+                                />
+                              </div>
+
+                              <div className="min-w-0">
+                                <div className="flex items-center justify-between gap-1 mb-1">
+                                  <label className="block text-[11px] font-black truncate">
+                                    {t('settings.tunnel.tokenLabel')}
+                                  </label>
+                                  {settings?.tunnel?.hasTunnelToken && (
+                                    <button
+                                      type="button"
+                                      data-testid="tunnel-clear-token-btn"
+                                      disabled={tunnelBusy !== null}
+                                      onClick={() =>
+                                        void handleSaveTunnelConfig(undefined, {
+                                          tunnelToken: '',
+                                          clearTunnelToken: true,
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-0.5 rounded border border-[var(--ink)] bg-[var(--bg-muted)] hover:bg-[var(--fill-coral)] px-1.5 py-0 text-[10px] font-black shrink-0"
+                                    >
+                                      <Trash2 className="w-2.5 h-2.5" />
+                                      <span>{t('settings.tunnel.clearTokenBtn')}</span>
+                                    </button>
+                                  )}
+                                </div>
+                                <input
+                                  type="password"
+                                  data-testid="tunnel-token-input"
+                                  value={tunnelDraft.tunnelToken}
+                                  onChange={(e) => handleTunnelTokenChange(e.target.value)}
+                                  placeholder={
+                                    settings?.tunnel?.hasTunnelToken
+                                      ? t('settings.tunnel.tokenSavedPlaceholder', {
+                                          masked: settings.tunnel.tunnelTokenMasked || '••••',
+                                        })
+                                      : t('settings.tunnel.tokenPlaceholder')
+                                  }
+                                  className="ink-input w-full min-w-0 px-2.5 py-1.5 text-xs"
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Binary Detection + Custom Path + Auto-Start */}
+                          <div className="rounded-lg border-[1.5px] border-dashed border-[var(--ink-muted)] bg-[var(--bg-muted)]/60 p-2.5 space-y-2 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2 min-w-0">
+                              <span
+                                data-testid="tunnel-binary-badge"
+                                className={`inline-flex items-center gap-1 rounded-md border-[1.5px] border-[var(--ink)] px-2 py-0.5 text-[10.5px] font-black shrink-0 ${
+                                  tunnelStatus?.binaryFound ? 'fill-mint' : 'fill-cream'
+                                }`}
+                              >
+                                {tunnelStatus?.binaryFound ? (
+                                  <Check className="w-3 h-3" />
+                                ) : (
+                                  <AlertTriangle className="w-3 h-3" />
+                                )}
+                                <span>
+                                  {tunnelStatus?.binaryFound
+                                    ? t('settings.tunnel.binaryDetected')
+                                    : t('settings.tunnel.binaryMissing')}
+                                </span>
+                              </span>
+                              {tunnelStatus?.binaryFound && tunnelStatus.binaryPath ? (
+                                <code className="text-[10.5px] font-bold text-[var(--ink-soft)] truncate min-w-0 flex-1">
+                                  {tunnelStatus.binaryPath}
+                                </code>
+                              ) : (
+                                <span className="text-[10.5px] font-bold text-[var(--ink-soft)] leading-snug break-words flex-1 min-w-0">
+                                  {t('settings.tunnel.binaryMissingHint')}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="space-y-1 min-w-0">
+                              <label className="block text-[10.5px] font-black">
+                                {t('settings.tunnel.binaryPathLabel')}
+                              </label>
+                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                <input
+                                  type="text"
+                                  value={tunnelDraft.binaryPath}
+                                  onChange={(e) =>
+                                    setTunnelDraft((prev) => ({
+                                      ...prev,
+                                      binaryPath: e.target.value,
+                                    }))
+                                  }
+                                  placeholder={t('settings.tunnel.binaryPathPlaceholder')}
+                                  className="ink-input flex-1 min-w-[160px] px-2.5 py-1 text-xs"
+                                />
+                                <button
+                                  type="button"
+                                  data-testid="tunnel-pick-binary-btn"
+                                  onClick={() => void handlePickTunnelBinary()}
+                                  className="ink-btn bg-[var(--bg-surface)] px-2.5 py-1 text-xs shrink-0"
+                                >
+                                  <FolderOpen className="w-3.5 h-3.5" />
+                                  <span>{t('settings.tunnel.pickBinaryBtn')}</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            <label className="flex items-center gap-2 cursor-pointer select-none pt-0.5">
+                              <input
+                                type="checkbox"
+                                data-testid="tunnel-autostart-checkbox"
+                                checked={tunnelDraft.autoStart}
+                                onChange={(e) =>
+                                  setTunnelDraft((prev) => ({
+                                    ...prev,
+                                    autoStart: e.target.checked,
+                                  }))
+                                }
+                                className="h-3.5 w-3.5 accent-[#1E1D1B] shrink-0"
+                              />
+                              <span className="text-[11px] font-black text-[var(--ink)]">
+                                {t('settings.tunnel.autoStartLabel')}
+                              </span>
+                            </label>
+                          </div>
+
+                          {/* Error Banner */}
+                          {(tunnelError ||
+                            (tunnelStatus?.state === 'error' && tunnelStatus.lastError)) && (
+                            <div
+                              data-testid="tunnel-error-banner"
+                              className="rounded-lg border-[1.5px] border-[var(--ink)] fill-coral px-2.5 py-1.5 text-[11px] font-black break-words"
+                            >
+                              {tunnelError || tunnelStatus?.lastError}
+                            </div>
+                          )}
+
+                          {/* Collapsible Live Logs */}
+                          <details
+                            data-testid="tunnel-logs-details"
+                            className="rounded-lg border-[1.5px] border-[var(--ink)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+                          >
+                            <summary className="cursor-pointer text-[11px] font-black text-[var(--ink)] inline-flex items-center gap-1.5">
+                              <Terminal className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                {t('settings.tunnel.logsSummary', {
+                                  count: tunnelStatus?.recentLogs?.length ?? 0,
+                                })}
+                              </span>
+                            </summary>
+                            {tunnelStatus?.recentLogs && tunnelStatus.recentLogs.length > 0 ? (
+                              <pre className="mt-1.5 max-h-36 overflow-y-auto ink-scroll rounded-md border border-[var(--ink-muted)] bg-[var(--bg-muted)] p-2 font-mono text-[10px] leading-relaxed whitespace-pre-wrap break-all text-[var(--ink-soft)]">
+                                {tunnelStatus.recentLogs.join('\n')}
+                              </pre>
+                            ) : (
+                              <p className="mt-1.5 text-[10.5px] font-bold text-[var(--ink-muted)]">
+                                {t('settings.tunnel.logsEmpty')}
+                              </p>
+                            )}
+                          </details>
+
+                          {/* Footer: Local JSON Import/Export + Save Button */}
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                data-testid="tunnel-import-btn"
+                                disabled={tunnelBusy !== null}
+                                onClick={() => tunnelImportInputRef.current?.click()}
+                                className="ink-btn bg-[var(--bg-surface)] px-2.5 py-1 text-[11px]"
+                              >
+                                <Upload className="w-3 h-3" />
+                                <span>{t('settings.tunnel.importBtn')}</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="tunnel-export-btn"
+                                title={t('settings.tunnel.exportTooltip')}
+                                onClick={handleExportTunnelConfig}
+                                className="ink-btn bg-[var(--bg-surface)] px-2.5 py-1 text-[11px]"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>{t('settings.tunnel.exportBtn')}</span>
+                              </button>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              {tunnelNotice && (
+                                <span className="text-[11px] font-black text-[var(--em-green)]">
+                                  {tunnelNotice}
+                                </span>
+                              )}
+                              <button
+                                type="submit"
+                                data-testid="tunnel-save-btn"
+                                disabled={tunnelBusy !== null}
+                                className="ink-btn fill-cream px-3 py-1.5 text-xs"
+                              >
+                                {tunnelBusy === 'saving' ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Check className="w-3.5 h-3.5" />
+                                )}
+                                <span>{t('settings.tunnel.saveBtn')}</span>
+                              </button>
+                            </div>
+                          </div>
+                        </form>
+                      )}
 
                       {/* Remote Access Password & Address Panel */}
                       <form

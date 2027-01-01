@@ -277,6 +277,38 @@ export interface RemoteAccessConfig {
   accessToken: string;
 }
 
+export type CloudflareTunnelMode = 'named' | 'quick';
+export type DesktopTunnelState = 'stopped' | 'starting' | 'running' | 'error';
+
+export interface CloudflareTunnelConfig {
+  mode: CloudflareTunnelMode;
+  autoStart: boolean;
+  binaryPath: string;
+  tunnelToken: string;
+  customDomain: string;
+}
+
+export interface PublicCloudflareTunnelConfig {
+  mode: CloudflareTunnelMode;
+  autoStart: boolean;
+  binaryPath: string;
+  hasTunnelToken: boolean;
+  tunnelTokenMasked: string;
+  customDomain: string;
+}
+
+export interface DesktopTunnelStatus {
+  state: DesktopTunnelState;
+  mode: CloudflareTunnelMode;
+  publicUrl: string | null;
+  binaryFound: boolean;
+  binaryPath: string | null;
+  pid: number | null;
+  startedAt: string | null;
+  lastError: string | null;
+  recentLogs: string[];
+}
+
 export interface PetAiConfig {
   enabled: boolean;
   usePrimaryApi: boolean;
@@ -363,6 +395,7 @@ export interface AppSettings {
   vision: ModelEndpointConfig & { enabled: boolean };
   transcription?: TranscriptionConfig;
   remoteAccess?: RemoteAccessConfig;
+  tunnel?: CloudflareTunnelConfig;
   petAi?: PetAiConfig;
   compactionThresholdPct: number;
   maxContextTokens: number;
@@ -398,6 +431,7 @@ export interface PublicSettings {
     hasAccessToken: boolean;
     accessTokenMasked: string;
   };
+  tunnel?: PublicCloudflareTunnelConfig;
   petAi?: PublicPetAiConfig;
   compactionThresholdPct: number;
   maxContextTokens: number;
@@ -611,6 +645,16 @@ export interface DesktopBridge {
     height?: number;
     error?: string;
   }>;
+  getTunnelStatus?: () => Promise<DesktopTunnelStatus>;
+  startTunnel?: (opts?: {
+    mode?: CloudflareTunnelMode;
+    binaryPath?: string;
+    customDomain?: string;
+    tunnelToken?: string;
+  }) => Promise<DesktopTunnelStatus>;
+  stopTunnel?: () => Promise<DesktopTunnelStatus>;
+  pickTunnelBinary?: () => Promise<string | null>;
+  onTunnelStatusChanged?: (handler: (status: DesktopTunnelStatus) => void) => () => void;
 }
 
 export interface NetworkInfoResponse {

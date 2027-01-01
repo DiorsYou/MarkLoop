@@ -1,12 +1,15 @@
 import type {
   AccentToken,
   AppLocale,
+  CloudflareTunnelMode,
   DesktopBridge,
   DesktopCaptureSource,
   DesktopCloseBehavior,
   DesktopContextActionPayload,
   DesktopPetEvent,
   DesktopPetPayload,
+  DesktopTunnelState,
+  DesktopTunnelStatus,
 } from '@learning-os/shared';
 import { getStoredLocale, tOs } from './i18nCore';
 
@@ -592,3 +595,133 @@ export async function captureCurrentView(): Promise<DesktopAppViewCaptureResult>
 }
 
 export const captureCurrentDesktopView = captureCurrentView;
+
+const VALID_TUNNEL_STATES = new Set<DesktopTunnelState>([
+  'stopped',
+  'starting',
+  'running',
+  'error',
+]);
+
+function normalizeDesktopTunnelStatus(raw: unknown): DesktopTunnelStatus | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const state =
+    typeof obj.state === 'string' &&
+    VALID_TUNNEL_STATES.has(obj.state as DesktopTunnelState)
+      ? (obj.state as DesktopTunnelState)
+      : 'stopped';
+  const mode: CloudflareTunnelMode = obj.mode === 'quick' ? 'quick' : 'named';
+  const publicUrl =
+    typeof obj.publicUrl === 'string' && obj.publicUrl.trim().length > 0
+      ? obj.publicUrl.trim()
+      : null;
+  const binaryPath =
+    typeof obj.binaryPath === 'string' && obj.binaryPath.trim().length > 0
+      ? obj.binaryPath.trim()
+      : null;
+  const pid =
+    typeof obj.pid === 'number' && Number.isFinite(obj.pid) ? obj.pid : null;
+  const startedAt =
+    typeof obj.startedAt === 'string' && obj.startedAt.trim().length > 0
+      ? obj.startedAt
+      : null;
+  const lastError =
+    typeof obj.lastError === 'string' && obj.lastError.trim().length > 0
+      ? obj.lastError
+      : null;
+  const recentLogs = Array.isArray(obj.recentLogs)
+    ? obj.recentLogs.filter((line): line is string => typeof line === 'string')
+    : [];
+  return {
+    state,
+    mode,
+    publicUrl,
+    binaryFound: Boolean(obj.binaryFound),
+    binaryPath,
+    pid,
+    startedAt,
+    lastError,
+    recentLogs,
+  };
+}
+
+export interface StartDesktopTunnelOptions {
+  mode?: CloudflareTunnelMode;
+  binaryPath?: string;
+  customDomain?: string;
+  tunnelToken?: string;
+}
+
+export async function getDesktopTunnelStatus(): Promise<DesktopTunnelStatus | null> {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.getTunnelStatus !== 'function') {
+    return null;
+  }
+  try {
+    return normalizeDesktopTunnelStatus(await bridge.getTunnelStatus());
+  } catch {
+    return null;
+  }
+}
+
+export async function startDesktopTunnel(
+  opts?: StartDesktopTunnelOptions,
+): Promise<DesktopTunnelStatus | null> {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.startTunnel !== 'function') {
+    return null;
+  }
+  try {
+    return normalizeDesktopTunnelStatus(await bridge.startTunnel(opts));
+  } catch {
+    return null;
+  }
+}
+
+export async function stopDesktopTunnel(): Promise<DesktopTunnelStatus | null> {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.stopTunnel !== 'function') {
+    return null;
+  }
+  try {
+    return normalizeDesktopTunnelStatus(await bridge.stopTunnel());
+  } catch {
+    return null;
+  }
+}
+
+export async function pickDesktopTunnelBinary(): Promise<string | null> {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.pickTunnelBinary !== 'function') {
+    return null;
+  }
+  try {
+    const picked = await bridge.pickTunnelBinary();
+    return typeof picked === 'string' && picked.trim().length > 0
+      ? picked.trim()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeDesktopTunnelStatus(
+  handler: (status: DesktopTunnelStatus) => void,
+): () => void {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.onTunnelStatusChanged !== 'function') {
+    return () => {};
+  }
+  try {
+    const unsubscribe = bridge.onTunnelStatusChanged((raw) => {
+      const normalized = normalizeDesktopTunnelStatus(raw);
+      if (normalized) {
+        handler(normalized);
+      }
+    });
+    return typeof unsubscribe === 'function' ? unsubscribe : () => {};
+  } catch {
+    return () => {};
+  }
+}

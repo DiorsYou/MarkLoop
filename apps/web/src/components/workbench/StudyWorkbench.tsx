@@ -31,6 +31,7 @@ import { getPluginChatScopeId, useOSStore } from '../../store/useOSStore';
 import { useIsDesktopViewport } from '../../lib/viewport';
 import {
   BACK_PRIORITY,
+  PullToRefresh,
   SwipeTabPager,
   useBackHandler,
   useMobileKeyboardOpen,
@@ -228,6 +229,7 @@ function StudyWorkbenchImpl() {
   const setCompareCard = useOSStore((s) => s.setCompareCard);
   const sendAgentMessage = useOSStore((s) => s.sendAgentMessage);
   const updateCard = useOSStore((s) => s.updateCard);
+  const pullToRefreshSync = useOSStore((s) => s.pullToRefreshSync);
   const reorderCards = useOSStore((s) => s.reorderCards);
   const trashCard = useOSStore((s) => s.trashCard);
   const restoreCard = useOSStore((s) => s.restoreCard);
@@ -913,7 +915,12 @@ function StudyWorkbenchImpl() {
               );
             }
             return (
-              <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
+              <PullToRefresh
+                testId="ptr-workbench-wall"
+                enabled={!isDesktopViewport}
+                onRefresh={pullToRefreshSync}
+                scrollMode="child"
+              >
                 <BentoCardWall
                   plugin={activePlugin}
                   activeCardId={activeCard?.id ?? null}
@@ -932,7 +939,7 @@ function StudyWorkbenchImpl() {
                   }}
                   onOpenAgentMobile={openMobileAgent}
                 />
-              </div>
+              </PullToRefresh>
             );
           }}
         />

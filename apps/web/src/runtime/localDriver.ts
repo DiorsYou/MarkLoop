@@ -13,6 +13,7 @@ import {
   type CardRevision,
   type ChatMessage,
   type ChatSessionSummary,
+  type CloudflareTunnelConfig,
   type CustomToolDefinition,
   type DiagnosticErrorEntry,
   type DiagnosticsBundle,
@@ -211,6 +212,13 @@ export function buildDefaultLocalSettings(): AppSettings {
       publicUrl: '',
       accessToken: '',
     },
+    tunnel: {
+      mode: 'named',
+      autoStart: false,
+      binaryPath: '',
+      tunnelToken: '',
+      customDomain: '',
+    },
     petAi: {
       enabled: false,
       usePrimaryApi: true,
@@ -247,6 +255,14 @@ export function toPublicSettings(s: AppSettings): PublicSettings {
     accessToken: '',
   };
   const remoteMask = maskApiKey(remoteCfg.accessToken);
+  const tunnelCfg: CloudflareTunnelConfig = s.tunnel ?? {
+    mode: 'named',
+    autoStart: false,
+    binaryPath: '',
+    tunnelToken: '',
+    customDomain: '',
+  };
+  const tunnelMask = maskApiKey(tunnelCfg.tunnelToken);
   const petAiCfg: PetAiConfig = s.petAi ?? {
     enabled: false,
     usePrimaryApi: true,
@@ -293,6 +309,14 @@ export function toPublicSettings(s: AppSettings): PublicSettings {
       publicUrl: remoteCfg.publicUrl,
       hasAccessToken: remoteMask.hasApiKey,
       accessTokenMasked: remoteMask.apiKeyMasked,
+    },
+    tunnel: {
+      mode: tunnelCfg.mode === 'quick' ? 'quick' : 'named',
+      autoStart: Boolean(tunnelCfg.autoStart),
+      binaryPath: tunnelCfg.binaryPath,
+      hasTunnelToken: tunnelMask.hasApiKey,
+      tunnelTokenMasked: tunnelMask.apiKeyMasked,
+      customDomain: tunnelCfg.customDomain,
     },
     petAi: {
       enabled: Boolean(petAiCfg.enabled),
@@ -1585,6 +1609,10 @@ export class LocalWorkspaceDriver implements WorkspaceDriver {
       patch.remoteAccess && typeof patch.remoteAccess === 'object'
         ? (patch.remoteAccess as Record<string, unknown>)
         : null;
+    const incTunnel =
+      patch.tunnel && typeof patch.tunnel === 'object'
+        ? (patch.tunnel as Record<string, unknown>)
+        : null;
     const incPetAi =
       patch.petAi && typeof patch.petAi === 'object'
         ? (patch.petAi as Record<string, unknown>)
@@ -1680,6 +1708,60 @@ export class LocalWorkspaceDriver implements WorkspaceDriver {
             : curRemote.publicUrl,
         accessToken: nextRemoteToken,
       },
+      tunnel: (() => {
+        const curTunnel: CloudflareTunnelConfig = current.tunnel ?? {
+          mode: 'named',
+          autoStart: false,
+          binaryPath: '',
+          tunnelToken: '',
+          customDomain: '',
+        };
+        if (!incTunnel) return { ...curTunnel };
+        let nextTunnelToken = curTunnel.tunnelToken;
+        if (
+          incTunnel.clearTunnelToken === true ||
+          incTunnel.tunnelToken === CLEAR_KEY_SENTINEL ||
+          incTunnel.tunnelToken === null
+        ) {
+          nextTunnelToken = '';
+        } else if (
+          typeof incTunnel.tunnelToken === 'string' &&
+          incTunnel.tunnelToken.trim().length > 0 &&
+          !incTunnel.tunnelToken.includes('****')
+        ) {
+          const rawTok = incTunnel.tunnelToken.trim();
+          const flagMatch = rawTok.match(/(?:--token|-t)\s+['"]?([^\s'"]+)['"]?/i);
+          const svcMatch = rawTok.match(/\bservice\s+install\s+['"]?([^\s'"]+)['"]?/i);
+          const envMatch = rawTok.match(/\bTUNNEL_TOKEN=['"]?([^\s'"]+)['"]?/i);
+          nextTunnelToken = (
+            flagMatch?.[1] ??
+            svcMatch?.[1] ??
+            envMatch?.[1] ??
+            rawTok
+          ).trim();
+        }
+        return {
+          mode:
+            incTunnel.mode === 'quick'
+              ? 'quick'
+              : incTunnel.mode === 'named'
+                ? 'named'
+                : curTunnel.mode,
+          autoStart:
+            typeof incTunnel.autoStart === 'boolean'
+              ? incTunnel.autoStart
+              : curTunnel.autoStart,
+          binaryPath:
+            typeof incTunnel.binaryPath === 'string'
+              ? incTunnel.binaryPath.trim()
+              : curTunnel.binaryPath,
+          tunnelToken: nextTunnelToken,
+          customDomain:
+            typeof incTunnel.customDomain === 'string'
+              ? incTunnel.customDomain.trim().replace(/\/+$/, '')
+              : curTunnel.customDomain,
+        };
+      })(),
       petAi: (() => {
         const curPetAi: PetAiConfig = current.petAi ?? {
           enabled: false,

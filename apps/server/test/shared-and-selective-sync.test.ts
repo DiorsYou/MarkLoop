@@ -1198,4 +1198,146 @@ describe('Server selective sync and video frame externalization', () => {
     expect(unconfiguredJson.mode).toBe('offline');
     expect(unconfiguredJson.reply).toContain('API key');
   });
+
+  it('persists, masks, normalizes, extracts CLI tokens, and clears CloudflareTunnelConfig locally without leaking to public settings or sync', async () => {
+    // 1. Default tunnel config
+    const initialPub = store.getPublicSettings();
+    expect(initialPub.tunnel).toEqual({
+      mode: 'named',
+      autoStart: false,
+      binaryPath: '',
+      hasTunnelToken: false,
+      tunnelTokenMasked: '',
+      customDomain: '',
+    });
+
+    const app = createApp(store);
+    const rawJwt = 'eyJhIjoiMTIzNDU2Nzg5MCIsInQiOiJ0dW5uZWwtMTIzNCIsInMiOiJzdXBlci1zZWNyZXQifQ==';
+
+    // 2. PUT /api/settings extracts clean token from pasted `cloudflared.exe service install <tok>`,
+    // normalizes trailing slashes on customDomain, and masks token in PublicSettings
+    const putInstallRes = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tunnel: {
+          mode: 'named',
+          autoStart: true,
+          binaryPath: '  "D:\\tools\\cloudflared.exe"  ',
+          tunnelToken: `cloudflared.exe service install ${rawJwt}`,
+          customDomain: ' https://study.example.com/// ',
+        },
+      }),
+    });
+    expect(putInstallRes.status).toBe(200);
+    const pubAfterInstall = (await putInstallRes.json()) as {
+      tunnel?: {
+        mode: string;
+        autoStart: boolean;
+        binaryPath: string;
+        hasTunnelToken: boolean;
+        tunnelTokenMasked: string;
+        customDomain: string;
+        tunnelToken?: string;
+      };
+    };
+    expect(pubAfterInstall.tunnel?.mode).toBe('named');
+    expect(pubAfterInstall.tunnel?.autoStart).toBe(true);
+    expect(pubAfterInstall.tunnel?.binaryPath).toBe('D:\\tools\\cloudflared.exe');
+    expect(pubAfterInstall.tunnel?.customDomain).toBe('https://study.example.com');
+    expect(pubAfterInstall.tunnel?.hasTunnelToken).toBe(true);
+    expect(pubAfterInstall.tunnel?.tunnelTokenMasked).toContain('****');
+    expect(pubAfterInstall.tunnel?.tunnelTokenMasked).not.toContain('super-secret');
+    expect(pubAfterInstall.tunnel?.tunnelToken).toBeUndefined();
+    expect(store.getSettings().tunnel?.tunnelToken).toBe(rawJwt);
+
+    // 3. Preserves stored tunnelToken when empty or masked input is sent
+    const preserveRes = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tunnel: {
+          mode: 'quick',
+          tunnelToken: '',
+        },
+      }),
+    });
+    expect(preserveRes.status).toBe(200);
+    expect(store.getSettings().tunnel?.mode).toBe('quick');
+    expect(store.getSettings().tunnel?.tunnelToken).toBe(rawJwt);
+
+    const preserveMaskedRes = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tunnel: {
+          tunnelToken: pubAfterInstall.tunnel?.tunnelTokenMasked,
+        },
+      }),
+    });
+    expect(preserveMaskedRes.status).toBe(200);
+    expect(store.getSettings().tunnel?.tunnelToken).toBe(rawJwt);
+
+    // 4. Extracts clean token from `cloudflared tunnel run --token <tok>` CLI paste
+    const rawJwt2 = 'eyJhIjoiOTk5OTk5OTk5OSIsInQiOiJ0dW5uZWwtNTY3OCIsInMiOiJhbm90aGVyLXNlY3JldCJ9';
+    const putRunFlagRes = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tunnel: {
+          mode: 'named',
+          tunnelToken: `cloudflared tunnel --no-autoupdate run --token "${rawJwt2}"`,
+        },
+      }),
+    });
+    expect(putRunFlagRes.status).toBe(200);
+    expect(store.getSettings().tunnel?.tunnelToken).toBe(rawJwt2);
+
+    // 5. Never leaked into /api/sync/snapshot
+    const snapRes = await app.request('/api/sync/snapshot');
+    expect(snapRes.status).toBe(200);
+    const snapText = await snapRes.text();
+    expect(snapText).not.toContain(rawJwt2);
+    expect(snapText).not.toContain('tunnelToken');
+
+    // 6. Clears stored tunnelToken cleanly via '__CLEAR__' and `clearTunnelToken: true`
+    const clearSentinelRes = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tunnel: {
+          tunnelToken: '__CLEAR__',
+        },
+      }),
+    });
+    expect(clearSentinelRes.status).toBe(200);
+    expect(store.getSettings().tunnel?.tunnelToken).toBe('');
+    expect(store.getPublicSettings().tunnel?.hasTunnelToken).toBe(false);
+    expect(store.getPublicSettings().tunnel?.tunnelTokenMasked).toBe('');
+
+    // Re-set and clear via `clearTunnelToken: true`
+    store.updateSettings({
+      tunnel: {
+        mode: 'named',
+        autoStart: false,
+        binaryPath: '',
+        tunnelToken: rawJwt,
+        customDomain: 'https://study.example.com',
+      },
+    });
+    expect(store.getSettings().tunnel?.tunnelToken).toBe(rawJwt);
+
+    const clearFlagRes = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tunnel: {
+          clearTunnelToken: true,
+        },
+      }),
+    });
+    expect(clearFlagRes.status).toBe(200);
+    expect(store.getSettings().tunnel?.tunnelToken).toBe('');
+    expect(store.getPublicSettings().tunnel?.hasTunnelToken).toBe(false);
+  });
 });

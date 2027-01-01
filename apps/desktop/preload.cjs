@@ -80,4 +80,22 @@ contextBridge.exposeInMainWorld('learningOSDesktop', {
       ipcRenderer.removeListener('desktop:pet-event', listener);
     };
   },
+  getTunnelStatus: () => ipcRenderer.invoke('desktop:tunnel-status'),
+  startTunnel: (opts) => ipcRenderer.invoke('desktop:tunnel-start', opts),
+  stopTunnel: () => ipcRenderer.invoke('desktop:tunnel-stop'),
+  pickTunnelBinary: () => ipcRenderer.invoke('desktop:tunnel-pick-binary'),
+  onTunnelStatusChanged: (handler) => {
+    if (typeof handler !== 'function') return () => {};
+    const listener = (_event, status) => {
+      try {
+        handler(status);
+      } catch {
+        // Ignore renderer callback errors
+      }
+    };
+    ipcRenderer.on('desktop:tunnel-status-changed', listener);
+    return () => {
+      ipcRenderer.removeListener('desktop:tunnel-status-changed', listener);
+    };
+  },
 });
