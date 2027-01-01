@@ -920,13 +920,43 @@ export function buildSandboxedHtml(
 })();
 </script>`;
 
+  const hasViewportMeta = /<meta\s+[^>]*name\s*=\s*["']viewport["']/i.test(rawHtml);
+  const viewportMetaTag = hasViewportMeta
+    ? ''
+    : '<meta name="viewport" content="width=device-width, initial-scale=1.0" />\n';
+
+  const mobileGuardStyle = `<style data-markloop-mobile-guard>
+  :where(html, body) { max-width: 100%; overflow-x: clip; }
+  :where(img, svg, canvas, video) { max-width: 100%; height: auto; }
+  @media (max-width: 640px) {
+    html, body { box-sizing: border-box; max-width: 100% !important; overflow-x: hidden !important; }
+    body { padding-left: min(12px, 3vw) !important; padding-right: min(12px, 3vw) !important; }
+    body * { min-width: 0; }
+    table { display: block !important; max-width: 100% !important; overflow-x: auto !important; -webkit-overflow-scrolling: touch; }
+    th, td { overflow-wrap: anywhere; word-break: break-word; }
+    :not(pre) > code { overflow-wrap: anywhere; word-break: break-word; max-width: 100%; }
+    pre, textarea { max-width: 100% !important; overflow-x: auto !important; }
+  }
+</style>`;
+
   if (/<head(?:\s[^>]*)?>/i.test(rawHtml)) {
-    return rawHtml.replace(/<head(?:\s[^>]*)?>/i, (match) => `${match}\n${bridgeScript}`);
+    let html = rawHtml.replace(
+      /<head(?:\s[^>]*)?>/i,
+      (match) => `${match}\n${viewportMetaTag}${bridgeScript}`
+    );
+    if (/<\/head>/i.test(html)) {
+      html = html.replace(/<\/head>/i, (match) => `${mobileGuardStyle}\n${match}`);
+    } else if (/<body(?:\s[^>]*)?>/i.test(html)) {
+      html = html.replace(/<body(?:\s[^>]*)?>/i, (match) => `${mobileGuardStyle}\n${match}`);
+    } else {
+      html = `${html}\n${mobileGuardStyle}`;
+    }
+    return html;
   }
   if (/<html(?:\s[^>]*)?>/i.test(rawHtml)) {
     return rawHtml.replace(
       /<html(?:\s[^>]*)?>/i,
-      (match) => `${match}\n<head>${bridgeScript}</head>`
+      (match) => `${match}\n<head>\n${viewportMetaTag}${bridgeScript}\n${mobileGuardStyle}\n</head>`
     );
   }
   return `<!DOCTYPE html>
@@ -947,6 +977,7 @@ export function buildSandboxedHtml(
       line-height: 1.5;
     }
   </style>
+  ${mobileGuardStyle}
 </head>
 <body>
 ${rawHtml}
