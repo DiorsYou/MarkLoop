@@ -1,6 +1,6 @@
 'use strict';
 
-const { escapeHtml, safeInlineJson } = require('./security.cjs');
+const { escapeHtml, normalizeHexColor, safeInlineJson } = require('./security.cjs');
 
 const STICKY_ACCENTS = {
   cream: { bg: '#FDF0C4', header: '#F7E19C' },
@@ -16,9 +16,28 @@ const PET_WIN_HEIGHT = 240;
 const PET_CHAT_WIDTH = 276;
 const PET_CHAT_HEIGHT = 336;
 
-function buildSplashHtml(subtitle, errorMessage) {
+function isDarkHexColor(hex) {
+  const normalized = normalizeHexColor(hex);
+  if (!normalized) return false;
+  const r = parseInt(normalized.slice(1, 3), 16);
+  const g = parseInt(normalized.slice(3, 5), 16);
+  const b = parseInt(normalized.slice(5, 7), 16);
+  return 0.299 * r + 0.587 * g + 0.114 * b < 110;
+}
+
+function buildSplashHtml(subtitle, errorMessage, bgColor) {
   const safeSubtitle = escapeHtml(subtitle || '正在启动本地知识引擎...');
   const safeError = errorMessage ? escapeHtml(errorMessage) : '';
+  const pageBg = normalizeHexColor(bgColor) || '#FAF6EC';
+  const dark = isDarkHexColor(pageBg);
+  const dotColor = dark ? 'rgba(255, 255, 255, 0.08)' : '#CFC7B6';
+  const inkColor = dark ? '#F5F1E6' : '#1E1D1B';
+  const mutedColor = dark ? '#B6B0A4' : '#5A564E';
+  const cardBg = dark ? '#222429' : '#FFFDF8';
+  const borderColor = dark ? '#E6DFD0' : '#1E1D1B';
+  const shadowColor = dark ? '#0A0B0D' : '#1E1D1B';
+  const pillBg = dark ? '#3B3424' : '#FDF0C4';
+  const errBg = dark ? '#3C2321' : '#FCDFD8';
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -34,26 +53,27 @@ function buildSplashHtml(subtitle, errorMessage) {
     display: flex;
     align-items: center;
     justify-content: center;
-    background-color: #FAF6EC;
-    background-image: radial-gradient(#CFC7B6 1px, transparent 1px);
+    background-color: ${pageBg};
+    background-image: radial-gradient(${dotColor} 1px, transparent 1px);
     background-size: 16px 16px;
-    color: #1E1D1B;
+    color: ${inkColor};
     font-family: "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
   }
   .card {
     width: min(460px, 88vw);
-    background: #FFFDF8;
-    border: 2.5px solid #1E1D1B;
+    background: ${cardBg};
+    border: 2.5px solid ${borderColor};
     border-radius: 16px;
-    box-shadow: 5px 5px 0 #1E1D1B;
+    box-shadow: 5px 5px 0 ${shadowColor};
     padding: 26px 28px;
   }
   .pill {
     display: inline-block;
     padding: 4px 10px;
-    border: 2px solid #1E1D1B;
+    border: 2px solid ${borderColor};
     border-radius: 999px;
-    background: #FDF0C4;
+    background: ${pillBg};
+    color: ${inkColor};
     font-size: 12px;
     font-weight: 800;
     margin-bottom: 12px;
@@ -67,19 +87,19 @@ function buildSplashHtml(subtitle, errorMessage) {
   p {
     margin: 0;
     font-size: 14px;
-    color: #5A564E;
+    color: ${mutedColor};
     line-height: 1.55;
   }
   .err {
     margin-top: 14px;
     padding: 10px 12px;
-    background: #FCDFD8;
-    border: 2px solid #1E1D1B;
+    background: ${errBg};
+    border: 2px solid ${borderColor};
     border-radius: 10px;
     font-size: 12px;
     white-space: pre-wrap;
     word-break: break-word;
-    color: #1E1D1B;
+    color: ${inkColor};
   }
 </style>
 </head>

@@ -1,6 +1,6 @@
 {
   "name": "markloop-mobile",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "description": "圈圈划划 (MarkLoop) — Capacitor Android shell",
   "scripts": {

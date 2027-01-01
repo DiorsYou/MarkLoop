@@ -2585,7 +2585,7 @@ function createMainWindow() {
     title: '圈圈划划',
     backgroundColor: initialState.backgroundColor,
     autoHideMenuBar: true,
-    show: !IS_SMOKE_TEST,
+    show: false,
     icon: resolveWindowIcon(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -2599,18 +2599,62 @@ function createMainWindow() {
   attachContextMenu(win, { includeAiActions: true });
   attachCrashAndResponsivenessRecovery(win);
 
-  if (initialState.isMaximized && !IS_SMOKE_TEST) {
-    try {
-      win.maximize();
-    } catch {
-      // Ignore maximize race
+  let mainWindowRevealed = false;
+  let revealFallbackTimer = null;
+  const revealMainWindow = (reason) => {
+    if (mainWindowRevealed || IS_SMOKE_TEST || win.isDestroyed()) return;
+    mainWindowRevealed = true;
+    if (revealFallbackTimer) {
+      clearTimeout(revealFallbackTimer);
+      revealFallbackTimer = null;
     }
+    try {
+      if (initialState.isMaximized) {
+        win.maximize();
+        if (!win.isVisible()) {
+          win.show();
+        }
+      } else {
+        win.show();
+      }
+      win.focus();
+      bootLog(
+        'WINDOW_SHOWN',
+        JSON.stringify({
+          reason,
+          maximized: win.isMaximized(),
+          bg: currentWindowBgColor,
+        }),
+      );
+    } catch (err) {
+      bootLog('WINDOW_REVEAL_ERR', err instanceof Error ? err.message : String(err));
+    }
+  };
+  win._revealMainWindow = revealMainWindow;
+
+  if (!IS_SMOKE_TEST) {
+    win.once('ready-to-show', () => revealMainWindow('ready-to-show'));
+    revealFallbackTimer = setTimeout(() => revealMainWindow('fallback-450ms'), 450);
+    win.once('closed', () => {
+      if (revealFallbackTimer) {
+        clearTimeout(revealFallbackTimer);
+        revealFallbackTimer = null;
+      }
+    });
   }
 
-  win.on('resize', () => persistMainWindowState(win, false));
-  win.on('move', () => persistMainWindowState(win, false));
-  win.on('maximize', () => persistMainWindowState(win, true));
-  win.on('unmaximize', () => persistMainWindowState(win, true));
+  win.on('resize', () => {
+    if (mainWindowRevealed) persistMainWindowState(win, false);
+  });
+  win.on('move', () => {
+    if (mainWindowRevealed) persistMainWindowState(win, false);
+  });
+  win.on('maximize', () => {
+    if (mainWindowRevealed) persistMainWindowState(win, true);
+  });
+  win.on('unmaximize', () => {
+    if (mainWindowRevealed) persistMainWindowState(win, true);
+  });
 
   win.on('close', (event) => {
     persistMainWindowState(win, true);
@@ -3314,12 +3358,9 @@ if (shouldBoot) {
     if (!IS_SMOKE_TEST) {
       ensureTray();
       const splashUrl = `data:text/html;charset=utf-8,${encodeURIComponent(
-        buildSplashHtml('正在启动本地手账与 AI 引擎，马上就好...'),
+        buildSplashHtml('正在启动本地手账与 AI 引擎，马上就好...', '', currentWindowBgColor),
       )}`;
       win.loadURL(splashUrl).catch(() => {});
-      win.show();
-      win.focus();
-      bootLog('WINDOW_SHOWN', 'Initial manga splash window displayed.');
     }
 
     try {
@@ -3332,8 +3373,12 @@ if (shouldBoot) {
       refreshTrayMenu();
 
       if (!IS_SMOKE_TEST && !win.isDestroyed()) {
-        if (!win.isVisible()) win.show();
-        win.focus();
+        if (typeof win._revealMainWindow === 'function') {
+          win._revealMainWindow('app-ready');
+        } else {
+          if (!win.isVisible()) win.show();
+          win.focus();
+        }
       }
 
       if (!IS_SMOKE_TEST) {
@@ -3389,10 +3434,18 @@ if (shouldBoot) {
       if (!isShuttingDown) {
         if (!win.isDestroyed()) {
           const errUrl = `data:text/html;charset=utf-8,${encodeURIComponent(
-            buildSplashHtml('本地引擎启动失败，请查看下方错误信息（日志已写入 desktop-boot.log）：', message),
+            buildSplashHtml(
+              '本地引擎启动失败，请查看下方错误信息（日志已写入 desktop-boot.log）：',
+              message,
+              currentWindowBgColor,
+            ),
           )}`;
           win.loadURL(errUrl).catch(() => {});
-          win.show();
+          if (typeof win._revealMainWindow === 'function') {
+            win._revealMainWindow('boot-error');
+          } else {
+            win.show();
+          }
         }
         dialog.showErrorBox('圈圈划划 启动失败', message);
       }
